@@ -1,0 +1,490 @@
+"""Release Tracker Windows. Double-clic pour installer. Options --stop, --remove, --setup."""
+import os, sys, re, hmac, time, threading, json, subprocess, shutil, ctypes as c
+from collections import deque
+from pathlib import Path
+from urllib.request import build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError
+
+def keys(topic):
+    secret = topic.encode("ascii")
+    return ("rtpc-" + hmac.digest(secret,b"release-tracker/pc/channel/v1","sha256").hex()[:48],
+            hmac.digest(secret,b"release-tracker/pc/signature/v1","sha256"))
+
+def check(data,key,now,download=False):
+    if not isinstance(data,str) or len(data)>800 or not data.isascii(): return
+    parts=data.split("|")
+    if len(parts)!=4: return
+    prefix,stamp,url,mac=parts
+    if prefix!=("zip1" if download else "rt1") or not stamp.isdecimal() or not -300<=now-int(stamp)<=7*86400: return
+    if not hmac.compare_digest(mac,hmac.digest(key,data.rsplit("|",1)[0].encode(),"sha256").hex()): return
+    if download:
+        if not re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_+./%~-]+/[A-Za-z0-9_+.~%()-]+[.]zip",url,re.I): return
+    elif not re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/tag/[A-Za-z0-9_+./%~-]+",url): return
+    if any(p in (".","..") for p in url.split("/")) or re.search(r"%(?![0-9A-Fa-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c|2e)",url,re.I): return
+    return url
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args): return None
+
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+NAME = "ReleaseTrackerPC"
+root = Path(os.environ.get("LOCALAPPDATA", ".")) / NAME
+script = root / "Receiver.pyw"
+settings = root / "Receiver.dat"
+auto = "--background" in sys.argv
+
+class Blob(c.Structure):
+    _fields_ = [("size", c.c_uint32), ("data", c.c_void_p)]
+
+def protect(data, decrypt=False):
+    buf = c.create_string_buffer(data)
+    src = Blob(len(data), c.addressof(buf))
+    dst = Blob()
+    api = c.windll.crypt32
+    fn = api.CryptUnprotectData if decrypt else api.CryptProtectData
+    if not fn(c.byref(src), None, None, None, None, 1, c.byref(dst)):
+        raise c.WinError()
+    try:
+        return c.string_at(dst.data, dst.size)
+    finally:
+        c.windll.kernel32.LocalFree(c.c_void_p(dst.data))
+
+def configure(enabled, topic="", extra=False):
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as k:
+        if not enabled:
+            try: winreg.DeleteValue(k, NAME)
+            except FileNotFoundError: pass
+            settings.unlink(missing_ok=True)
+            return
+        exe = Path(sys.executable).with_name("pythonw.exe")
+        if not exe.is_file():
+            raise FileNotFoundError("pythonw.exe")
+        command = f'"{exe}" -I "{script}" --background'
+        if len(command) >= 260: raise ValueError("Chemin trop long")
+        data = protect(json.dumps([topic,extra]).encode())
+        root.mkdir(parents=True,exist_ok=True)
+        for dest,content in [(script,Path(__file__).read_bytes()),(settings,data)]:
+            tmp=dest.with_suffix(".tmp")
+            tmp.write_bytes(content)
+            tmp.replace(dest)
+        winreg.SetValueEx(k, NAME, 0, winreg.REG_SZ, command)
+
+def backup(stop):
+    gh=shutil.which("gh.exe")
+    if not gh:
+        log("GitHub CLI absent")
+        return
+    while not stop.is_set():
+        try:
+            proc=subprocess.run([gh,"workflow","run","tracker.yml","--repo","Yelttaa/Release-Tracker","--ref","main","-f","mode=Check"],
+               capture_output=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW,
+               env=dict(os.environ,GH_PROMPT_DISABLED="1"))
+            msg="Contrôle demandé à "+time.strftime("%H h %M") if proc.returncode==0 else "Vérifie ta connexion avec gh auth status."
+        except Exception:
+            msg="GitHub ne répond pas. Nouvel essai dans 5 min."
+        log(msg)
+        stop.wait(300)
+
+journal=root/'reception.log'
+lock=threading.Lock()
+def log(message):
+    try:
+        with lock:
+            root.mkdir(parents=True,exist_ok=True)
+            if journal.exists() and journal.stat().st_size>100000:
+                journal.replace(root/'precedent.log')
+            with journal.open('a',encoding='utf-8') as f:
+                print(time.strftime('%Y-%m-%d %H:%M:%S'),message,file=f)
+    except OSError:
+        pass
+
+def valid(topic):
+    return isinstance(topic,str) and re.fullmatch('[-_A-Za-z0-9]{1,64}',topic)
+
+def load_profile():
+    import winreg
+    for p in (settings, None, root/'profile.dat'):
+        try:
+            if p is None:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\ReleaseTrackerPC') as k:
+                    raw=protect(winreg.QueryValueEx(k,'Profile')[0],True)
+                if len(raw)!=132: continue
+                topic=raw[:130].decode('utf-16-le').split(chr(0))[0]
+                gh=bool(int.from_bytes(raw[130:],'little'))
+            else:
+                topic,gh=json.loads(protect(p.read_bytes(),True))
+            if valid(topic): return topic,bool(gh)
+        except (OSError,ValueError,TypeError):
+            continue
+    return '',False
+
+class Receiver:
+    def __init__(self,topic):
+        self.channel,self.key=keys(topic)
+        self.seen=deque(maxlen=1024)
+        self.opens=deque()
+        self.start=int(time.time())
+        self.cursor=None
+
+    def receive(self,event,launch):
+        if event.get('event')!='message' or event.get('topic')!=self.channel: return
+        mid=event.get('id')
+        if not isinstance(mid,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}',mid): return
+        if mid in self.seen: return
+        self.seen.append(mid)
+        self.cursor=mid
+        now=time.time()
+        if not -90<=now-event.get('time',0)<90: return
+        log('Appui reçu')
+        payload=event.get('message','')
+        download=isinstance(payload,str) and payload.startswith('zip1|')
+        link=check(payload,self.key,now,download)
+        if not link:
+            log('Lien refusé : signature, format ou date')
+            return
+        tick=time.monotonic()
+        while self.opens and tick-self.opens[0]>=10: self.opens.popleft()
+        if len(self.opens)>=12:
+            log('Limite de 12 ouvertures en 10 secondes')
+            return
+        self.opens.append(tick)
+        if download:
+            if not downloading.acquire(False):
+                log("Téléchargement déjà en cours")
+                return
+            threading.Thread(target=download_zip,args=(link,),daemon=True).start()
+            return
+        try:
+            launch(link)
+            log('Lien transmis au navigateur')
+        except OSError as exc:
+            log('Erreur navigateur '+str(getattr(exc,'winerror',0)))
+
+    def listen(self,stop,launch,server='https://ntfy.sh'):
+        client=build_opener(NoRedirect)
+        endpoint=server+'/'+self.channel+'/json?since='
+        pause=2
+        while not stop.is_set():
+            since=self.cursor or str(max(self.start,int(time.time())-85))
+            try:
+                with client.open(endpoint+since,timeout=65) as stream:
+                    pause=2
+                    log('En écoute')
+                    online.set()
+                    while not stop.is_set():
+                        line=stream.readline(16384)
+                        if not line: break
+                        if stop.is_set(): return
+                        try:
+                            event=json.loads(line)
+                            if isinstance(event,dict): self.receive(event,launch)
+                        except (TypeError,ValueError,RecursionError):
+                            log('Message illisible')
+            except HTTPError as exc:
+                log('HTTP '+str(exc.code))
+                if exc.code==400: self.cursor=None
+                if exc.code==429: pause=60
+                exc.close()
+            except Exception as exc:
+                log('Connexion interrompue · '+type(exc).__name__)
+            online.clear()
+            if not stop.is_set(): log('Reconnexion dans '+str(pause)+' s')
+            stop.wait(pause)
+            pause=min(60,pause*2)
+
+VERSION = 400
+import base64, datetime, zipfile, tempfile
+from urllib.parse import urlsplit
+from urllib.request import Request
+from urllib.error import URLError
+online=threading.Event()
+downloading=threading.Lock()
+repo="Yelttaa/Release-Tracker"
+api_url="https://api.github.com/repos/"+repo
+folder=Path.home()/"Downloads"/"ReleaseTracker"
+history_path=root/"History.dat"
+label="En attente"
+
+def read_url(url,limit=500000):
+    with build_opener(NoRedirect).open(Request(url,headers={"User-Agent":"ReleaseTracker-PC"}),timeout=15) as result:
+        raw=result.read(limit+1)
+        if len(raw)>limit: raise ValueError()
+        return json.loads(raw)
+
+class AssetRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,url):
+        target=urlsplit(url)
+        if target.scheme=="https" and target.netloc in {
+                "release-assets.githubusercontent.com","objects.githubusercontent.com",
+                "github-releases.githubusercontent.com"}:
+            return super().redirect_request(req,fp,code,msg,headers,url)
+        return None
+
+def download_zip(url):
+    global label
+    tmp=None
+    try:
+        cap=1024**3
+        folder.mkdir(parents=True,exist_ok=True)
+        label="Téléchargement du ZIP…"
+        with build_opener(AssetRedirect).open(url,timeout=30) as data:
+            length=int(data.headers.get("Content-Length",0))
+            if length>cap: raise ValueError()
+            total=0
+            with tempfile.NamedTemporaryFile(dir=folder,delete=False,suffix=".part") as f:
+                tmp=Path(f.name)
+                while True:
+                    block=data.read(262144)
+                    if not block: break
+                    total+=len(block)
+                    if total>cap or shutil.disk_usage(folder).free<len(block)+32*1024**2: raise ValueError()
+                    f.write(block)
+            if (length and total!=length) or not zipfile.is_zipfile(tmp): raise ValueError()
+        # Generated name only. Never unpack or execute the file.
+        name="RT-"+url.split("/")[4][:40]+"-"+time.strftime("%Y%m%d-%H%M%S")+"-"+os.urandom(3).hex()+".zip"
+        tmp.rename(folder/name)
+        try:
+            Path(str(folder/name)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
+        except OSError: pass
+        label="ZIP enregistré dans Téléchargements"
+    except Exception as exc:
+        label="Échec du ZIP · "+type(exc).__name__
+    finally:
+        if tmp: tmp.unlink(missing_ok=True)
+        log(label)
+        downloading.release()
+
+def history():
+    try: return json.loads(protect(history_path.read_bytes(),True))
+    except Exception: return []
+
+def merge(entries,events,topic):
+    rows={row[0]:row for row in entries}
+    for event in events:
+        if event.get("topic")!=topic or event.get("event")!="message": continue
+        msg=event.get("message","")
+        title=event.get("title","")
+        if title.startswith("[Simulation]") or not ("/releases/tag/" in msg or msg.startswith("Version retirée")): continue
+        if not isinstance(event.get('time'),int) or not event.get('id'): continue
+        rows[event['id']]=[event['id'],event['time'],str(title)[:110],msg[:1000]]
+    return sorted(rows.values(),key=lambda row:row[1])[-20:]
+
+def history_worker(topic,stop):
+    entries=history()
+    while not stop.is_set():
+        try:
+            url="https://ntfy.sh/"+topic+"/json?poll=1&since=24h"
+            with build_opener(NoRedirect).open(url,timeout=15) as response:
+                fresh=merge(entries,(json.loads(line) for line in response if line.strip()),topic)
+            if fresh!=entries:
+                tmp=root/"history.tmp"
+                tmp.write_bytes(protect(json.dumps(fresh).encode()))
+                tmp.replace(history_path)
+                entries=fresh
+        except Exception as exc: log("Historique indisponible · "+type(exc).__name__)
+        stop.wait(180)
+
+def show_history():
+    from tkinter import Tk,Text
+    w=Tk()
+    w.title("Release Tracker   ·   20 dernières alertes")
+    t=Text(w,bg="#101827",fg="#e4ecfc",font=("Segoe UI",11),wrap="word",padx=24,pady=20,width=72,height=24)
+    t.pack(fill="both",expand=True)
+    t.tag_configure("title",foreground="#5ee3c0",font=("Segoe UI",12,"bold"))
+    rows=history()
+    if not rows:t.insert("end","Aucune alerte enregistrée pour le moment.")
+    for _,stamp,title,msg in reversed(rows):
+        t.insert("end",time.strftime("%d/%m  %H:%M   ",time.localtime(stamp))+title+"\n","title")
+        t.insert("end",msg+"\n\n")
+    t.configure(state="disabled")
+    w.mainloop()
+
+def notify(topic,text):
+    data=json.dumps(dict(topic=topic,title="Release Tracker · Surveillance",message=text,priority=4)).encode()
+    with build_opener(NoRedirect).open(Request("https://ntfy.sh/",data=data,headers={"Content-Type":"application/json"}),timeout=12) as res:
+        if not json.load(res).get("id"):raise ValueError()
+
+def update():
+    # Only signed, owner-authored commits from the default branch. Pin content to that commit.
+    if (root/"no-update").exists():return
+    entry=read_url(api_url+"/commits?sha=main&path=Receiver.py&per_page=1")[0]
+    if (entry.get("author") or {}).get("login","").lower()!=repo.split("/")[0].lower():return
+    if not entry["commit"]["verification"]["verified"]:return
+    sha=entry["sha"]
+    if not re.fullmatch("[0-9a-f]{40}",sha):return
+    obj=read_url(api_url+"/contents/Receiver.py?ref="+sha)
+    if obj["type"]!="file" or obj["path"]!="Receiver.py" or obj["encoding"]!="base64":return
+    raw=base64.b64decode(obj["content"])
+    match=re.search(rb"(?m)^VERSION = ([0-9]+)\r?$",raw)
+    if not match or int(match[1])<=VERSION:return
+    compile(raw,str(script),"exec")
+    if script.read_bytes()==raw:return
+    tmp=root/"Receiver.new"
+    tmp.write_bytes(raw)
+    shutil.copyfile(script,root/"Receiver.previous")
+    tmp.replace(script)
+    log("Nouvelle version prête pour la prochaine session")
+
+def health_worker(topic,stop):
+    alarm=False
+    next_update=0
+    while not stop.is_set():
+        try:
+            data=read_url(api_url+"/actions/workflows/tracker.yml/runs?status=success&per_page=3")
+            runs=data["workflow_runs"]
+            stamp=max(datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00")).timestamp() for r in runs)
+            late=time.time()-stamp>=900
+            if late and not alarm:
+                notify(topic,"Aucune exécution réussie depuis 15 min. Vérifie GitHub Actions et cron-job.org.")
+            alarm=late
+        except Exception as exc:log("Vérification du suivi indisponible · "+type(exc).__name__)
+        if time.monotonic()>=next_update:
+            try: update()
+            except Exception as exc: log("Mise à jour indisponible · "+type(exc).__name__)
+            next_update=time.monotonic()+86400
+        stop.wait(120)
+
+def tray(stop):
+    from ctypes import wintypes as w
+    user=c.windll.user32
+    shell=c.windll.shell32
+    P=c.c_void_p
+    I=c.c_ssize_t
+    callback=c.WINFUNCTYPE(I,P,w.UINT,w.WPARAM,w.LPARAM)
+    class WC(c.Structure):
+        _fields_=[("style",w.UINT),("proc",callback),("a",c.c_int),("b",c.c_int),("instance",P),
+                  ("icon",P),("cursor",P),("bg",P),("menu",w.LPCWSTR),("name",w.LPCWSTR)]
+    class NI(c.Structure):
+        _fields_=[("size",w.DWORD),("hwnd",P),("id",w.UINT),("flags",w.UINT),("msg",w.UINT),
+                  ("icon",P),("tip",c.c_wchar*128),("state",w.DWORD),("mask",w.DWORD),
+                  ("text",c.c_wchar*256),("timeout",w.UINT),("title",c.c_wchar*64),
+                  ("info",w.DWORD),("guid",c.c_ubyte*16),("balloon",P)]
+    for fn in (user.CreateWindowExW,user.LoadIconW,user.CreatePopupMenu,c.windll.kernel32.GetModuleHandleW):
+        fn.restype=P
+    user.DefWindowProcW.restype=I
+    user.DefWindowProcW.argtypes=[P,w.UINT,w.WPARAM,w.LPARAM]
+    restart=user.RegisterWindowMessageW("TaskbarCreated")
+    data=NI()
+    @callback
+    def handler(hwnd,msg,wp,lp):
+        if msg==restart:
+            shell.Shell_NotifyIconW(0,c.byref(data))
+            return 0
+        if msg==0x8062 and lp in (0x202,0x205):
+            menu=P(user.CreatePopupMenu())
+            try:
+                for i,text in enumerate([label,"Historique des alertes","Dossier des ZIP","Journal de connexion","Quitter"],1):
+                    user.AppendMenuW(menu,1 if i==1 else 0,i,text)
+                pos=w.POINT()
+                user.GetCursorPos(c.byref(pos))
+                user.SetForegroundWindow(P(hwnd))
+                selected=user.TrackPopupMenu(menu,0x102,pos.x,pos.y,0,P(hwnd),None)
+                if selected==2: show_history()
+                if selected==3:
+                    folder.mkdir(parents=True,exist_ok=True)
+                    os.startfile(str(folder))
+                if selected==4: os.startfile(str(journal))
+                if selected==5: stop.set()
+            finally:user.DestroyMenu(menu)
+            return 0
+        return user.DefWindowProcW(hwnd,msg,wp,lp)
+    inst=c.windll.kernel32.GetModuleHandleW(None)
+    wc=WC(0,handler,0,0,inst,None,None,None,None,"ReleaseTrackerSilent4")
+    if not user.RegisterClassW(c.byref(wc)):raise c.WinError()
+    hwnd=user.CreateWindowExW(0,wc.name,"Release Tracker",0,0,0,0,0,None,None,P(inst),None)
+    if not hwnd:raise c.WinError()
+    data.size=c.sizeof(data)
+    data.hwnd=hwnd
+    data.id=1
+    data.flags=7
+    data.msg=0x8062
+    msg=w.MSG()
+    last=None
+    added=False
+    try:
+        while not stop.wait(.15):
+            while user.PeekMessageW(c.byref(msg),None,0,0,1):
+                user.TranslateMessage(c.byref(msg))
+                user.DispatchMessageW(c.byref(msg))
+            current=(online.is_set(),label)
+            if current!=last:
+                data.icon=user.LoadIconW(None,32516 if current[0] else 32515)
+                data.tip=("Release Tracker · "+("En écoute" if current[0] else "Reconnexion")+" · "+label)[:125]
+                added=bool(shell.Shell_NotifyIconW(1 if added else 0,c.byref(data)))
+                if added:last=current
+    finally:
+        shell.Shell_NotifyIconW(2,c.byref(data))
+        user.DestroyWindow(P(hwnd))
+
+
+def main():
+    if os.name!='nt': raise OSError('Windows requis')
+    import winreg
+    api=c.WinDLL('kernel32',use_last_error=True)
+    api.CreateEventW.restype=c.c_void_p
+    handle=c.c_void_p(api.CreateEventW(None,1,0,r'Local\ReleaseTrackerPC.Silent.3'))
+    exists=c.get_last_error()==183
+    if not handle: raise c.WinError()
+    if '--remove' in sys.argv or '--stop' in sys.argv:
+        if exists: api.SetEvent(handle)
+        if '--remove' in sys.argv:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,RUN,0,winreg.KEY_READ|winreg.KEY_SET_VALUE) as k:
+                try:
+                    if str(script).lower() in winreg.QueryValueEx(k,NAME)[0].lower():
+                        winreg.DeleteValue(k,NAME)
+                except FileNotFoundError: pass
+            settings.unlink(missing_ok=True)
+            script.unlink(missing_ok=True)
+        return
+    if exists:
+        if auto: return
+        if script.exists() and script.read_bytes()==Path(__file__).read_bytes():
+            os.startfile(str(journal))
+            return
+        api.SetEvent(handle)
+        api.CloseHandle(handle)
+        for _ in range(50):
+            time.sleep(.1)
+            handle=c.c_void_p(api.CreateEventW(None,1,0,r'Local\ReleaseTrackerPC.Silent.3'))
+            if not handle: raise c.WinError()
+            if c.get_last_error()!=183: break
+            api.CloseHandle(handle)
+        else: raise RuntimeError("Ancienne instance toujours active")
+    topic,extra=load_profile()
+    if not auto:
+        if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None):
+            input("Quitte l’ancien Release Tracker près de l’horloge, puis appuie sur Entrée.")
+            if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None): return
+        if not topic or '--setup' in sys.argv:
+            topic=input('Nom du sujet ntfy, sans ntfy.sh/ : ').strip()
+        if not valid(topic): raise ValueError('Sujet ntfy invalide')
+        configure(True,topic,extra)
+        log('Démarrage automatique configuré')
+        api.CloseHandle(handle)
+        exe=Path(sys.executable).with_name('pythonw.exe')
+        subprocess.Popen([str(exe),'-I',str(script),'--background'],creationflags=subprocess.CREATE_NO_WINDOW,cwd=root)
+        return
+    if not valid(topic): raise ValueError('Profil absent')
+    stop=threading.Event()
+    def halt():
+        api.WaitForSingleObject(handle,0xffffffff)
+        stop.set()
+    threading.Thread(target=halt,daemon=True).start()
+    if extra: threading.Thread(target=backup,args=(stop,),daemon=True).start()
+    receiver=Receiver(topic)
+    threading.Thread(target=receiver.listen,args=(stop,os.startfile),daemon=True).start()
+    for worker in (history_worker,health_worker):
+        threading.Thread(target=worker,args=(topic,stop),daemon=True).start()
+    try: tray(stop)
+    except Exception as exc:
+        log("Icône indisponible · "+type(exc).__name__)
+        stop.wait()
+    log('Arrêt')
+
+if __name__=='__main__':
+    try: main()
+    except Exception as exc:
+        log('Démarrage impossible · '+type(exc).__name__)
+        if not auto and sys.stdin:
+            input('Erreur : '+type(exc).__name__+' · Entrée pour quitter.')

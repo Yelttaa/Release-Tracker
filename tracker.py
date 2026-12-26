@@ -61,13 +61,26 @@ def get(path, binary=False):
         time.sleep(1)
 
 
-def desktop_action(topic, link):
+def watch_list(raw):
+    sources, favorites = {}, set()
+    for entry in raw.split():
+        name = entry.lstrip("*").removeprefix("https://github.com/").rstrip("/").removesuffix(".git")
+        if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", name) or name.split("/")[-1] in (".", ".."):
+            raise ValueError("Invalid source")
+        sources.setdefault(name.lower(), name)
+        if entry.startswith("*"):
+            favorites.add(name.lower())
+    return list(sources.values()), favorites
+
+
+def desktop_action(topic, link, download=False):
     raw = topic.encode("ascii")
     channel = hmac.digest(raw, b"release-tracker/pc/channel/v1", "sha256").hex()[:48]
     key = hmac.digest(raw, b"release-tracker/pc/signature/v1", "sha256")
-    text = f"rt1|{int(time.time())}|{link}"
+    kind = "zip1" if download else "rt1"
+    text = f"{kind}|{int(time.time())}|{link}"
     sig = hmac.digest(key, text.encode(), "sha256").hex()
-    return {"action": "http", "label": "Ouvrir sur mon PC", "method": "POST",
+    return {"action": "http", "label": "ZIP sur mon PC" if download else "Ouvrir sur mon PC", "method": "POST",
             "url": "https://ntfy.sh/rtpc-" + channel, "body": text + "|" + sig}
 
 
@@ -81,7 +94,8 @@ def push(title, text, link=None, archive=None, priority=3):
         body["message"] += "\n\n" + link
         if re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/tag/[A-Za-z0-9_+./%~-]+", link) and len(link) <= 650:
             body["actions"] = [desktop_action(body["topic"], link)]
-    if archive:
+    if archive and len(archive) <= 650 and link and archive.split("/")[:5] == link.split("/")[:5]:
+        body.setdefault("actions", []).append(desktop_action(body["topic"], archive, True))
         body.setdefault("actions", []).append({"action": "view", "label": "Télécharger le ZIP", "url": archive})
     req = Request("https://ntfy.sh/", data=json.dumps(body).encode(),
                   headers={"Content-Type": "application/json"})
@@ -114,7 +128,31 @@ def details(row):
     ]:
         if re.search(pattern, text) and not (hints and label == "Corrections"):
             hints.append(label)
-    return " · ".join(hints[:2]) or "Ouvre la release pour voir les changements.", crash
+    changes = []
+    for line in text.splitlines():
+        if re.search(r"known issue|unfixed|not fixed|unresolved|still crash|todo|planned", line):
+            continue
+        action = next((v for pattern, v in [
+            (r"\b(fix(ed|es)?|resolved|corrected|corrig\w*)\b", "Correction"),
+            (r"\b(add(ed|s)?|introduced|ajout\w*)\b", "Ajout"),
+            (r"\b(improved|optimized|optimised|amélior\w*)\b", "Amélioration"),
+            (r"\b(removed|deleted|supprim\w*)\b", "Suppression"),
+            (r"\b(updated|changed|modified)\b", "Modification")
+        ] if re.search(pattern, line)), None)
+        target = next((v for pattern, v in [
+            (r"crash|plantage", "plantages"), (r"memory leak", "fuites de mémoire"),
+            (r"stutter|freeze|hitch", "saccades ou blocages"),
+            (r"performance|frame rate|fps", "performances"), (r"compatib", "compatibilité"),
+            (r"translation|locali[sz]ation", "traductions"), (r"save game|save file|saving", "sauvegardes"),
+            (r"settings|config", "réglages"), (r"controller|gamepad", "manette"),
+            (r"keyboard|keybind|shortcut", "raccourcis clavier"), (r"menu|interface|\bui\b", "interface"),
+            (r"loading|startup", "chargement"), (r"animation", "animations"),
+            (r"audio|sound", "audio"), (r"texture", "textures"), (r"bug", "bugs")
+        ] if re.search(pattern, line)), None)
+        if action and target and (action, target) not in changes:
+            changes.append((action, target))
+    return ("\n".join(f"• {a} — {t}" for a, t in changes[:3]) or
+            " · ".join(hints[:2]) or "Consulte les notes de version."), crash
 
 
 def assets(row):
@@ -160,11 +198,35 @@ def scan(state, source, name, rows, now, send, legacy=None):
     fresh = key not in entries
     item = entries.setdefault(key, {"versions": {}, "start": now, "failures": 0})
     versions = item["versions"]
+    complete = len(rows) < 100
+    _, stars = watch_list(os.environ.get("WATCH_LIST", ""))
+    favorite = key in stars
     if item["failures"] >= 3:
         send("Suivi rétabli", name + " est de nouveau accessible.")
     item["failures"] = 0
     rows = sorted((r for r in rows if not r["draft"] and r.get("published_at")),
                   key=lambda r: (r["published_at"], r["id"]))
+    missing = item.setdefault("missing", {})
+    visible = {str(r["id"]) for r in rows}
+    previous = set(item.get("visible", []))
+    for rid in sorted((previous | set(missing)) - visible):
+        if rid not in versions:
+            missing.pop(rid, None)
+            continue
+        if not complete:
+            missing.pop(rid, None)
+            continue
+        if missing.get(rid, 0) >= 2:
+            tag = versions[rid]["tag"]
+            send(name, f"Version retirée ou devenue privée · {tag}", None, None, 4 if favorite else 3)
+            remember(state, now, f"{name} · Version retirée · {tag}")
+            versions[rid]["withdrawn"] = True
+            del missing[rid]
+        else:
+            missing[rid] = missing.get(rid, 0) + 1
+    item["visible"] = sorted(visible)
+    for rid in visible:
+        missing.pop(rid, None)
     last = item.get("last")
     if not last and versions:
         last = max(versions.values(), key=lambda v: v["published"])["tag"]
@@ -174,7 +236,7 @@ def scan(state, source, name, rows, now, send, legacy=None):
         rid = str(row["id"])
         old = versions.get(rid)
         current = snapshot(row)
-        event = identify(row, old, current)
+        event = "Version rétablie" if old and old.get("withdrawn") else identify(row, old, current)
         when = int(datetime.fromisoformat(row["published_at"].replace("Z", "+00:00")).timestamp())
         baseline = (fresh and not legacy) or (old is None and when < item["start"])
         if fresh and legacy and rid in legacy["seen"]:
@@ -185,9 +247,15 @@ def scan(state, source, name, rows, now, send, legacy=None):
             summary, crash = details(row)
             if event == "Fichiers mis à jour":
                 summary, crash = "Les pièces jointes de cette version ont changé.", False
+            files = assets(row)
+            zip_link = archive_url(row)
+            if files:
+                size = sum(a["size"] for a in files if not zip_link or a.get("browser_download_url") == zip_link)
+                unit = f"{size / 1048576:.1f} Mo" if size >= 1048576 else f"{max(1, round(size / 1024))} Ko"
+                summary += "\n" + ("ZIP" if zip_link else f"{len(files)} fichier(s) au total") + " · " + unit
             line = f"{name} · {event} · {transition}"
             send(name, f"{event} · {transition}\n{summary}", row["html_url"],
-                 archive_url(row), 4 if crash else 3)
+                 zip_link, 4 if favorite or (crash and not stars) else 3)
             remember(state, now, line)
         versions[rid] = current
         if old is None and (not baseline or fresh):
@@ -265,7 +333,11 @@ def report(state, now, daily=False):
         if not daily or stamp > state.get("digest_at", now - DAY):
             lines.append(datetime.fromtimestamp(stamp, PARIS).strftime("%d/%m %H:%M") + " · " + title)
     if lines or not daily:
-        push("Récapitulatif" if daily else "Historique", "\n".join(lines[:10]) or "Aucune mise à jour enregistrée.")
+        from collections import Counter
+        counts = Counter(title.split(" · ")[0] for stamp, title in state.get("history", []) if stamp >= now - 7 * DAY)
+        top = " · ".join(f"{k[:32]} ({v})" for k, v in counts.most_common(3))
+        text = ("Activité sur 7 jours · " + top + "\n" if top else "") + "\n".join(lines[:20])
+        push("Récapitulatif" if daily else "Historique", text or "Aucune mise à jour enregistrée.")
     if daily:
         state["digest_at"] = now
 
@@ -283,9 +355,22 @@ def maintenance(state, repo, now):
     state["status_at"] = now
 
 
+def check_gap(state, now, repo):
+    try:
+        runs = get(repo + "/actions/workflows/tracker.yml/runs?status=success&per_page=5")["workflow_runs"]
+        if not runs:
+            return
+        last = max(int(datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")).timestamp()) for r in runs)
+        if now - last >= 900 and last > state.get("gap", 0):
+            push("Suivi rétabli", f"Intervalle de {(now-last)//60} min depuis le dernier succès. Contrôle terminé.")
+            state["gap"] = now
+    except Exception:
+        print("::warning::Could not verify previous run.")
+
+
 def run():
     env = os.environ
-    sources = list(dict.fromkeys(env["WATCH_LIST"].split()))
+    sources, favorites = watch_list(env["WATCH_LIST"])
     topic = env["NTFY_TOPIC"].strip()
     if not sources or not all(re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", s) for s in sources):
         raise SystemExit("Check WATCH_LIST.")
@@ -334,15 +419,17 @@ def run():
         except Exception:
             errors += 1
             print(f"::warning::Processing or delivery failed for source {i}. Will retry.")
-    print(f"Accessible sources: {available}/{len(sources)}. Without releases: {empty}.")
+    print(f"Accessible sources: {available}/{len(sources)}. Without releases: {empty}. Favorites: {len(favorites)}.")
     if old:
         print(f"Migrated checkpoints: {total}.")
     try:
         if not errors and available == len(sources):
             confirm_schedule(state, available, repo)
+            if mode == "Check" and env.get("GITHUB_RUN_ID"):
+                check_gap(state, now, repo)
         if mode == "Test":
             push("Release Tracker", f"Test réussi · {available}/{len(sources)} dépôts accessibles.")
-        if env.get("DAILY_DIGEST", "").lower() == "true":
+        if (env.get("DAILY_DIGEST") or "true").lower() == "true":
             local = datetime.fromtimestamp(now, PARIS)
             prev = datetime.fromtimestamp(state.get("digest_at", 0), PARIS)
             if local.hour >= 20 and local.date() > prev.date():

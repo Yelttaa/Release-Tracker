@@ -119,6 +119,41 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(backup)
         self.assertEqual(recovered, self.state)
 
+    def test_removed_and_republished(self):
+        self.scan(release(1))
+        self.scan()
+        self.scan()
+        self.assertFalse(self.sent)
+        self.scan()
+        self.scan()
+        self.assertEqual(len(self.sent),1)
+        self.scan(release(1))
+        self.assertIn("rétablie",self.sent[-1][1])
+
+    def test_private_list_and_priorities(self):
+        raw = "*https://github.com/x/a/ x/a y/b"
+        self.assertEqual(t.watch_list(raw), (["x/a","y/b"],{"x/a"}))
+        with patch.dict(os.environ, {"WATCH_LIST":raw}):
+            for source in ("x/a","y/b"):
+                self.scan(release(1),source=source)
+                self.scan(release(1),release(2),source=source)
+            self.assertEqual([x[-1] for x in self.sent],[4,3])
+            self.assertIn("ZIP",self.sent[0][1])
+            self.assertIn("plantages",self.sent[0][1])
+
+    def test_desktop_archive(self):
+        url=t.archive_url(release(1))
+        data=t.desktop_action("sample",url,True)
+        self.assertTrue(data["body"].startswith("zip1|"))
+        self.assertNotIn("sample",data["url"])
+
+    def test_gap(self):
+        with patch.object(t,"push") as p, patch.object(t,"get",return_value={
+                "workflow_runs":[{"updated_at":"2026-01-02T00:00:00Z"}]}):
+            for delta in [899,901,1000]:
+                t.check_gap(self.state,1767312000+delta,"x/y")
+            p.assert_called_once()
+
     def test_daily_and_history(self):
         with patch.object(t, "push") as p:
             t.report(self.state, 1767312000, True)
