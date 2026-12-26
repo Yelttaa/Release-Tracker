@@ -2,7 +2,7 @@ name: Release Tracker
 
 on:
   schedule:
-    - cron: '2-59/5 * * * *'
+    - cron: '3,8,13,18,23,28,33,38,43,48,53,58 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -16,6 +16,7 @@ on:
           - History
           - Verify backup
           - Simulate
+          - Status
       position:
         description: Source number for Simulate only (starts at 1)
         type: number
@@ -97,8 +98,62 @@ jobs:
               raise SystemExit('Simulation failed. Check source and delivery settings.')
           PY
 
+      - name: Send a private status report
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'Status'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WATCH_LIST: ${{ secrets.WATCH_LIST }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DISPLAY_NAMES: ${{ secrets.DISPLAY_NAMES }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os
+          from datetime import datetime
+          import tracker as t
+
+          def report():
+              repo = os.environ['GITHUB_REPOSITORY']
+              sources = list(dict.fromkeys(os.environ['WATCH_LIST'].split()))
+              aliases = {k.strip().lower(): v.strip() for k, sep, v in
+                         (s.partition('=') for s in os.getenv('DISPLAY_NAMES', '').splitlines()) if sep}
+              try:
+                  runs = t.get(repo + '/actions/workflows/tracker.yml/runs?event=schedule&status=success&per_page=1')['workflow_runs']
+                  last = 'Aucun succès automatique enregistré'
+                  if runs:
+                      stamp = datetime.fromisoformat(runs[0]['updated_at'].replace('Z', '+00:00'))
+                      last = 'Dernier succès auto · ' + stamp.astimezone(t.PARIS).strftime('%d/%m à %H:%M')
+              except Exception:
+                  last = 'Historique automatique indisponible'
+              lines, available = [], 0
+              for i, source in enumerate(sources, 1):
+                  title = aliases.get(source.lower()) or source.split('/')[-1].replace('-', ' ')
+                  try:
+                      rows = t.get(source + '/releases?per_page=100')
+                      latest = max((r for r in rows if r.get('published_at') and not r['draft']),
+                                   key=lambda r: (r['published_at'], r['id']), default=None)
+                      tag = latest['tag_name'][:18] if latest else 'aucune release'
+                      if latest and latest['prerelease']:
+                          tag += ' (préversion)'
+                      available += 1
+                  except Exception:
+                      tag = 'indisponible'
+                  lines.append(f'{i}. {title[:26]} · {tag}')
+              text = last + '\n' + '\n'.join(lines)
+              if len(text) > 895:
+                  text = text[:875] + '\n… liste abrégée'
+              t.push(f'Bilan · {available}/{len(sources)} accessibles', text,
+                     'https://github.com/' + repo + '/actions/workflows/tracker.yml')
+              print(f'Status accepted by ntfy. Accessible sources: {available}/{len(sources)}.')
+              print(last)
+
+          try:
+              report()
+          except Exception:
+              raise SystemExit('Status report unavailable. No private details logged.')
+          PY
+
       - name: Check published releases
-        if: inputs.mode != 'Simulate'
+        if: inputs.mode != 'Simulate' && inputs.mode != 'Status'
         id: scan
         env:
           GH_TOKEN: ${{ github.token }}
