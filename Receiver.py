@@ -177,7 +177,7 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 401
+VERSION = 402
 import base64, datetime, zipfile, tempfile
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -225,6 +225,8 @@ def download_zip(url):
                     if total>cap or shutil.disk_usage(folder).free<len(block)+32*1024**2: raise ValueError()
                     f.write(block)
             if (length and total!=length) or not zipfile.is_zipfile(tmp): raise ValueError()
+        with zipfile.ZipFile(tmp) as archive:
+            if not archive.infolist(): raise ValueError()
         # Generated name only. Never unpack or execute the file.
         name="RT-"+url.split("/")[4][:40]+"-"+time.strftime("%Y%m%d-%H%M%S")+"-"+os.urandom(3).hex()+".zip"
         tmp.rename(folder/name)
@@ -232,6 +234,11 @@ def download_zip(url):
             Path(str(folder/name)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
         except OSError: pass
         label="ZIP enregistré dans Téléchargements"
+        try:
+            os.startfile(str(folder/name), "open")
+            label="ZIP enregistré · Ouverture demandée"
+        except OSError as exc:
+            label="ZIP enregistré · Ouverture impossible ("+str(getattr(exc,"winerror",0))+")"
     except Exception as exc:
         label="Échec du ZIP · "+type(exc).__name__
     finally:
