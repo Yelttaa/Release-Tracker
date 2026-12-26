@@ -72,13 +72,18 @@ jobs:
           /usr/bin/python3 - <<'PY'
           import os
           import tracker
+          stage = 'configuration'
           try:
               sources = list(dict.fromkeys(os.environ['WATCH_LIST'].split()))
               n = int(os.environ['POSITION'])
               if not 1 <= n <= len(sources):
                   raise SystemExit('Choose a valid source number.')
               source = sources[n - 1]
-              rows = tracker.get(source + '/releases?per_page=100')
+              stage = 'GitHub release lookup'
+              rows = tracker.get(source + '/releases?per_page=10')
+              if sum(bool(r.get('published_at') and not r['draft'] and not r['prerelease']) for r in rows) < 2 and len(rows) == 10:
+                  rows = tracker.get(source + '/releases?per_page=100')
+              stage = 'local simulation'
               stable = sorted((r for r in rows if r.get('published_at') and not r['draft'] and not r['prerelease']),
                               key=lambda r: (r['published_at'], r['id']))
               if len(stable) < 2:
@@ -92,10 +97,13 @@ jobs:
               if len(alerts) != 1:
                   raise SystemExit('No unique replay available.')
               title, text, link, archive, level = alerts[0]
+              stage = 'notification delivery'
               tracker.push('[Simulation] ' + title, text, link, archive, level)
               print('One simulation accepted by ntfy. Live history unchanged.')
-          except Exception:
-              raise SystemExit('Simulation failed. Check source and delivery settings.')
+          except Exception as exc:
+              code = getattr(exc, 'code', None)
+              detail = f'HTTP {code}' if isinstance(code, int) else type(exc).__name__
+              raise SystemExit(f'Simulation failed during {stage} ({detail}).') from None
           PY
 
       - name: Send a private status report
