@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 FILE = Path("checkpoints.json")
 BACKUP = "rt-checkpoint-v2"
@@ -83,6 +83,12 @@ def catalog(raw, state):
             if source.lower() not in names:
                 names[source.lower()] = source
                 stars.update(flags)
+    for key, favorite in state.get("favorites", {}).items():
+        if key in names:
+            if favorite:
+                stars.add(key)
+            else:
+                stars.discard(key)
     return list(names.values()), stars
 
 
@@ -92,19 +98,28 @@ def combined(raw, state):
     return [n for n in names if n.lower() not in hidden], stars - hidden
 
 
-def publish_list(raw, state, topic, now):
+def publish_list(raw, state, topic, now, dashboard=False):
     names, stars = catalog(raw, state)
     hidden = set(state.get("removed", []))
     rows = [[n, n.lower() in stars, n.lower() not in hidden] for n in names]
+    if dashboard:
+        for row in rows:
+            item = state.get("sources", {}).get(row[0].lower(), {})
+            rule = state.get("notifications", {}).get(row[0].lower(), {})
+            row.append(dict(item.get("latest", {}), failed=bool(item.get("failures")), rule=rule))
     payload = zlib.compress(json.dumps(rows, separators=(",", ":")).encode())
     secret = topic.encode("ascii")
-    channel = "rtlist-" + hmac.digest(secret, b"tracker/list/channel/v1", "sha256").hex()[:48]
-    key = hmac.digest(secret, b"tracker/list/key/v1", "sha256")
+    version = b"v2" if dashboard else b"v1"
+    channel = "rtlist-" + hmac.digest(secret, b"tracker/list/channel/"+version, "sha256").hex()[:48]
+    key = hmac.digest(secret, b"tracker/list/key/"+version, "sha256")
+    prefix = "dashboard" if dashboard else "list"
     fingerprint = hmac.digest(key, payload, "sha256").hex()
-    if state.get("list_id") == fingerprint and now-state.get("list_at",0) < 10800:
+    if state.get(prefix+"_id") == fingerprint and now-state.get(prefix+"_at",0) < 10800:
         return
     token = Fernet(base64.urlsafe_b64encode(key)).encrypt_at_time(payload, now)
     parts = [token[i:i+3400] for i in range(0,len(token),3400)]
+    if len(parts) > 32:
+        raise ValueError()
     ident = hashlib.sha256(token).hexdigest()[:24]
     for i, part in enumerate(parts):
         packet = f"list1|{ident}|{i}|{len(parts)}|".encode()+part
@@ -113,7 +128,7 @@ def publish_list(raw, state, topic, now):
         with http.open(req,timeout=12) as res:
             if not json.load(res).get("id"):
                 raise OSError()
-    state.update(list_id=fingerprint, list_at=now)
+    state[prefix+"_id"], state[prefix+"_at"] = fingerprint, now
     print("Encrypted desktop list synchronized.")
 
 
@@ -129,6 +144,7 @@ def pending_additions(topic, now):
     secret = topic.encode("ascii")
     channel = "rtadd-" + hmac.digest(secret, b"tracker/add/channel/v1", "sha256").hex()[:48]
     key = hmac.digest(secret, b"tracker/add/key/v1", "sha256")
+    box = Fernet(base64.urlsafe_b64encode(hmac.digest(secret, b"tracker/edit/v2", "sha256")))
     with http.open("https://ntfy.sh/" + channel + "/json?poll=1&since=6h", timeout=10) as stream:
         for i, line in enumerate(stream):
             if i >= 300:
@@ -138,13 +154,22 @@ def pending_additions(topic, now):
                 if obj.get("topic") != channel or obj.get("event") != "message":
                     continue
                 message = obj["message"]
-                if not isinstance(message, str) or not message.isascii() or len(message)>300:
+                if not isinstance(message, str) or not message.isascii() or len(message)>800:
                     continue
+                encrypted = message.startswith("edit2|")
+                if encrypted:
+                    try:
+                        message = box.decrypt(message[6:].encode()).decode("ascii")
+                    except InvalidToken:
+                        continue
                 body, sig = message.rsplit("|", 1)
                 if not hmac.compare_digest(sig, hmac.digest(key, body.encode(), "sha256").hex()):
                     continue
                 kind, timestamp, nonce, star, name = body.split("|")
-                if kind not in ("add1","remove1","restore1") or not -300 <= now-int(timestamp) <= 21600:
+                private = re.fullmatch(r"star2|prefs2:[01],\d{1,2},\d{1,2}|(?:ignore2|undo2|remind2):[0-9a-f]{64}",kind)
+                if kind not in ("add1","remove1","restore1") and not (encrypted and private):
+                    continue
+                if not -300 <= now-int(timestamp) <= 21600:
                     continue
                 if not re.fullmatch("[a-f0-9]{24}", nonce) or star not in ("0","1"):
                     continue
@@ -167,7 +192,16 @@ def apply_additions(state, raw, topic, now):
         count += 1
         key = name.lower()
         removed = set(state.get("removed", []))
-        if kind == "remove1":
+        if ":" in kind:
+            if key not in known or not notification_edit(state,key,kind,now):
+                continue
+            result = "Préférences de notification enregistrées."
+        elif kind == "star2":
+            if key not in known:
+                continue
+            state.setdefault("favorites", {})[key] = star
+            result = "Favoris mis à jour."
+        elif kind == "remove1":
             if key in known and key not in removed:
                 state["removed"] = sorted(removed | {key})
                 result = "Retiré du suivi · " + name
@@ -197,6 +231,7 @@ def apply_additions(state, raw, topic, now):
                 known.add(key)
                 state["removed"] = sorted(removed - {key})
                 result = ("★ Favori ajouté · " if star else "Dépôt ajouté · ") + name
+        result = result.removesuffix(" · " + name)
         done[nonce] = now
         state.setdefault("add_notices", {})[nonce] = [os.getenv("GITHUB_RUN_ID"), result]
         state["add_receipts"] = {k:v for k,v in done.items() if now-v < DAY}
@@ -329,6 +364,61 @@ def remember(state, now, line):
     state["history"] = (state.get("history", []) + [[now, line]])[-80:]
 
 
+def quiet_hours(start, end, now):
+    hour = datetime.fromtimestamp(now, PARIS).hour
+    return start <= hour < end if start <= end else hour >= start or hour < end
+
+
+def schedule_notifications(state, source, now, send):
+    key = source.lower()
+    rule = state.get("notifications", {}).get(key, {})
+    quiet = quiet_hours(rule.get("start",0),rule.get("end",0),now)
+    queue = state.get("deferred", {}).get(key, [])
+    if not rule.get("muted") and not quiet:
+        while queue:
+            send(*queue[0])
+            queue.pop(0)
+        reminder = rule.get("reminder")
+        if reminder and now >= reminder[0]:
+            send("Rappel de mise à jour", "Version " + reminder[1], reminder[2])
+            rule.pop("reminder")
+
+    def deliver(*args):
+        if rule.get("muted"):
+            return
+        if quiet:
+            waiting = state.setdefault("deferred", {}).setdefault(key, [])
+            if list(args) not in waiting:
+                waiting.append(list(args))
+                del waiting[:-20]
+        else:
+            send(*args)
+    return deliver
+
+
+def notification_edit(state, key, kind, now):
+    rule = state.setdefault("notifications", {}).setdefault(key, {})
+    latest = state.get("sources", {}).get(key, {}).get("latest", {})
+    action, _, value = kind.partition(":")
+    if action=="prefs2":
+        muted, start, end = map(int,value.split(","))
+        if not 0<=start<24 or not 0<=end<24:
+            return False
+        rule.update(muted=bool(muted), start=start, end=end)
+        if muted:
+            state.get("deferred", {}).pop(key,None)
+    elif latest.get("tag") and hashlib.sha256(latest["tag"].encode()).hexdigest() == value:
+        if action=="ignore2":
+            rule["ignore"] = latest["tag"]
+        elif action=="undo2":
+            rule.pop("ignore", None)
+        elif action=="remind2":
+            rule["reminder"] = [now+DAY, latest["tag"], latest.get("url")]
+    else:
+        return False
+    return True
+
+
 def scan(state, source, name, rows, now, send, legacy=None):
     """First sight seeds a source. Persist each successful delivery independently."""
     entries = state.setdefault("sources", {})
@@ -339,11 +429,18 @@ def scan(state, source, name, rows, now, send, legacy=None):
     complete = len(rows) < 100
     _, stars = combined(os.environ.get("WATCH_LIST", ""), state)
     favorite = key in stars
+    send = schedule_notifications(state,source,now,send)
     if item["failures"] >= 3:
         send("Suivi rétabli", name + " est de nouveau accessible.")
     item["failures"] = 0
     rows = sorted((r for r in rows if not r["draft"] and r.get("published_at")),
                   key=lambda r: (r["published_at"], r["id"]))
+    item["latest"] = {"checked": now}
+    if rows:
+        latest = rows[-1]
+        item["latest"].update(tag=latest["tag_name"][:100], published=latest["published_at"],
+                              beta=bool(latest["prerelease"]), archive=archive_url(latest),
+                              url=latest.get("html_url"), summary=details(latest)[0])
     missing = item.setdefault("missing", {})
     visible = {str(r["id"]) for r in rows}
     previous = set(item.get("visible", []))
@@ -379,7 +476,8 @@ def scan(state, source, name, rows, now, send, legacy=None):
         baseline = (fresh and not legacy) or (old is None and when < item["start"])
         if fresh and legacy and rid in legacy["seen"]:
             baseline = True
-        if event and not baseline:
+        ignored = state.get("notifications", {}).get(key, {}).get("ignore")==current["tag"]
+        if event and not baseline and not ignored:
             before, after = old["tag"] if old else last, current["tag"]
             transition = f"{before} → {after}" if before and before != after else after
             summary, crash = details(row)
@@ -543,7 +641,7 @@ def run():
         except Exception:
             print(f"::warning::Source {i} unavailable.")
             try:
-                unavailable(state, source, name, push)
+                unavailable(state, source, name, schedule_notifications(state,source,now,push))
             except Exception:
                 errors += 1
                 print("::warning::Health alert failed.")
@@ -578,6 +676,7 @@ def run():
     if mode == "Check" and env.get("ACCEPT_ADDITIONS") == "true":
         try:
             publish_list(env["WATCH_LIST"], state, topic, now)
+            publish_list(env["WATCH_LIST"], state, topic, now, dashboard=True)
         except Exception:
             print("::warning::Desktop list sync delayed. Will retry.")
     if sources and not available:

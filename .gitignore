@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+checkpoints.json
+*.dat
+*.bin
+*.log
+*.part
+.env
+Apercu-V6.png

@@ -458,7 +458,8 @@ class AdditionTests(unittest.TestCase):
             self.assertEqual(t.configured_sources()[0][-1],self.sender)
             t.ack_additions()
             p.assert_called_once()
-            self.assertIn(self.sender,p.call_args.args[1])
+            self.assertIn("ajouté",p.call_args.args[1])
+            self.assertNotIn(self.sender,p.call_args.args[1])
             os.environ["GITHUB_RUN_ID"]="322"
             t.ack_additions()
             p.assert_called_once()
