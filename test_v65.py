@@ -65,3 +65,61 @@ class Regressions(unittest.TestCase):
         monitor.scan(state,"x/a","test",[release(1),release(2)],2,send)
         self.assertEqual(send.call_args.args[-1],5)
         self.assertIn("Publié le",send.call_args.args[1])
+
+    def test_batch_and_unknown(self):
+        import model65 as m
+        good,dupes,bad=m.parse_batch(rt,"a/a\nA/A https://github.com/x/y bad",[])
+        self.assertEqual((good,dupes,bad),(["a/a","x/y"],1,1))
+        row=["a/a",True,True,dict(tag="v2")]
+        self.assertFalse(m.identified(rt,row))
+        self.assertNotEqual(m.status(rt,row)[0],"À jour")
+        row[3]["local"]="1.0"
+        self.assertTrue(m.identified(rt,row))
+
+    def test_sparse_series(self):
+        import model65 as m
+        item={}
+        rows=[["x/y",False,True,item]]
+        self.assertTrue(all(v is None for d,v in m.series(rows,30)))
+        now=int(time.time())
+        monitor.observe(item,now,publications=2)
+        monitor.observe(item,now,publications=2)
+        self.assertEqual(m.series(rows,7)[-1][1],2)
+        self.assertEqual(m.totals(rows,7)[0],100)
+        rows.append(["y/z",False,True,{}])
+        self.assertIsNone(m.series(rows,7)[-1][1])
+
+    def test_batch_partial(self):
+        with patch.object(rt,"local_edits",return_value={}),patch.object(rt,"write_edits"), \
+             patch.object(rt,"private_edit",return_value=("channel","encrypted")), \
+             patch.object(rt,"post_change",side_effect=[None,OSError()]),patch.object(rt,"sync_now") as sync:
+            rows=[["x/a",True,True,{}],["x/b",False,True,{}]]
+            sent,msg=rt.submit_batch("",rows,"star2")
+            self.assertEqual(sent,rows[:1])
+            sync.assert_called_once()
+
+    @unittest.skipUnless(os.name=="nt","Qt sous Windows")
+    def test_window_qt(self):
+        import desktop65 as ui
+        app=ui.application()
+        with patch.object(rt,"build_opener") as network,patch.object(rt,"protect") as profile:
+            panel=ui.Window(rt,threading.Event(),rt.queue.Queue(),None,True)
+            panel.resize(975,724)
+            panel.setAttribute(ui.Qt.WA_DontShowOnScreen,True)
+            panel.show()
+            try:
+                for page in range(9):
+                    panel.navigate(page)
+                    app.processEvents()
+                panel.navigate(1)
+                panel.search.setText("orbite")
+                self.assertEqual(len(panel.visible),1)
+                panel.close()
+                self.assertFalse(panel.isVisible())
+                self.assertFalse(panel.stop.is_set())
+                network.assert_not_called()
+                profile.assert_not_called()
+            finally:
+                panel.shutdown()
+                panel.deleteLater()
+                app.processEvents()

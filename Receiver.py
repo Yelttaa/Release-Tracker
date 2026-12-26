@@ -1151,6 +1151,29 @@ def date_text(stamp, fmt="%d/%m/%Y"):
     return time.strftime(fmt, time.localtime(stamp)) if stamp else "—"
 
 
+def submit_batch(topic,rows,kind):
+    if not 1<=len(rows)<=10:raise ValueError()
+    sent=[]
+    edits=local_edits(topic)
+    for name,star,active,meta in rows:
+        try:
+            name=repo_name(name)
+            if kind=="add1":
+                info=read_url("https://api.github.com/repos/"+name)
+                if info.get("private") is not False or info.get("disabled") or info.get("full_name","").lower()!=name.lower():
+                    continue
+            post_change(*private_edit(topic,name,star,kind))
+            edits[name.lower()]=[name,star,active,int(time.time()),True]
+            sent.append([name,star,active,meta])
+        except HTTPError as exc:
+            exc.close()
+            if exc.code in (403,429):break
+        except (OSError,ValueError):continue
+    if not sent:raise ValueError()
+    write_edits(topic,edits)
+    return sent,f"{len(sent)}/{len(rows)} transmis. "+sync_now()
+
+
 def submit_change(topic, name, star, active, kind):
     name = repo_name(name)
     if kind == "add1":

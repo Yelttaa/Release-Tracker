@@ -10,7 +10,7 @@ import sys
 import time
 import zipfile
 import zlib
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -106,7 +106,8 @@ def publish_list(raw, state, topic, now, dashboard=False):
         for row in rows:
             item = state.get("sources", {}).get(row[0].lower(), {})
             rule = state.get("notifications", {}).get(row[0].lower(), {})
-            row.append(dict(item.get("latest", {}), failed=bool(item.get("failures")), rule=rule))
+            row.append(dict(item.get("latest", {}), failed=bool(item.get("failures")), rule=rule,
+                            days=item.get("days",{}), protocol=65))
     payload = zlib.compress(json.dumps(rows, separators=(",", ":")).encode())
     secret = topic.encode("ascii")
     version = b"v2" if dashboard else b"v1"
@@ -434,6 +435,19 @@ def notification_edit(state, key, kind, now):
     return True
 
 
+def observe(item, now, failed=False, publications=0):
+    if item.get("observed_at")==now:
+        return
+    item["observed_at"]=now
+    day=datetime.fromtimestamp(now,timezone.utc).date().isoformat()
+    days=item.setdefault("days",{})
+    counters=days.setdefault(day,[0,0,0])
+    counters[0]+=1
+    counters[1]+=int(failed)
+    counters[2]+=publications
+    for old in sorted(days)[:-90]:del days[old]
+
+
 def scan(state, source, name, rows, now, send, legacy=None):
     """First sight seeds a source. Persist each successful delivery independently."""
     entries = state.setdefault("sources", {})
@@ -451,8 +465,11 @@ def scan(state, source, name, rows, now, send, legacy=None):
     rows = sorted((r for r in rows if not r["draft"] and r.get("published_at")),
                   key=lambda r: (r["published_at"], r["id"]))
     item["latest"] = {"checked": now}
+    published_count=0
     if rows:
         latest = rows[-1]
+        item["latest"]["archives"]=[[a.get("browser_download_url"),a["size"]] for a in assets(latest)
+                                     if a["name"].lower().endswith(".zip")][:32]
         item["latest"].update(tag=latest["tag_name"][:100], published=latest["published_at"],
                               beta=bool(latest["prerelease"]), archive=archive_url(latest),
                               url=latest.get("html_url"), summary=details(latest)[0])
@@ -492,6 +509,8 @@ def scan(state, source, name, rows, now, send, legacy=None):
         if fresh and legacy and rid in legacy["seen"]:
             baseline = True
         ignored = state.get("notifications", {}).get(key, {}).get("ignore")==current["tag"]
+        if not baseline and old is None:
+            published_count+=1
         if event and not baseline and not ignored:
             before, after = old["tag"] if old else last, current["tag"]
             transition = f"{before} → {after}" if before and before != after else after
@@ -521,6 +540,7 @@ def scan(state, source, name, rows, now, send, legacy=None):
         elif old and old["tag"] == last:
             last = current["tag"]
             item["last"] = last
+    observe(item,now,publications=published_count)
     # Keep a generous window for reordered or withdrawn releases.
     if len(versions) > 250:
         keep = sorted(versions, key=lambda rid: versions[rid]["published"])[-250:]
@@ -672,6 +692,7 @@ def run():
             print(f"::warning::Source {i} unavailable.")
             try:
                 unavailable(state, source, name, schedule_notifications(state,source,now,push))
+                observe(state["sources"][source.lower()],now,failed=True)
             except Exception:
                 errors += 1
                 print("::warning::Health alert failed.")

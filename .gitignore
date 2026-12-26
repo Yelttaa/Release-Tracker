@@ -8,3 +8,10 @@ checkpoints.json
 *.part
 .env
 Apercu-V6.png
+preview65/
+*.ini
+*.pyz
+*.tmp
+*.zip
+*.part.*
+*.ico
