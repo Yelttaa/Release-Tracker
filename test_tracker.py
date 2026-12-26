@@ -129,8 +129,20 @@ class MonitorTests(unittest.TestCase):
             p.assert_called_once()
             self.assertIn("Example", p.call_args.args[1])
 
+    def test_schedule_receipt(self):
+        with patch.object(t, "push") as p, patch.dict(os.environ, {
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ID": "42"
+        }):
+            t.confirm_schedule(self.state, 3, "u/r")
+            self.assertFalse(p.called)
+            os.environ["GITHUB_EVENT_NAME"] = "schedule"
+            t.confirm_schedule(self.state, 3, "u/r")
+            t.confirm_schedule(self.state, 3, "u/r")
+            p.assert_called_once()
+            self.assertEqual(p.call_args.args[2], "https://github.com/u/r/actions/runs/42")
+
     def test_multiple_runs_and_private_logs(self):
-        config = {"GH_TOKEN": "dummy", "NTFY_TOPIC": "example-topic", "WATCH_LIST": "x/a",
+        config = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GH_TOKEN": "dummy", "NTFY_TOPIC": "example-topic", "WATCH_LIST": "x/a",
                   "GITHUB_REPOSITORY": "x/watch", "MODE": "Check", "STATE_KEY": "25"*32,
                   "DISPLAY_NAMES": "x/a=Alias", "DAILY_DIGEST": "false"}
         response = {"x/watch": {"pushed_at": "2026-01-01T00:00:00Z"},

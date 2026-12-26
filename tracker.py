@@ -238,6 +238,14 @@ def restore(cipher, repo, cached=None, verify=False):
     return {"schema": 2, "sources": {}, "history": []}, old, False
 
 
+def confirm_schedule(state, count, repo):
+    """Send a single receipt after the scheduler takes over."""
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not state.get("auto_confirmed"):
+        push("Release Tracker", f"Suivi automatique confirmé · {count}/{count} dépôts accessibles.",
+             f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+        state["auto_confirmed"] = True
+
+
 def report(state, now, daily=False):
     lines = []
     for stamp, title in reversed(state.get("history", [])):
@@ -317,6 +325,8 @@ def run():
     if old:
         print(f"Migrated checkpoints: {total}.")
     try:
+        if not errors and available == len(sources):
+            confirm_schedule(state, available, repo)
         if mode == "Test":
             push("Release Tracker", f"Test réussi · {available}/{len(sources)} dépôts accessibles.")
         if env.get("DAILY_DIGEST", "").lower() == "true":

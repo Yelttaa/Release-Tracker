@@ -4,6 +4,8 @@ Get a notification through ntfy when a public GitHub project publishes a release
 
 ## What triggers an alert
 
+The first successful scheduled check covering all configured projects sends a one-time confirmation with a link to the run. Manual tests do not count.
+
 - A published release or pre-release, a promotion to stable, or a renamed version.
 - A change to the files attached to a release. The tracker compares file names, asset IDs, sizes and available digests. Editing release notes alone is silent.
 - Three consecutive failed checks for a project, followed by one recovery notice when it responds again.
