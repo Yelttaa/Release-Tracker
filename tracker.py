@@ -67,7 +67,8 @@ def push(title, text, link=None, archive=None, priority=3):
     if link:
         if not link.startswith("https://github.com/"):
             raise ValueError()
-        body["click"] = link
+        # A normal tap opens the topic. The link stays available in the message.
+        body["message"] += "\n\n" + link
     if archive:
         body["actions"] = [{"action": "view", "label": "Télécharger le ZIP", "url": archive}]
     req = Request("https://ntfy.sh/", data=json.dumps(body).encode(),
