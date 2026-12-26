@@ -280,8 +280,10 @@ def safe_archive(name,url):
     return bool(valid_link(url,True))
 
 
-def eligible(rows):
+def eligible(rows, updates_only=False):
     for name,_,active,meta in rows:
+        if updates_only and compare_versions(meta.get("local"),meta.get("tag"))!="Mise à jour disponible":
+            continue
         url=meta.get("archive")
         ignored=meta.get("tag") and meta.get("rule",{}).get("ignore")==meta["tag"]
         if active and not ignored and not meta.get("failed") and safe_archive(name,url):
@@ -1886,7 +1888,14 @@ class Dashboard:
         if not all_rows and (not selected or self.transfer_mode!="ZIP disponibles"):
             self.notice.set("Sélectionne un dépôt dans les ZIP disponibles.")
             return
-        urls=[url for name,url in eligible(self.rows) if all_rows or name.lower()==selected[0]]
+        only=False
+        if all_rows and not self.preview:
+            only=messagebox.askyesnocancel("Téléchargements","Oui pour les mises à jour identifiées uniquement.\nNon pour toutes les archives compatibles.",parent=self.win)
+            if only is None:return
+            for name,_,_,meta in self.rows:
+                path=preferences.get("installations",{}).get(name.lower())
+                if path:meta["local"]=local_version(Path(path))
+        urls=[url for name,url in eligible(self.rows,only) if all_rows or name.lower()==selected[0]]
         if not urls:
             self.notice.set("Aucun ZIP unique compatible.")
             return
@@ -2061,6 +2070,47 @@ def tray(stop,requests,preview=False):
         user.DestroyWindow(P(hwnd))
 
 
+class Instance:
+    """Atomic per-session ownership. A relaunch signals the owner, even during startup."""
+    def __init__(self, preview, scope="ReleaseTrackerPC.65", show=True):
+        self.api = c.WinDLL("kernel32", use_last_error=True)
+        create = self.api.CreateEventW
+        create.argtypes = [c.c_void_p, c.c_int, c.c_int, c.c_wchar_p]
+        create.restype = c.c_void_p
+        prefix = "Local\\" + scope + (".Preview" if preview else ".Desktop")
+        self.signal = c.c_void_p(create(None,0,0,prefix+".Show"))
+        if not self.signal: raise c.WinError()
+        c.set_last_error(0)
+        self.owner = c.c_void_p(create(None,1,0,prefix+".Owner"))
+        self.primary = c.get_last_error()!=183
+        if not self.owner: raise c.WinError()
+        if not self.primary and show:
+            self.api.SetEvent(self.signal)
+
+    def requested(self, timeout=0):
+        return self.api.WaitForSingleObject(self.signal,timeout)==0
+
+    def close(self):
+        self.api.CloseHandle(self.owner)
+        self.api.CloseHandle(self.signal)
+
+
+def start(preview):
+    global instance
+    instance=Instance(preview,show=not auto)
+    launch=None
+    try:
+        if instance.primary:
+            if preview:desktop(threading.Event())
+            else:launch=main()
+    finally:instance.close()
+    if launch:
+        subprocess.Popen(launch,creationflags=subprocess.CREATE_NO_WINDOW,cwd=root)
+
+
+instance=None
+
+
 def desktop(stop,topic=None):
     preview=topic is None
     requests=queue.Queue()
@@ -2071,6 +2121,11 @@ def desktop(stop,topic=None):
             requests.put(0)
     thread=threading.Thread(target=run_tray,daemon=True)
     thread.start()
+    if instance:
+        def listen_show():
+            while not stop.is_set():
+                if instance.requested(400):requests.put(0)
+        threading.Thread(target=listen_show,daemon=True).start()
     if preview:requests.put(0)
     while not stop.is_set() and requests.empty():
         stop.wait(.20)
@@ -2105,19 +2160,9 @@ def main():
             for f in root.glob("Edits-*.dat"): f.unlink(missing_ok=True)
         return
     if exists:
-        if auto: return
-        if script.exists() and script.read_bytes()==Path(__file__).read_bytes():
-            os.startfile(str(journal))
-            return
-        api.SetEvent(handle)
+        # A previous generation is still running. Never signal its stop event.
         api.CloseHandle(handle)
-        for _ in range(50):
-            time.sleep(.1)
-            handle=c.c_void_p(api.CreateEventW(None,1,0,r'Local\ReleaseTrackerPC.Silent.3'))
-            if not handle: raise c.WinError()
-            if c.get_last_error()!=183: break
-            api.CloseHandle(handle)
-        else: raise RuntimeError("Ancienne instance toujours active")
+        return
     topic,extra=load_profile()
     if not auto:
         if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None):
@@ -2130,8 +2175,7 @@ def main():
         log('Démarrage automatique configuré · v6')
         api.CloseHandle(handle)
         exe=Path(sys.executable).with_name('pythonw.exe')
-        subprocess.Popen([str(exe),'-I',str(script),'--background'],creationflags=subprocess.CREATE_NO_WINDOW,cwd=root)
-        return
+        return [str(exe),'-I',str(script),'--background']
     if not valid(topic): raise ValueError('Profil absent')
     load_desktop_settings()
     download_topic=topic
@@ -2153,9 +2197,9 @@ def main():
 
 if __name__=='__main__' and ('--preview' in sys.argv or
         (Path(__file__).resolve()!=script.resolve() and '--install-v6' not in sys.argv)):
-    desktop(threading.Event())
+    start(True)
 elif __name__=='__main__':
-    try: main()
+    try: start(False)
     except Exception as exc:
         log('Démarrage impossible · '+type(exc).__name__)
         if not auto and sys.stdin:

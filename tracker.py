@@ -166,7 +166,7 @@ def pending_additions(topic, now):
                 if not hmac.compare_digest(sig, hmac.digest(key, body.encode(), "sha256").hex()):
                     continue
                 kind, timestamp, nonce, star, name = body.split("|")
-                private = re.fullmatch(r"star2|prefs2:[01],\d{1,2},\d{1,2}|(?:ignore2|undo2|remind2):[0-9a-f]{64}",kind)
+                private = re.fullmatch(r"star2|prefs2:[01],\d{1,2},\d{1,2}(?:,[0-5])?|(?:ignore2|undo2|remind2):[0-9a-f]{64}",kind)
                 if kind not in ("add1","remove1","restore1") and not (encrypted and private):
                     continue
                 if not -300 <= now-int(timestamp) <= 21600:
@@ -193,7 +193,7 @@ def apply_additions(state, raw, topic, now):
         key = name.lower()
         removed = set(state.get("removed", []))
         if ":" in kind:
-            if key not in known or not notification_edit(state,key,kind,now):
+            if key not in known or key in removed or not notification_edit(state,key,kind,now):
                 continue
             result = "Préférences de notification enregistrées."
         elif kind == "star2":
@@ -202,12 +202,14 @@ def apply_additions(state, raw, topic, now):
             state.setdefault("favorites", {})[key] = star
             result = "Favoris mis à jour."
         elif kind == "remove1":
+            clear_pending(state,key)
             if key in known and key not in removed:
                 state["removed"] = sorted(removed | {key})
                 result = "Retiré du suivi · " + name
             else:
                 result = "Déjà hors suivi · " + name
         elif key in known and key in removed:
+            clear_pending(state,key)
             state["removed"] = sorted(removed - {key})
             state.get("sources", {}).pop(key, None)
             result = "Suivi réactivé · " + name
@@ -360,8 +362,19 @@ def identify(row, old, current):
     return None
 
 
-def remember(state, now, line):
-    state["history"] = (state.get("history", []) + [[now, line]])[-80:]
+def clear_pending(state, key):
+    state.get("deferred", {}).pop(key, None)
+    state.get("notifications", {}).get(key, {}).pop("reminder", None)
+
+
+def remember(state, now, line, key=None):
+    # Keep two-field history rows for older readers. Keep source IDs in parallel.
+    history = state.get("history", [])
+    keys = state.get("history_sources", [])
+    if len(keys) != len(history):
+        keys = [None] * len(history)
+    state["history_sources"] = (keys + [key])[-80:]
+    state["history"] = (history + [[now, line]])[-80:]
 
 
 def quiet_hours(start, end, now):
@@ -401,10 +414,12 @@ def notification_edit(state, key, kind, now):
     latest = state.get("sources", {}).get(key, {}).get("latest", {})
     action, _, value = kind.partition(":")
     if action=="prefs2":
-        muted, start, end = map(int,value.split(","))
+        muted, start, end, *priority = map(int,value.split(","))
         if not 0<=start<24 or not 0<=end<24:
             return False
         rule.update(muted=bool(muted), start=start, end=end)
+        if priority:
+            rule["priority"] = priority[0]
         if muted:
             state.get("deferred", {}).pop(key,None)
     elif latest.get("tag") and hashlib.sha256(latest["tag"].encode()).hexdigest() == value:
@@ -454,7 +469,7 @@ def scan(state, source, name, rows, now, send, legacy=None):
         if missing.get(rid, 0) >= 2:
             tag = versions[rid]["tag"]
             send(name, f"Version retirée ou devenue privée · {tag}", None, None, 4 if favorite else 3)
-            remember(state, now, f"{name} · Version retirée · {tag}")
+            remember(state, now, f"{name} · Version retirée · {tag}", key)
             versions[rid]["withdrawn"] = True
             del missing[rid]
         else:
@@ -494,9 +509,11 @@ def scan(state, source, name, rows, now, send, legacy=None):
                 elif sum(a["name"].lower().endswith(".zip") for a in files)>1:
                     summary += "\nPlusieurs ZIP · Choisis le fichier sur GitHub."
             line = f"{name} · {event} · {transition}"
-            send(name, f"{event} · {transition}\n{summary}", row["html_url"],
-                 zip_link, 4 if favorite or (crash and not stars) else 3)
-            remember(state, now, line)
+            published = datetime.fromtimestamp(when, PARIS).strftime("%d/%m/%Y à %H:%M")
+            priority = state.get("notifications", {}).get(key, {}).get("priority")
+            send(name, f"{event} · {transition}\nPublié le {published}\n{summary}", row["html_url"],
+                 zip_link, priority or (4 if favorite or (crash and not stars) else 3))
+            remember(state, now, line, key)
         versions[rid] = current
         if old is None and (not baseline or fresh):
             last = current["tag"]
@@ -569,12 +586,22 @@ def confirm_schedule(state, count, repo):
 
 def report(state, now, daily=False):
     lines = []
-    for stamp, title in reversed(state.get("history", [])):
+    history = state.get("history", [])
+    if daily:
+        excluded = set(state.get("removed", []))
+        for key, rule in state.get("notifications", {}).items():
+            if rule.get("muted") or quiet_hours(rule.get("start",0),rule.get("end",0),now):
+                excluded.add(key)
+        if excluded:
+            keys = state.get("history_sources", [])
+            # A legacy alias cannot be reliably mapped. Fail closed for the digest.
+            history = [row for row,key in zip(history,keys) if key and key not in excluded] if len(history)==len(keys) else []
+    for stamp, title in reversed(history):
         if not daily or stamp > state.get("digest_at", now - DAY):
             lines.append(datetime.fromtimestamp(stamp, PARIS).strftime("%d/%m %H:%M") + " · " + title)
     if lines or not daily:
         from collections import Counter
-        counts = Counter(title.split(" · ")[0] for stamp, title in state.get("history", []) if stamp >= now - 7 * DAY)
+        counts = Counter(title.split(" · ")[0] for stamp, title in history if stamp >= now - 7 * DAY)
         top = " · ".join(f"{k[:32]} ({v})" for k, v in counts.most_common(3))
         text = ("Activité sur 7 jours · " + top + "\n" if top else "") + "\n".join(lines[:20])
         if len(text)>895:
@@ -631,6 +658,9 @@ def run():
         except Exception:
             print("::warning::Could not process additions. Regular checks continue.")
     sources, favorites = combined(env["WATCH_LIST"], state)
+    inactive = (set(state.get("notifications", {})) | set(state.get("deferred", {}))) - {s.lower() for s in sources}
+    for key in inactive:
+        clear_pending(state, key)
     total = available = errors = empty = 0
     for i, source in enumerate(sources, 1):
         name = names.get(source.lower()) or source.split("/")[1]
