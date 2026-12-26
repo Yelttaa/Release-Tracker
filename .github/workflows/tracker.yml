@@ -1,12 +1,24 @@
 name: Release Tracker
 
 on:
-  workflow_dispatch:
   schedule:
     - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Operation
+        type: choice
+        required: true
+        default: Check
+        options:
+          - Check
+          - Test
+          - History
+          - Verify backup
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-tracker
@@ -15,134 +27,58 @@ concurrency:
 jobs:
   monitor:
     if: github.ref_name == github.event.repository.default_branch && !github.event.repository.fork
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
+      - name: Load tracker
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check runtime
+        run: |
+          if ! /usr/bin/python3 -c 'from cryptography.fernet import Fernet'; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y python3-cryptography
+          fi
+
+      - name: Offline regression tests
+        if: github.event_name == 'workflow_dispatch'
+        run: /usr/bin/python3 -m unittest -v test_tracker
+
       - name: Restore checkpoints
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: checkpoints.json
-          key: rt-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: rt-v1-
+          key: rt-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rt-v2-
+            rt-v1-
 
       - name: Check published releases
         id: scan
-        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
           WATCH_LIST: ${{ secrets.WATCH_LIST }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-        run: |
-          import hashlib, hmac, json, os, re, time
-          from pathlib import Path
-          from urllib.request import build_opener, HTTPRedirectHandler, Request
-          from urllib.parse import urlsplit
-          from urllib.error import HTTPError
-
-          class SameHost(HTTPRedirectHandler):
-              def redirect_request(self, req, fp, code, msg, headers, url):
-                  dest = urlsplit(url)
-                  if dest.scheme == 'https' and dest.netloc == req.host and req.get_method() == 'GET':
-                      return super().redirect_request(req, fp, code, msg, headers, url)
-                  return None
-
-          http = build_opener(SameHost)
-          topic = os.environ['NTFY_TOPIC'].strip()
-          sources = list(dict.fromkeys(os.environ['WATCH_LIST'].split()))
-          manual = os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
-          if not sources or not all(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', s) for s in sources):
-              raise SystemExit('Check WATCH_LIST.')
-          if topic and not re.fullmatch(r'[-_A-Za-z0-9]{1,64}', topic):
-              raise SystemExit('Check NTFY_TOPIC. Use the topic name only.')
-          if not topic and not manual:
-              print('Waiting for NTFY_TOPIC.')
-              raise SystemExit(0)
-
-          # No credentials, names, URLs or clear release IDs in the cache.
-          key = hmac.digest(topic.encode(), ' '.join(sorted(sources)).encode(), 'sha256')
-          def fingerprint(value):
-              return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
-
-          def releases(source):
-              url = f'https://api.github.com/repos/{source}/releases?per_page=100'
-              headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
-                         'Accept': 'application/vnd.github+json', 'User-Agent': 'release-tracker'}
-              with http.open(Request(url, headers=headers), timeout=12) as response:
-                  rows = json.load(response)
-              return sorted((r for r in rows if not r['draft'] and r['published_at']),
-                            key=lambda r: (r['published_at'], r['id']))
-
-          def notify(message, link=None):
-              payload = {'topic': topic, 'title': 'Release Tracker', 'message': message}
-              if link:
-                  if not link.startswith('https://github.com/'):
-                      raise ValueError()
-                  payload['click'] = link
-              req = Request('https://ntfy.sh/', data=json.dumps(payload).encode(),
-                            headers={'Content-Type': 'application/json'})
-              with http.open(req, timeout=12) as response:
-                  if not json.load(response).get('id'):
-                      raise ValueError()
-
-          path = Path('checkpoints.json')
-          previous = json.loads(path.read_text()) if path.exists() else {}
-          state = previous.copy()
-          errors = []
-          available = 0
-          for number, source in enumerate(sources, 1):
-              start = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-              try:
-                  rows = releases(source)
-              except HTTPError as exc:
-                  errors.append(f'Source {number} (HTTP {exc.code})')
-                  continue
-              except Exception:
-                  errors.append(f'Source {number} unavailable')
-                  continue
-              available += 1
-              if not topic:
-                  continue
-              ident = fingerprint('source/' + source)
-              item = state.get(ident, {'start': start, 'seen': []})
-              seen = set(item['seen'])
-              for row in rows:
-                  token = fingerprint(f"{source}/{row['id']}")
-                  if token in seen or row['published_at'] < item['start']:
-                      continue
-                  if ident in previous:
-                      label = 'Préversion' if row['prerelease'] else 'Nouvelle version'
-                      tag = str(row['tag_name'])[:160]
-                      try:
-                          notify(f'{label} · {source} · {tag}', row['html_url'])
-                      except Exception:
-                          errors.append('Notification failed. Delivery will be retried.')
-                          break
-                  seen.add(token)
-              state[ident] = {'start': item['start'], 'seen': sorted(seen)}
-
-          print(f'Accessible sources: {available}/{len(sources)}.')
-          if not topic:
-              print('Read-only test. Waiting for NTFY_TOPIC.')
-          else:
-              check = fingerprint('setup')
-              if manual or check not in state:
-                  try:
-                      notify(f'Test réussi · {available}/{len(sources)} dépôts accessibles.')
-                      state[check] = True
-                  except Exception:
-                      errors.append('Check ntfy delivery and NTFY_TOPIC.')
-              if state != previous:
-                  path.write_text(json.dumps(state, sort_keys=True))
-                  with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-                      print('changed=true', file=out)
-          if errors:
-              for error in errors:
-                  print('::warning::' + error)
-              raise SystemExit('Some checks failed. See warnings above.')
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          DISPLAY_NAMES: ${{ secrets.DISPLAY_NAMES }}
+          MODE: ${{ inputs.mode || 'Check' }}
+          DAILY_DIGEST: ${{ vars.DAILY_DIGEST }}
+        run: /usr/bin/python3 tracker.py
 
       - name: Save updated checkpoints
         if: always() && steps.scan.outputs.changed == 'true'
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: checkpoints.json
-          key: rt-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rt-v2-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Back up encrypted checkpoints
+        if: always() && steps.scan.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rt-checkpoint-v2
+          path: checkpoints.json
+          retention-days: 90
+          if-no-files-found: error
