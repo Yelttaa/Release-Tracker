@@ -74,7 +74,7 @@ jobs:
           import tracker
           stage = 'configuration'
           try:
-              sources = list(dict.fromkeys(os.environ['WATCH_LIST'].split()))
+              sources, favorites = tracker.watch_list(os.environ['WATCH_LIST'])
               n = int(os.environ['POSITION'])
               if not 1 <= n <= len(sources):
                   raise SystemExit('Choose a valid source number.')
@@ -121,20 +121,20 @@ jobs:
 
           def report():
               repo = os.environ['GITHUB_REPOSITORY']
-              sources = list(dict.fromkeys(os.environ['WATCH_LIST'].split()))
+              sources, favorites = t.watch_list(os.environ['WATCH_LIST'])
               aliases = {k.strip().lower(): v.strip() for k, sep, v in
                          (s.partition('=') for s in os.getenv('DISPLAY_NAMES', '').splitlines()) if sep}
               try:
-                  runs = t.get(repo + '/actions/workflows/tracker.yml/runs?event=schedule&status=success&per_page=1')['workflow_runs']
+                  runs = t.get(repo + '/actions/workflows/tracker.yml/runs?status=success&per_page=1')['workflow_runs']
                   last = 'Aucun succès automatique enregistré'
                   if runs:
                       stamp = datetime.fromisoformat(runs[0]['updated_at'].replace('Z', '+00:00'))
-                      last = 'Dernier succès auto · ' + stamp.astimezone(t.PARIS).strftime('%d/%m à %H:%M')
+                      last = 'Dernier succès · ' + stamp.astimezone(t.PARIS).strftime('%d/%m à %H:%M')
               except Exception:
                   last = 'Historique automatique indisponible'
               lines, available = [], 0
               for i, source in enumerate(sources, 1):
-                  title = aliases.get(source.lower()) or source.split('/')[-1].replace('-', ' ')
+                  title = ('★ ' if source.lower() in favorites else '') + (aliases.get(source.lower()) or source.split('/')[-1].replace('-', ' '))
                   try:
                       rows = t.get(source + '/releases?per_page=100')
                       latest = max((r for r in rows if r.get('published_at') and not r['draft']),
@@ -170,7 +170,7 @@ jobs:
           STATE_KEY: ${{ secrets.STATE_KEY }}
           DISPLAY_NAMES: ${{ secrets.DISPLAY_NAMES }}
           MODE: ${{ inputs.mode || 'Check' }}
-          DAILY_DIGEST: ${{ vars.DAILY_DIGEST }}
+          DAILY_DIGEST: 'true'
         run: /usr/bin/python3 tracker.py
 
       - name: Save updated checkpoints
