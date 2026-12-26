@@ -257,7 +257,7 @@ def desktop_action(topic, link, download=False):
     kind = "zip1" if download else "rt1"
     text = f"{kind}|{int(time.time())}|{link}"
     sig = hmac.digest(key, text.encode(), "sha256").hex()
-    return {"action": "http", "label": "ZIP sur mon PC" if download else "Ouvrir sur mon PC", "method": "POST",
+    return {"action": "http", "label": "📥 ZIP sur PC" if download else "🖥️ Ouvrir sur PC", "method": "POST", "clear": False,
             "url": "https://ntfy.sh/rtpc-" + channel, "body": text + "|" + sig}
 
 
@@ -269,9 +269,9 @@ def payload(topic,title,text,link=None,archive=None,priority=3):
             raise ValueError()
         if re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/tag/[A-Za-z0-9_+./%~-]+", link) and len(link) <= 650:
             body["actions"] = [desktop_action(body["topic"], link)]
-    if archive and re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_+./%~()-]+[.]zip",archive,re.I) and len(archive) <= 650 and link and archive.split("/")[:5] == link.split("/")[:5]:
-        body.setdefault("actions", []).append(desktop_action(body["topic"], archive, True))
-        body.setdefault("actions", []).append({"action": "view", "label": "Télécharger le ZIP", "url": archive})
+            body["click"]=link
+    if archive and "actions" in body and compatible_zip(archive) and archive.split("/")[:5]==link.split("/")[:5]:
+        body["actions"].append(desktop_action(topic,archive,True))
     return notes.fit(body,text,link)
 
 
@@ -292,12 +292,17 @@ def assets(row):
     return [a for a in row.get("assets", []) if a.get("state") == "uploaded"]
 
 
+def compatible_zip(url):
+    return (isinstance(url,str) and len(url)<=650
+            and re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_+./%~-]+/[A-Za-z0-9_+.~%()-]+[.]zip",url,re.I)
+            and not any(p in (".","..") for p in url.split("/"))
+            and not re.search(r"%(?![0-9A-Fa-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c|2e)",url,re.I))
+
+
 def archive_url(row):
-    options = [a for a in assets(row) if a["name"].lower().endswith(".zip")]
+    options=[a for a in assets(row) if 0<a.get("size",0)<=1024**3 and compatible_zip(a.get("browser_download_url"))]
     if len(options) == 1:
-        address = options[0].get("browser_download_url", "")
-        if re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/releases/download/[^\s]+", address):
-            return address
+        return options[0]["browser_download_url"]
     return None
 
 

@@ -93,7 +93,20 @@ def archive_options(rt,row):
     name,_,active,meta=row
     if not active or meta.get("failed"):return []
     files=meta.get("archives",[]) or [[meta.get("archive"),None]]
-    return [(url,size) for url,size in files if rt.safe_archive(name,url)]
+    return [(url,size) for url,size in files if rt.safe_archive(name,url) and (size is None or 0<size<=rt.cap)]
+
+
+def release_archives(rt,name,tag,record):
+    if record.get("tag_name")!=tag or record.get("draft"):return []
+    choices=[]
+    for asset in record.get("assets",[]):
+        url=asset.get("browser_download_url","")
+        size=asset.get("size",0)
+        if asset.get("state")!="uploaded" or not 0<size<=rt.cap or not rt.safe_archive(name,url):continue
+        from urllib.parse import unquote
+        if unquote(url.split("/releases/download/")[-1].rsplit("/",1)[0])==tag:
+            choices.append([url,size])
+    return choices
 
 
 def release_link(rt,row):

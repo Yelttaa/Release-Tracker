@@ -172,10 +172,10 @@ def message(row,event,transition,published,summary,zip_link):
         size=chosen["size"] if chosen else sum(a["size"] for a in assets)
         label=(f"{size/1048576:.1f} Mo".replace(".",",") if size>=1048576 else
                f"{round(size/1024)} Ko" if size>=1024 else f"{size} octets")
-        info=("Fichier ZIP · "+chosen["name"] if chosen else f"{len(assets)} fichier(s) au total")
+        info=("Fichier ZIP  ·  "+chosen["name"] if chosen else f"{len(assets)} fichier(s) au total")
         if not chosen and sum(a["name"].lower().endswith(".zip") for a in assets)>1:
             info+="\nPlusieurs ZIP · Choisis le fichier sur GitHub."
-        parts.append(f"📦 Téléchargement\nTaille · {label}\n{info}")
+        parts.append(f"📦 Téléchargement\nTaille  ·  {label}\n{info}")
     return "\n\n".join(parts)
 
 
@@ -197,11 +197,9 @@ def fit(body,content,link):
         else:parts.pop()
     if not place() and parts and parts[0].count("\n")>1:
         parts[0]=parts[0].rsplit("\n",1)[0]
-    if not place() and link:
-        # The same URLs remain accessible through the signed actions and view button.
-        tail.pop()
-        body["click"]=link
-        if not place():body.pop("click")
+    if not place() and body.get("click")==link:
+        # Keep the plain-text URL and signed commands even for long tag names.
+        body.pop("click")
     if not place():
         parts[:]=["Voir la publication sur GitHub."]
     if not place():raise ValueError("Message trop volumineux")
@@ -219,8 +217,8 @@ def examples(automatic=False):
         link=f"https://github.com/example/demo/releases/tag/{tag}"
         zip_url=link.replace("/tag/","/download/")+"/demo.zip"
         row=dict(tag_name=tag,body=body,prerelease=beta,
-                 assets=[dict(name="demo-"+tag+".zip",size=12845056,state="uploaded",browser_download_url=zip_url)])
+                 assets=[] if not body else [dict(name="demo-"+tag+".zip",size=12845056,state="uploaded",browser_download_url=zip_url)])
         content=message(row,"Préversion" if beta else "Version stable",prior+" → "+tag,
-                        "12/05/2026 à 16:30",details(row,automatic)[0],zip_url)
+                        "12/05/2026 à 16:30",details(row,automatic)[0],zip_url if body else None)
         items.append(fit({"title":"🔔 "+title},content,link))
     return items

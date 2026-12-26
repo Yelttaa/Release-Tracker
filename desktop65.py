@@ -1369,7 +1369,7 @@ class Window(QMainWindow):
         bar,h=line(True)
         h.addWidget(glyph("device",self.accent))
         h.addWidget(text(sample["title"],17,INK,True),1)
-        h.addWidget(badge("ntfy  •  Exemple",self.accent))
+        h.addWidget(badge("iPhone  •  ntfy  •  Simulation",self.accent))
         card.col.addWidget(bar)
         content,v=line(False,7,(1,0,9,0))
         for part in sample["message"].split("\n\n"):
@@ -1384,8 +1384,9 @@ class Window(QMainWindow):
         v.addStretch()
         card.col.addWidget(scroll(content),1)
         bar,h=line(True,7)
-        for label,symbol in [("Ouvrir sur mon PC","device"),("ZIP sur mon PC","box"),("Télécharger le ZIP","down")]:
-            h.addWidget(button(label,lambda s=label:self.say(s+" • simulation locale, aucun envoi"),symbol))
+        h.addWidget(button("🖥️ Ouvrir sur PC",lambda:self.say("Commande simulée • aucune ouverture"),None))
+        if "Fichier ZIP" in sample["message"]:
+            h.addWidget(button("📥 ZIP sur PC",lambda:self.say("Commande simulée • aucun envoi"),None))
         card.col.addWidget(bar)
         self.canvas.addWidget(card,1)
 
@@ -1469,26 +1470,36 @@ class Window(QMainWindow):
             self.save()
             self.draw_timeline()
         dlg,v=self.dialog(compact(title,40),590)
+        dlg.resize(605,min(624,self.height()-36))
         v.addWidget(text(category+"   ·   "+self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),13,DIM))
-        note=text(body,14)
+        note=text(body.replace("\n"+link,"") if link else body,14)
+        note.setTextFormat(Qt.PlainText)
         note.setWordWrap(True)
         note.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        v.addWidget(note)
+        v.addWidget(scroll(note),1)
         if link:
             row=next((r for r in self.rows if r[0].lower()==name.lower()),None)
-            v.addWidget(button("Ouvrir la publication",lambda:self.open_url(link),"open"))
-            def archive():
-                dlg.accept()
-                if self.demo:
-                    if row:self.queue_rows([row])
-                    return
-                tag=unquote(link.split("/releases/tag/")[1])
+            tag=unquote(link.split("/releases/tag/")[1])
+            bar,h=line(True,10)
+            h.addWidget(button("Publication GitHub",lambda:self.open_url(link),"open","quiet"))
+            h.addStretch()
+            status=text("Recherche du ZIP…",12,DIM)
+            h.addWidget(status)
+            v.addWidget(bar)
+            def available(choices):
+                if not dlg.isVisible() and not self.demo:return
+                status.hide()
+                if not choices:return
+                def download():
+                    dlg.accept()
+                    self.queue_rows([[name,False,True,dict(archives=choices,tag=tag)]])
+                h.addWidget(button("Télécharger le ZIP",download,"down","main"))
+            if self.demo:available(model.archive_options(self.rt,row) if row else [])
+            else:
                 def fetch():
                     data=self.rt.read_url("https://api.github.com/repos/"+name+"/releases/tags/"+self.rt.quote(tag,safe=""),2000000)
-                    return [[a["browser_download_url"],a.get("size")] for a in data["assets"]
-                            if a.get("state")=="uploaded" and self.rt.safe_archive(name,a.get("browser_download_url"))]
-                self.submit("archives",fetch,lambda choices:self.queue_rows([[name,False,True,dict(archives=choices,tag=tag)]]))
-            v.addWidget(button("Télécharger cette version",archive,"down","main"))
+                    return model.release_archives(self.rt,name,tag,data)
+                self.submit("archives-"+str(id(dlg)),fetch,available)
         dlg.exec()
 
     def export_history(self):

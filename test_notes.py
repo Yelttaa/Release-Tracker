@@ -76,17 +76,30 @@ class Notes(unittest.TestCase):
         content=notes.message(row,"Préversion","v1 → v2","01/01/2026",summary,link)
         return tracker.payload(os.urandom(18).hex(),"Exemple",content,row["html_url"],link,4)
 
-    def test_three_buttons_signed_repeatable(self):
+    def test_two_phone_commands_signed_repeatable(self):
         row=release(2,True)
         body=self.packet(row,"Notes")
         actions=body["actions"]
-        self.assertEqual([a["label"] for a in actions],["Ouvrir sur mon PC","ZIP sur mon PC","Télécharger le ZIP"])
+        self.assertEqual([a["label"] for a in actions],["🖥️ Ouvrir sur PC","📥 ZIP sur PC"])
+        self.assertTrue(all(a["clear"] is False and "\n" not in a["label"] for a in actions))
+        self.assertTrue(all(a["action"]=="http" for a in actions))
+        self.assertEqual(body["click"],row["html_url"])
         _,key=rt.keys(body["topic"])
         for i,url in enumerate([row["html_url"],tracker.archive_url(row)]):
             for _ in range(2):self.assertEqual(rt.check(actions[i]["body"],key,time.time(),bool(i)),url)
             self.assertFalse(rt.check(actions[i]["body"]+"x",key,time.time(),bool(i)))
-        self.assertEqual(actions[2]["url"],tracker.archive_url(row))
         self.assertEqual(body["priority"],4)
+
+    def test_no_download_for_unavailable_or_oversized_zip(self):
+        import model65
+        for size in (0,rt.cap+1):
+            row=release(1)
+            row["assets"][0]["size"]=size
+            self.assertEqual(len(self.packet(row,"Notes")["actions"]),1)
+            self.assertFalse(model65.release_archives(rt,"x/a","v1",row))
+        self.assertEqual(len(model65.release_archives(rt,"x/a","v1",release(1))),1)
+        self.assertFalse(model65.release_archives(rt,"x/a","v3",release(1)))
+        self.assertFalse(tracker.compatible_zip("https://github.com/x/a/releases/download/v1/../a.zip"))
 
     def test_no_profile_or_topic_in_model_input(self):
         with patch.object(notes.Path,"is_file",return_value=True),patch.object(notes.subprocess,"run") as run:

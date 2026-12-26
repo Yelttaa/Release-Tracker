@@ -63,6 +63,21 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
             ui.show()
             for _ in range(4):app.processEvents()
             screenshot(ui,"iphone"+str(i))
+        ui.hide()
+        ui.show_sample(3)
+        ui.show()
+        def verify_windows():
+            dialog=QApplication.activeModalWidget()
+            if dialog:
+                from PySide6.QtWidgets import QAbstractButton
+                labels=[b.text().strip() for b in dialog.findChildren(QAbstractButton)]
+                screenshot(dialog,"windows")
+                dialog.reject()
+                assert "Télécharger le ZIP" in labels and "Publication GitHub" in labels
+                assert not {"🖥️ Ouvrir sur PC","📥 ZIP sur PC"}.intersection(labels)
+        QTimer.singleShot(170,verify_windows)
+        QTimer.singleShot(1000,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
+        ui.open_event(ui.filtered_events[0])
     if 1 in pages:
         ui.hide()
         ui.navigate(1)
@@ -79,4 +94,5 @@ if len(pages)==9:
         for i,title in enumerate(["Vue-ensemble","Depots","Mises-a-jour","Telechargements","Notifications","Historique","Sauvegardes","Statistiques","Parametres"]):
             archive.write(out/f"{i}.png",f"{i+1}-{title}.png")
         archive.write(out/"fiche.png","Fiche.png")
+        archive.write(out/"windows.png","Windows.png")
         for i in range(3):archive.write(out/f"iphone{i}.png",f"iPhone-{i+1}.png")
