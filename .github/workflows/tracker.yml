@@ -15,6 +15,11 @@ on:
           - Test
           - History
           - Verify backup
+          - Simulate
+      position:
+        description: Source number for Simulate only (starts at 1)
+        type: number
+        default: 1
 
 permissions:
   contents: read
@@ -55,7 +60,45 @@ jobs:
             rt-v2-
             rt-v1-
 
+      - name: Replay a published release in memory
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'Simulate'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WATCH_LIST: ${{ secrets.WATCH_LIST }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          POSITION: ${{ inputs.position }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import os
+          import tracker
+          try:
+              sources = list(dict.fromkeys(os.environ['WATCH_LIST'].split()))
+              n = int(os.environ['POSITION'])
+              if not 1 <= n <= len(sources):
+                  raise SystemExit('Choose a valid source number.')
+              source = sources[n - 1]
+              rows = tracker.get(source + '/releases?per_page=100')
+              stable = sorted((r for r in rows if r.get('published_at') and not r['draft'] and not r['prerelease']),
+                              key=lambda r: (r['published_at'], r['id']))
+              if len(stable) < 2:
+                  raise SystemExit('Two published stable versions are required.')
+              name = source.split('/')[1].replace('-', ' ').title()
+              sample, alerts = {}, []
+              def collect(*args):
+                  alerts.append(args)
+              tracker.scan(sample, source, name, stable[-2:-1], 0, collect)
+              tracker.scan(sample, source, name, stable[-1:], 0, collect)
+              if len(alerts) != 1:
+                  raise SystemExit('No unique replay available.')
+              title, text, link, archive, level = alerts[0]
+              tracker.push('[Simulation] ' + title, text, link, archive, level)
+              print('One simulation accepted by ntfy. Live history unchanged.')
+          except Exception:
+              raise SystemExit('Simulation failed. Check source and delivery settings.')
+          PY
+
       - name: Check published releases
+        if: inputs.mode != 'Simulate'
         id: scan
         env:
           GH_TOKEN: ${{ github.token }}
