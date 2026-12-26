@@ -215,10 +215,11 @@ def examples(automatic=False):
         ("Épure","v1.5","v1.4","")]:
         beta="rc" in tag
         link=f"https://github.com/example/demo/releases/tag/{tag}"
-        zip_url=link.replace("/tag/","/download/")+"/demo.zip"
+        zip_url=link.replace("/tag/","/download/")+f"/demo-{tag}.zip"
         row=dict(tag_name=tag,body=body,prerelease=beta,
                  assets=[] if not body else [dict(name="demo-"+tag+".zip",size=12845056,state="uploaded",browser_download_url=zip_url)])
         content=message(row,"Préversion" if beta else "Version stable",prior+" → "+tag,
                         "12/05/2026 à 16:30",details(row,automatic)[0],zip_url if body else None)
-        items.append(fit({"title":"🔔 "+title},content,link))
+        items.append(fit({"title":"🔔 "+title,"link":link,"archive":zip_url if body else None,
+                          "size":12845056},content,link))
     return items

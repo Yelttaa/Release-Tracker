@@ -62,7 +62,16 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
             ui.show_sample(i)
             ui.show()
             for _ in range(4):app.processEvents()
+            from PySide6.QtWidgets import QAbstractButton
+            buttons=[b for b in ui.holder.findChildren(QAbstractButton) if b.isVisible()]
+            labels=[b.text().strip() for b in buttons]
+            assert not any("sur PC" in label or "sur mon PC" in label for label in labels)
+            assert labels.count("Télécharger le ZIP")==int(i!=2)
             screenshot(ui,"iphone"+str(i))
+            if i==0:
+                buttons[labels.index("Télécharger le ZIP")].click()
+                assert ui.page==3 and ui.jobs()
+                ui.sim.clear()
         ui.hide()
         ui.show_sample(3)
         ui.show()

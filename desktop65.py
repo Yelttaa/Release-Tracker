@@ -1369,7 +1369,7 @@ class Window(QMainWindow):
         bar,h=line(True)
         h.addWidget(glyph("device",self.accent))
         h.addWidget(text(sample["title"],17,INK,True),1)
-        h.addWidget(badge("iPhone  •  ntfy  •  Simulation",self.accent))
+        h.addWidget(badge("ntfy  •  Aperçu Windows",self.accent))
         card.col.addWidget(bar)
         content,v=line(False,7,(1,0,9,0))
         for part in sample["message"].split("\n\n"):
@@ -1384,9 +1384,10 @@ class Window(QMainWindow):
         v.addStretch()
         card.col.addWidget(scroll(content),1)
         bar,h=line(True,7)
-        h.addWidget(button("🖥️ Ouvrir sur PC",lambda:self.say("Commande simulée • aucune ouverture"),None))
-        if "Fichier ZIP" in sample["message"]:
-            h.addWidget(button("📥 ZIP sur PC",lambda:self.say("Commande simulée • aucun envoi"),None))
+        h.addWidget(button("Publication GitHub",lambda:self.open_url(sample["link"]),"open","quiet"))
+        h.addStretch()
+        if sample.get("archive") and self.rt.valid_link(sample["archive"],True):
+            h.addWidget(button("Télécharger le ZIP",lambda:self.enqueue_files([(sample["archive"],sample["size"])]),"down","main"))
         card.col.addWidget(bar)
         self.canvas.addWidget(card,1)
 
@@ -1470,10 +1471,11 @@ class Window(QMainWindow):
             self.save()
             self.draw_timeline()
         dlg,v=self.dialog(compact(title,40),590)
-        dlg.resize(605,min(624,self.height()-36))
+        dlg.resize(605,min(300+min(324,len(body)//2),self.height()-36))
         v.addWidget(text(category+"   ·   "+self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),13,DIM))
         note=text(body.replace("\n"+link,"") if link else body,14)
         note.setTextFormat(Qt.PlainText)
+        note.setAlignment(Qt.AlignLeft|Qt.AlignTop)
         note.setWordWrap(True)
         note.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(scroll(note),1)
