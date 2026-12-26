@@ -176,7 +176,7 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 500
+VERSION = 510
 import queue,hashlib
 from urllib.parse import quote,unquote
 from http.client import IncompleteRead
@@ -190,7 +190,7 @@ repo="Yelttaa/Release-Tracker"
 api_url="https://api.github.com/repos/"+repo
 
 history_path=root/"History.dat"
-label="Version 5 · En attente"
+label="Version 5.1 · En attente"
 
 def read_url(url,limit=500000):
     with build_opener(NoRedirect).open(Request(url,headers={"User-Agent":"ReleaseTracker-PC"}),timeout=15) as result:
@@ -430,7 +430,99 @@ def health_worker(topic,stop):
             next_update=time.monotonic()+86400
         stop.wait(180)
 
-def tray(stop):
+def repo_name(value):
+    text=value.strip()
+    if "://" in text:
+        u=urlsplit(text)
+        if u.scheme!="https" or u.netloc.lower()!="github.com":
+            raise ValueError()
+        text=u.path.lstrip("/")
+    name=text.rstrip("/").removesuffix(".git")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}",name) or name.split("/")[-1] in (".",".."):
+        raise ValueError()
+    return name
+
+def add_message(topic,name,star):
+    secret=topic.encode("ascii")
+    channel="rtadd-"+hmac.digest(secret,b"tracker/add/channel/v1","sha256").hex()[:48]
+    key=hmac.digest(secret,b"tracker/add/key/v1","sha256")
+    body=f"add1|{int(time.time())}|{os.urandom(12).hex()}|{int(star)}|{name}"
+    return channel,body+"|"+hmac.digest(key,body.encode("ascii"),"sha256").hex()
+
+def send_add(topic,text,star):
+    name=repo_name(text)
+    result=read_url("https://api.github.com/repos/"+name)
+    if result.get("private") is not False or result.get("disabled") or result.get("full_name","").lower()!=name.lower():
+        raise ValueError()
+    name=repo_name(result["full_name"])
+    channel,message=add_message(topic,name,star)
+    req=Request("https://ntfy.sh/"+channel,data=message.encode("ascii"),
+                headers={"Content-Type":"text/plain; charset=utf-8","Cache":"yes"})
+    with build_opener(NoRedirect).open(req,timeout=12) as res:
+        if not json.load(res).get("id"):raise OSError()
+    return name
+
+def add_dialog(topic):
+    import tkinter as tk
+    w=tk.Tk()
+    w.title("Release Tracker   ·   Ajouter un dépôt")
+    w.configure(bg="#101827",padx=24,pady=20)
+    w.resizable(False,False)
+    def line(text,fg="#adc2dc",size=10):
+        elem=tk.Label(w,text=text,bg="#101827",fg=fg,font=("Segoe UI",size),anchor="w",justify="left")
+        elem.pack(fill="x",pady=4)
+        return elem
+    line("Ajouter un dépôt GitHub", "#ffffff",16)
+    line("Colle l’URL d’un dépôt public ou saisis propriétaire/dépôt.")
+    field=tk.Entry(w,font=("Segoe UI",12),width=52,relief="flat",bg="#eaf3fc",fg="#142332")
+    field.pack(fill="x",ipady=7,pady=8)
+    field.focus_set()
+    star=tk.BooleanVar(value=False)
+    tk.Checkbutton(w,text="Favori · notifications prioritaires",variable=star,bg="#101827",
+                   selectcolor="#293c53",activebackground="#101827",fg="white",
+                   activeforeground="white",font=("Segoe UI",10)).pack(anchor="w",pady=6)
+    hint=line("Confirmation sur ton iPhone au prochain contrôle.","#93e4cc")
+    hint.configure(wraplength=440)
+    results=queue.Queue()
+    def worker(value,fav):
+        try: results.put((True,send_add(topic,value,fav)))
+        except HTTPError as exc:
+            results.put((False,"Dépôt introuvable ou privé." if exc.code==404 else f"Erreur HTTP {exc.code}. Réessaie plus tard."))
+        except ValueError: results.put((False,"Vérifie l’URL. Utilise la page principale du dépôt GitHub."))
+        except Exception: results.put((False,"Connexion impossible. Vérifie ton réseau puis réessaie."))
+    def poll():
+        try: ok,message=results.get_nowait()
+        except queue.Empty:
+            w.after(120,poll)
+            return
+        button.configure(state="normal",text="Ajouter un autre dépôt" if ok else "Réessayer")
+        field.configure(state="normal")
+        if ok:
+            field.delete(0,"end")
+            star.set(False)
+        hint.configure(text=("Demande transmise pour "+message+". Attends la confirmation ntfy.") if ok else message,fg="#74ecc8" if ok else "#ffac96")
+        field.focus_set()
+    def submit():
+        if button.cget("state")=="disabled": return
+        value=field.get()
+        try: repo_name(value)
+        except ValueError:
+            hint.configure(text="Colle l’adresse https://github.com/propriétaire/dépôt",fg="#ffac96")
+            return
+        button.configure(state="disabled",text="Vérification…")
+        field.configure(state="disabled")
+        hint.configure(text="Vérification du dépôt public…",fg="#adc2dc")
+        threading.Thread(target=worker,args=(value,star.get()),daemon=True).start()
+        w.after(120,poll)
+    button=tk.Button(w,text="Ajouter au suivi",command=submit,font=("Segoe UI",11,"bold"),relief="flat",bg="#64e4c1",fg="#0c2530")
+    button.pack(fill="x",ipady=5,pady=9)
+    w.bind("<Return>",lambda event:submit())
+    w.bind("<Escape>",lambda event:w.destroy())
+    w.mainloop()
+
+
+
+def tray(stop,topic):
     from ctypes import wintypes as w
     user=c.windll.user32
     shell=c.windll.shell32
@@ -459,15 +551,16 @@ def tray(stop):
         if msg==0x8062 and lp in (0x202,0x205):
             menu=P(user.CreatePopupMenu())
             try:
-                options=[label, "Historique des alertes","Dossier des ZIP","Journal de connexion","Gérer les dépôts",
-                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub"]
-                for i in [1,7,8,9,2,3,10,5,4,6]:
+                options=[label, "Historique des alertes","Dossier des ZIP","Journal de connexion","Modifier la liste GitHub initiale",
+                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub","Ajouter un dépôt…"]
+                for i in [1,7,11,8,9,2,3,10,5,4,6]:
                     text=options[i-1]
                     user.AppendMenuW(menu,1 if i in (1,7) or (i==8 and not last_file) or (i==9 and not last_link) else 0,i,text)
                 pos=w.POINT()
                 user.GetCursorPos(c.byref(pos))
                 user.SetForegroundWindow(P(hwnd))
                 selected=user.TrackPopupMenu(menu,0x102,pos.x,pos.y,0,P(hwnd),None)
+                if selected==11: add_dialog(topic)
                 if selected==2: show_history()
                 if selected==3:
                     folder.mkdir(parents=True,exist_ok=True)
@@ -568,7 +661,7 @@ def main():
     threading.Thread(target=download_worker,args=(stop,),daemon=True).start()
     for worker in (history_worker,health_worker):
         threading.Thread(target=worker,args=(topic,stop),daemon=True).start()
-    try: tray(stop)
+    try: tray(stop,topic)
     except Exception as exc:
         log("Icône indisponible · "+type(exc).__name__)
         stop.wait()

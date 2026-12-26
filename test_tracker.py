@@ -268,5 +268,74 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(self.app.DownloadError): self.app.metadata(self.link+"x")
 
 
+
+class AdditionTests(unittest.TestCase):
+    def setUp(self):
+        import Receiver as app
+        self.app=app
+        self.topic="unit-topic"
+        self.sender="sample/Project"
+        self.raw="*base/one base/two"
+        self.state={}
+        self.channel,self.msg=app.add_message(self.topic,self.sender,True)
+
+    def packet(self,body):
+        return json.dumps(dict(topic=self.channel,event='message',message=body)).encode()+b'\n'
+
+    def process(self,body,now=None,private=False):
+        with patch.object(t.http,"open",return_value=io.BytesIO(self.packet(body))),patch.object(t,"get",return_value={"full_name":self.sender,"private":private}):
+            t.apply_additions(self.state,self.raw,self.topic,now or int(t.time.time()))
+
+    def test_validate(self):
+        self.assertEqual(self.app.repo_name("https://github.com/sample/Project/"),self.sender)
+        for value in ("https://example.com/sample/Project","sample/..","file://sample/Project","a/b/c","https://github.com@other.org/a/b"):
+            with self.assertRaises(ValueError):self.app.repo_name(value)
+
+    def test_same_message_and_duplicate(self):
+        self.process(self.msg)
+        self.process(self.msg)
+        self.assertEqual(len(self.state["add_notices"]),1)
+        self.process(self.app.add_message(self.topic,"SAMPLE/project",False)[1])
+        self.assertEqual(t.combined(self.raw,self.state),(["base/one","base/two",self.sender],{"base/one","sample/project"}))
+        self.assertEqual(len(self.state["add_notices"]),2)
+        self.assertEqual(t.watch_list(self.raw)[0],["base/one","base/two"])
+
+    def test_reject(self):
+        self.process(self.msg+"1")
+        self.process(self.msg,now=int(t.time.time())+22000)
+        self.assertEqual(self.state,{})
+        self.process(self.msg,private=True)
+        self.assertNotIn("added",self.state)
+
+    def test_existing(self):
+        self.process(self.app.add_message(self.topic,"BASE/one",False)[1])
+        self.assertEqual(t.combined(self.raw,self.state),t.watch_list(self.raw))
+
+    def test_end_to_end(self):
+        from types import SimpleNamespace
+        with patch.object(self.app,"read_url",return_value={"full_name":self.sender,"private":False}),patch.object(self.app,"build_opener") as client:
+            client.return_value.open.return_value=io.BytesIO(b'{"id":"ok"}')
+            self.app.send_add(self.topic,"https://github.com/"+self.sender,True)
+            request=client.return_value.open.call_args.args[0]
+            self.assertTrue(request.full_url.endswith("/"+self.channel))
+            self.process(request.data.decode())
+        self.assertEqual(self.state["added"],["*"+self.sender])
+
+    def test_after_backup(self):
+        config={"WATCH_LIST":self.raw,"GITHUB_RUN_ID":"321","STATE_KEY":"ab"*32,"GITHUB_REPOSITORY":"unit/watch"}
+        with patch.dict(os.environ,config),tempfile.TemporaryDirectory() as d,patch.object(t,"FILE",Path(d)/"encrypted"),patch.object(t,"push") as p:
+            self.process(self.msg)
+            cipher=Fernet(t.base64.urlsafe_b64encode(bytes.fromhex(config["STATE_KEY"])))
+            t.FILE.write_bytes(cipher.encrypt(json.dumps(self.state).encode()))
+            self.assertNotIn(self.sender.encode(),t.FILE.read_bytes())
+            self.assertEqual(t.configured_sources()[0][-1],self.sender)
+            t.ack_additions()
+            p.assert_called_once()
+            self.assertIn(self.sender,p.call_args.args[1])
+            os.environ["GITHUB_RUN_ID"]="322"
+            t.ack_additions()
+            p.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

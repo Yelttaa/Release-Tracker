@@ -73,6 +73,97 @@ def watch_list(raw):
     return list(sources.values()), favorites
 
 
+def combined(raw, state):
+    base, stars = watch_list(raw)
+    names = {s.lower(): s for s in base}
+    for entry in state.get("added", []):
+        additional, flags = watch_list(entry)
+        for source in additional:
+            if source.lower() not in names:
+                names[source.lower()] = source
+                stars.update(flags)
+    return list(names.values()), stars
+
+
+def configured_sources():
+    raw = os.environ["WATCH_LIST"]
+    cipher = Fernet(base64.urlsafe_b64encode(bytes.fromhex(os.environ["STATE_KEY"])))
+    cached = FILE.read_bytes() if FILE.exists() else None
+    state, _, _ = restore(cipher, os.environ["GITHUB_REPOSITORY"], cached)
+    return combined(raw, state)
+
+
+def pending_additions(topic, now):
+    secret = topic.encode("ascii")
+    channel = "rtadd-" + hmac.digest(secret, b"tracker/add/channel/v1", "sha256").hex()[:48]
+    key = hmac.digest(secret, b"tracker/add/key/v1", "sha256")
+    with http.open("https://ntfy.sh/" + channel + "/json?poll=1&since=6h", timeout=10) as stream:
+        for i, line in enumerate(stream):
+            if i >= 300:
+                break
+            try:
+                obj = json.loads(line)
+                if obj.get("topic") != channel or obj.get("event") != "message":
+                    continue
+                message = obj["message"]
+                if not isinstance(message, str) or not message.isascii() or len(message)>300:
+                    continue
+                body, sig = message.rsplit("|", 1)
+                if not hmac.compare_digest(sig, hmac.digest(key, body.encode(), "sha256").hex()):
+                    continue
+                kind, timestamp, nonce, star, name = body.split("|")
+                if kind != "add1" or not -300 <= now-int(timestamp) <= 21600:
+                    continue
+                if not re.fullmatch("[a-f0-9]{24}", nonce) or star not in ("0","1"):
+                    continue
+                if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", name) or name.split("/")[-1] in (".",".."):
+                    continue
+                yield nonce, name, star=="1"
+            except (TypeError, ValueError, KeyError, AttributeError):
+                continue
+
+
+def apply_additions(state, raw, topic, now):
+    known = {name.lower() for name in combined(raw,state)[0]}
+    done = state.get("add_receipts", {})
+    count = 0
+    for nonce, name, star in pending_additions(topic, now):
+        if nonce in done:
+            continue
+        if count >= 10:
+            break
+        count += 1
+        if name.lower() in known:
+            result = "Déjà suivi · " + name
+        elif len(state.get("added", [])) >= 50:
+            result = "Limite de 50 ajouts atteinte · " + name
+        else:
+            try:
+                info = get(name)
+            except HTTPError as exc:
+                if exc.code!=404:
+                    continue
+                info = {}
+            if info.get("private") is not False or info.get("disabled") or info.get("full_name","").lower()!=name.lower():
+                result = "Ajout refusé · Dépôt privé ou indisponible · " + name
+            else:
+                state.setdefault("added", []).append(("*" if star else "") + name)
+                known.add(name.lower())
+                result = ("★ Favori ajouté · " if star else "Dépôt ajouté · ") + name
+        done[nonce] = now
+        state.setdefault("add_notices", {})[nonce] = [os.getenv("GITHUB_RUN_ID"), result]
+        state["add_receipts"] = {k:v for k,v in done.items() if now-v < DAY}
+
+
+
+def ack_additions():
+    cipher = Fernet(base64.urlsafe_b64encode(bytes.fromhex(os.environ["STATE_KEY"])))
+    state = json.loads(cipher.decrypt(FILE.read_bytes()))
+    for run_id, text in state.get("add_notices", {}).values():
+        if run_id == os.environ["GITHUB_RUN_ID"]:
+            push("Release Tracker", text)
+
+
 def desktop_action(topic, link, download=False):
     raw = topic.encode("ascii")
     channel = hmac.digest(raw, b"release-tracker/pc/channel/v1", "sha256").hex()[:48]
@@ -199,7 +290,7 @@ def scan(state, source, name, rows, now, send, legacy=None):
     item = entries.setdefault(key, {"versions": {}, "start": now, "failures": 0})
     versions = item["versions"]
     complete = len(rows) < 100
-    _, stars = watch_list(os.environ.get("WATCH_LIST", ""))
+    _, stars = combined(os.environ.get("WATCH_LIST", ""), state)
     favorite = key in stars
     if item["failures"] >= 3:
         send("Suivi rétabli", name + " est de nouveau accessible.")
@@ -388,6 +479,13 @@ def run():
         report(state, now)
         return
     before = json.dumps(state, sort_keys=True)
+    if mode == "Check" and env.get("ACCEPT_ADDITIONS") == "true":
+        state.pop("add_notices", None)
+        try:
+            apply_additions(state, env["WATCH_LIST"], topic, now)
+        except Exception:
+            print("::warning::Could not process additions. Regular checks continue.")
+    sources, favorites = combined(env["WATCH_LIST"], state)
     total = available = errors = empty = 0
     for i, source in enumerate(sources, 1):
         name = names.get(source.lower()) or source.split("/")[1]

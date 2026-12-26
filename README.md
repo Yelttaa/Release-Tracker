@@ -4,6 +4,10 @@ This workflow checks releases on public GitHub repositories and sends private nt
 
 ## Manage repositories
 
+On Windows, choose **Ajouter un dépôt…** in the tray menu, paste the public repository URL and select favorite if desired. The desktop validates it and sends an authenticated add-only request via ntfy. Keep the ntfy topic private. Knowing it also allows someone to submit additions. The next Check reads recent messages, validates public repository metadata and merges additions into the encrypted checkpoints. Confirmation follows the backup step. Existing entries keep their priority. The queue reads up to six hours of cached messages and processes up to ten requests per check. Retry if no confirmation arrives after an extended outage.
+
+The initial list remains separate. Up to 50 additional sources are held in the same encrypted cache and backups as release history. If all copies expire, those additions must be submitted again.
+
 Open **Settings → Secrets and variables → Actions → WATCH_LIST**. Keep a private local copy. The form replaces the entire list and cannot display the old value.
 
 - Enter one GitHub repository URL or owner/repository pair per line.
