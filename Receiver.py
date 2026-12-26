@@ -52,6 +52,20 @@ def protect(data, decrypt=False):
     finally:
         c.windll.kernel32.LocalFree(c.c_void_p(dst.data))
 
+def startup(enabled):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN,0,
+            winreg.KEY_READ | (winreg.KEY_SET_VALUE if enabled is not None else 0)) as key:
+        try:current=winreg.QueryValueEx(key,NAME)[0]
+        except FileNotFoundError:current=""
+        if enabled is None:return str(script).casefold() in current.casefold()
+        if current and str(script).casefold() not in current.casefold():raise ValueError()
+        if enabled:
+            exe=Path(sys.executable).with_name("pythonw.exe")
+            winreg.SetValueEx(key,NAME,0,winreg.REG_SZ,f'"{exe}" -I "{script}" --background')
+        elif current:winreg.DeleteValue(key,NAME)
+
+
 def configure(enabled, topic="", extra=False):
     import winreg
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as k:
@@ -213,6 +227,7 @@ requested_at=0
 refresh_health=threading.Event()
 reported_expiration=None
 github_ok = None
+tray_image = None
 last_success = 0
 
 def read_url(url,limit=500000):
@@ -1104,15 +1119,31 @@ def diagnostics(rows,stamp,now):
     return checks
 
 
-def local_version(directory):
+def manifest_version(name,raw):
     try:
-        version = directory/"version.txt"
-        if version.is_symlink() or not version.is_file():return ""
-        with version.open("rb") as f:
-            value=f.read(130).decode("utf-8-sig").strip()
-        return value if re.fullmatch(r"[a-zA-Z0-9._+-]{1,100}",value) else ""
-    except (OSError,ValueError):
+        value=raw.decode("utf-8-sig").strip()
+        if name.endswith(".json"):
+            record=json.loads(value)
+            value=record.get("version") if isinstance(record,dict) else None
+        return value if isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9._+-]{1,100}",value) else ""
+    except (ValueError,TypeError):
         return ""
+
+
+VERSION_FILES=("version.txt","version.json","manifest.json","package.json")
+
+
+def local_version(directory):
+    for name in VERSION_FILES:
+        path=directory/name
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>65536:continue
+            result=manifest_version(name,path.read_bytes())
+            if result:return result
+        except OSError:continue
+    return ""
+
+
 
 
 def compare_versions(local,remote):
@@ -1164,9 +1195,10 @@ def plan_archive(archive,tag):
         key=str(rel).casefold()
         if key in files:raise ValueError()
         files[key]=(rel,info)
-    if "version.txt" not in files:raise ValueError()
-    version=files["version.txt"][1]
-    if version.file_size>128 or compare_versions(archive.read(version).decode("utf-8-sig").strip(),tag)!="À jour":
+    versions=[name for name in VERSION_FILES if name in files]
+    if not versions:raise ValueError()
+    version=files[versions[0]][1]
+    if version.file_size>65536 or compare_versions(manifest_version(versions[0],archive.read(version)),tag)!="À jour":
         raise ValueError()
     return files
 
@@ -1179,6 +1211,29 @@ def copy_snapshot(directory,output):
             shutil.copyfileobj(src,dest)
 
 
+def preview_files(directory,path,tag,digest):
+    if not digest or path.is_symlink() or file_hash(path)!=digest:raise ValueError()
+    originals={str(p).casefold():p for p in checked_files(directory)}
+    preview=[]
+    with zipfile.ZipFile(path) as archive:
+        for key,(relative,info) in plan_archive(archive,tag).items():
+            action="Nouveau"
+            if key in originals:
+                target=directory/originals[key]
+                action="Conflit"
+                if target.stat().st_size==info.file_size:
+                    hashed=hashlib.sha256()
+                    with archive.open(info) as stream:
+                        for block in iter(lambda:stream.read(262144),b""):hashed.update(block)
+                    if "sha256:"+hashed.hexdigest()==file_hash(target):action="Identique"
+            preview.append([str(originals.get(key,relative)),action])
+    return preview
+
+
+def require_space(directory,amount):
+    if shutil.disk_usage(directory).free<amount+64*1024**2:raise OSError("Espace disque insuffisant")
+
+
 def prepare_update(directory,path,tag,digest,approved=None):
     """Prepare a separate portable copy. Never write into the selected installation."""
     check_directory(directory)
@@ -1189,8 +1244,9 @@ def prepare_update(directory,path,tag,digest,approved=None):
         conflicts={str(p) for p in originals if str(p).casefold() in files}
         if approved is None:return conflicts
         if approved!=conflicts or not scan_zip(path) or file_hash(path)!=digest:raise ValueError()
+        require_space(directory.parent,2*sum((directory/p).stat().st_size for p in originals)+sum(i.file_size for _,i in files.values()))
         container=Path(tempfile.mkdtemp(prefix="RT-",dir=directory.parent))
-        backup,stage=container/"Sauvegarde",container/"Nouvelle version"
+        backup,stage=container/"Sauvegarde",container/"Préparation incomplète"
         backup.mkdir()
         copy_snapshot(directory,backup)
         stage.mkdir()
@@ -1207,11 +1263,14 @@ def prepare_update(directory,path,tag,digest,approved=None):
                 shutil.copyfileobj(src,dest)
             if os.name=="nt":
                 Path(str(target)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
-        return backup,stage
+        ready=container/"Nouvelle version"
+        stage.rename(ready)
+        return backup,ready
 
 
 def restore_snapshot(backup):
     check_directory(backup)
+    require_space(backup.parent,sum((backup/p).stat().st_size for p in checked_files(backup)))
     target=Path(tempfile.mkdtemp(prefix="Restauration-",dir=backup.parent))
     copy_snapshot(backup,target)
     return target
@@ -2178,16 +2237,19 @@ def tray(stop,requests,preview=False):
             while user.PeekMessageW(c.byref(msg),None,0,0,1):
                 user.TranslateMessage(c.byref(msg))
                 user.DispatchMessageW(c.byref(msg))
-            current=(online.is_set(),label,jobs.qsize())
+            count=len(manager.snapshot()) if manager else jobs.qsize()
+            current=(online.is_set(),label,count,tray_image)
             if current!=last:
-                data.icon=user.LoadIconW(None,32516 if current[0] else 32515)
-                data.tip=("Release Tracker · "+("En écoute" if current[0] else "Reconnexion")+" · "+label+(f" · {jobs.qsize()} en attente" if jobs.qsize() else ""))[:125]
-                if preview:data.tip="Release Tracker 6.0 · Aperçu hors ligne"
+                data.icon=tray_image or user.LoadIconW(None,32516 if current[0] else 32515)
+                data.tip=("Release Tracker · "+("En écoute" if current[0] else "Reconnexion")+" · "+label+(f" · {count} transfert(s)" if count else ""))[:125]
+                if preview:data.tip="Release Tracker 6.5 · Aperçu hors ligne"
                 added=bool(shell.Shell_NotifyIconW(1 if added else 0,c.byref(data)))
                 if added:last=current
     finally:
         shell.Shell_NotifyIconW(2,c.byref(data))
+        if tray_image:user.DestroyIcon(P(tray_image))
         user.DestroyWindow(P(hwnd))
+        user.UnregisterClassW(wc.name,P(inst))
 
 
 class Instance:
@@ -2245,8 +2307,9 @@ def desktop(stop,topic=None):
         def listen_show():
             while not stop.is_set():
                 if instance.requested(400):requests.put(0)
-        threading.Thread(target=listen_show,daemon=True).start()
-    if preview:requests.put(0)
+        listener=threading.Thread(target=listen_show,daemon=True)
+        listener.start()
+    if preview or not preferences.get("background",True) or not auto:requests.put(0)
     while not stop.is_set() and requests.empty():
         stop.wait(.20)
     if not stop.is_set():
@@ -2257,6 +2320,7 @@ def desktop(stop,topic=None):
         qt.exec()
     stop.set()
     thread.join(timeout=1)
+    if instance:listener.join(timeout=1)
 
 
 def main():
@@ -2268,8 +2332,10 @@ def main():
     handle=c.c_void_p(api.CreateEventW(None,1,0,r'Local\ReleaseTrackerPC.Silent.3'))
     exists=c.get_last_error()==183
     if not handle: raise c.WinError()
+    if exists:
+        api.CloseHandle(handle)
+        return
     if '--remove' in sys.argv or '--stop' in sys.argv:
-        if exists: api.SetEvent(handle)
         if '--remove' in sys.argv:
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,RUN,0,winreg.KEY_READ|winreg.KEY_SET_VALUE) as k:
                 try:
@@ -2282,17 +2348,14 @@ def main():
             (root/"Desktop.dat").unlink(missing_ok=True)
             for f in root.glob("Edits-*.dat"): f.unlink(missing_ok=True)
         return
-    if exists:
-        # A previous generation is still running. Never signal its stop event.
-        api.CloseHandle(handle)
-        return
     topic,extra=load_profile()
     if not auto and (not zipfile.is_zipfile(sys.argv[0]) or "--setup" in sys.argv):
         if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None):
             input("Quitte l’ancien Release Tracker près de l’horloge, puis appuie sur Entrée.")
             if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None): return
         if not topic or '--setup' in sys.argv:
-            topic=input('Nom du sujet ntfy, sans ntfy.sh/ : ').strip()
+            import getpass
+            topic=getpass.getpass('Sujet ntfy (masqué) : ').strip()
         if not valid(topic): raise ValueError('Sujet ntfy invalide')
         configure(True,topic,False)
         log('Démarrage automatique configuré · v6')

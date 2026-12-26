@@ -186,3 +186,58 @@ class Transfers(unittest.TestCase):
     def test_non_zip_refused(self):
         self.manager.add(self.url+".exe")
         self.assertFalse(self.manager.items)
+
+
+class Integration(unittest.TestCase):
+    def test_version_manifest_and_diff(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)/"local"
+            base.mkdir()
+            (base/"manifest.json").write_text('{"version":"1.0"}')
+            (base/"keep.txt").write_text("unchanged")
+            self.assertEqual(rt.local_version(base),"1.0")
+            path=Path(d)/"example.zip"
+            with rt.zipfile.ZipFile(path,"w") as archive:
+                archive.writestr("manifest.json",'{"version":"2.0"}')
+                archive.writestr("keep.txt","unchanged")
+                archive.writestr("added.txt","new")
+            args=base,path,"v2",rt.file_hash(path)
+            self.assertEqual(dict(rt.preview_files(*args)),{
+                "keep.txt":"Identique","manifest.json":"Conflit","added.txt":"Nouveau"})
+            conflicts=rt.prepare_update(*args)
+            with patch.object(rt.shutil,"disk_usage",return_value=Mock(free=0)),patch.object(rt,"scan_zip",return_value=True):
+                with self.assertRaises(OSError):rt.prepare_update(*args,approved=conflicts)
+            self.assertEqual(rt.local_version(base),"1.0")
+            self.assertEqual(len(list(Path(d).iterdir())),2)
+
+    def test_package(self):
+        data=rt.local_bundle()
+        with rt.zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(set(archive.namelist()),set(rt.MODULES)|{"__main__.py"})
+            self.assertIsNone(archive.testzip())
+
+    def test_requested_not_success(self):
+        with patch.object(rt,"requested_id",42),patch.object(rt,"requested_at",time.monotonic()), \
+             patch.object(rt,"check_state","demandé"),patch.object(rt,"read_url") as read:
+            read.return_value=dict(id=19,status="completed",conclusion="success")
+            rt.poll_requested()
+            self.assertEqual(rt.check_state,"demandé")
+            read.return_value=dict(id=42,status="in_progress")
+            rt.poll_requested()
+            self.assertIn("en cours",rt.check_state)
+            read.return_value=dict(id=42,status="completed",conclusion="failure")
+            rt.poll_requested()
+            self.assertIn("échec",rt.check_state)
+
+    def test_retention_and_dedup(self):
+        now=int(time.time())
+        topic=os.urandom(16).hex()
+        sample=dict(topic=topic,event="message",message="Version retirée",title="fictif")
+        events=[dict(sample,id=str(i),time=now-i*86400) for i in range(40)]
+        with patch.object(rt,"preferences",{"retention":30}),patch.object(time,"time",return_value=now):
+            self.assertEqual(len(rt.merge([],events+events,topic)),31)
+
+    def test_expiry_header(self):
+        with patch.object(rt,"reported_expiration",None):
+            rt.expiration_header(Mock(headers={"GitHub-Authentication-Token-Expiration":"2030-01-02 00:00:00 UTC"}))
+            self.assertEqual(rt.reported_expiration,"2030-01-02")

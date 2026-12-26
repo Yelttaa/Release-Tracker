@@ -2,22 +2,69 @@
 import sys
 import queue
 import threading
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 import Receiver as rt
-from desktop65 import Window,application,Qt
+from desktop65 import Window,application,Qt,QTimer,QApplication
+from PySide6.QtGui import QPixmap,QPainter,QColor
 
 app=application()
 out=Path("preview65")
 out.mkdir(exist_ok=True)
-with patch.object(rt,"build_opener",side_effect=AssertionError), patch.object(rt,"protect",side_effect=AssertionError):
+pages=[int(v) for v in sys.argv[1:]] or list(range(9))
+errors=[]
+sys.excepthook=lambda kind,error,trace:errors.append(kind.__name__)
+
+
+def screenshot(widget,name):
+    pix=widget.grab()
+    assert not pix.isNull() and pix.save(str(out/(name+".png")))
+    return pix
+
+
+with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.object(rt,"protect",side_effect=AssertionError) as dpapi:
     ui=Window(rt,threading.Event(),queue.Queue(),None,True)
     ui.setAttribute(Qt.WA_DontShowOnScreen,True)
-    ui.resize(1320,864)
-    for i in [int(v) for v in sys.argv[1:]] or range(9):
+    def capture_details():
+        dialog=QApplication.activeModalWidget()
+        if dialog:screenshot(dialog,"fiche")
+        if dialog:dialog.reject()
+
+    for full in (True,False):
+        ui.resize(1320,864) if full else ui.resize(975,724)
+        sheet=QPixmap(1470,1100 if not full else 972)
+        sheet.fill(QColor("#263440"))
+        painter=QPainter(sheet)
+        for i in pages:
+            ui.hide()
+            if i==3:
+                for n,row in enumerate(ui.rows[:2]):
+                    ui.sim[row[3]["archive"]]=dict(total=64000000,received=18200000+n*20000000,
+                                speed=0,state="En pause" if n else "En cours",scan="En attente")
+            else:ui.sim.clear()
+            ui.navigate(i)
+            ui.show()
+            for _ in range(4):app.processEvents()
+            pix=screenshot(ui,str(i) if full else "compact-"+str(i))
+            sample=pix.scaledToWidth(484,Qt.SmoothTransformation)
+            sample.setDevicePixelRatio(1)
+            painter.drawPixmap(490*(i%3),(366 if not full else 324)*(i//3),sample)
+        painter.end()
+        assert sheet.save(str(out/("pages.png" if full else "compact.png")))
+    if 1 in pages:
         ui.hide()
-        ui.navigate(i)
+        ui.navigate(1)
         ui.show()
-        for _ in range(4):app.processEvents()
-        assert ui.grab().save(str(out/f"{i}.png"))
+        QTimer.singleShot(170,capture_details)
+        QTimer.singleShot(800,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
+        ui.detail(ui.rows[1])
     ui.shutdown()
+    net.assert_not_called()
+    dpapi.assert_not_called()
+if errors:raise RuntimeError(errors)
+if len(pages)==9:
+    with zipfile.ZipFile(out/"Captures-V6.5.zip","w") as archive:
+        for i,title in enumerate(["Vue-ensemble","Depots","Mises-a-jour","Telechargements","Notifications","Historique","Sauvegardes","Statistiques","Parametres"]):
+            archive.write(out/f"{i}.png",f"{i+1}-{title}.png")
+        archive.write(out/"fiche.png","Fiche.png")

@@ -29,7 +29,7 @@ NAV=["home","repos","update","down","bell","time","box","stats","settings"]
 GROUPS=["Général","Apparence","Notifications","Téléchargements","GitHub","ntfy",
         "Sauvegardes","Sécurité","Diagnostic","À propos"]
 DESCRIPTIONS=["Suivi des publications et activité récente","Organise tes sources et leur suivi",
-              "Versions locales comparées aux publications disponibles","Transferts, file d’attente et archives vérifiées",
+              "Versions locales et distantes","Transferts, file d’attente et archives vérifiées",
               "Alertes et commandes reçues","Chronologie des événements enregistrés","Copies locales et restaurations",
               "Activité mesurée sur les dépôts suivis","Préférences de Release Tracker"]
 
@@ -150,6 +150,8 @@ class Window(QMainWindow):
         self.expanded=self.cfg.get("collapsed") not in (True,"true","1")
         self.setWindowTitle("Release Tracker   ·   6.5"+("   ·   Aperçu hors ligne" if self.demo else ""))
         self.setWindowIcon(icon("logo"))
+        if sys.platform=="win32" and not isolated and not getattr(rt,"tray_image",None):
+            rt.tray_image=icon("logo").pixmap(32,32).toImage().toHICON()
         QApplication.instance().setStyleSheet(theme(self.accent))
         screen=self.screen().availableGeometry()
         self.setMinimumSize(min(890,screen.width()),min(590,screen.height()-35))
@@ -174,7 +176,7 @@ class Window(QMainWindow):
         self.toast_timer.timeout.connect(self.toast.hide)
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(250)
+        self.timer.start(350)
         QShortcut(QKeySequence("Ctrl+F"),self,activated=self.find)
         QShortcut(QKeySequence("F5"),self,activated=self.refresh)
         self.navigate(0)
@@ -262,6 +264,7 @@ class Window(QMainWindow):
         if not self.demo and now>=self.refresh_at and not self.pending.intersection({"sync","edit"}):
             self.refresh()
         self.update_status()
+        if self.demo and self.sim:self.animate_jobs()
         if self.page==3:self.draw_jobs()
 
     def refresh(self):
@@ -575,7 +578,7 @@ class Window(QMainWindow):
             self.small_event(activity,"bell",title,stamp)
         if not self.alerts:activity.col.addWidget(text("Aucune alerte enregistrée.",13,DIM))
         panel_header(activity,"Derniers téléchargements",lambda:self.navigate(3))
-        for url,item in list(self.past.copy().items())[::-1][:2]:
+        for url,item in sorted(self.past.copy().items(),key=lambda i:i[1][0],reverse=True)[:2]:
             self.small_event(activity,"down",url.split("/")[4]+"  ·  "+item[1].split(" · ")[0],item[0])
         if not self.past:activity.col.addWidget(text("Aucun téléchargement.",13,DIM))
         activity.col.addStretch()
@@ -590,17 +593,194 @@ class Window(QMainWindow):
         h.addWidget(text(self.rt.date_text(stamp,"%d/%m  %H:%M"),12,DIM))
         card.col.addWidget(bar)
 
-    def jobs(self):
-        return self.sim if self.demo else {}
+    def settings(self,index):
+        self.settings_page=index
+        self.navigate(8)
 
-    def add(self):self.say("Éditeur en cours de développement")
-    def detail(self,row):self.say("Fiche en cours de développement")
-    def constructing(self):
-        self.canvas.addWidget(text("Page en cours de développement",16,DIM))
-        self.canvas.addStretch()
-    repositories=downloads=timeline=backups=stats=preferences=constructing
-    def mark_all(self):self.say("Historique en cours de développement")
-    def draw_jobs(self):return
+    def preferences(self):
+        layout,h=line(True,15)
+        self.canvas.addWidget(layout,1)
+        tabs,v=line(False,4)
+        tabs.setFixedWidth(166)
+        for i,title in enumerate(GROUPS):
+            v.addWidget(button(title,lambda pos=i:self.settings(pos),None,"navOn" if self.settings_page==i else "nav"))
+        v.addStretch()
+        h.addWidget(tabs)
+        body,area=line(False,11,(2,2,10,10))
+        h.addWidget(scroll(body),1)
+        page=self.settings_page
+        area.addWidget(text(GROUPS[page],18,INK,True))
+        def add(title,hint,control):
+            card=Card(pad=15)
+            bar,b=line(True)
+            details,d=line(False,5)
+            name=text(title,14,INK,True)
+            name.setWordWrap(True)
+            d.addWidget(name)
+            caption=text(hint,12,DIM)
+            caption.setWordWrap(True)
+            d.addWidget(caption)
+            b.addWidget(details,1)
+            b.addWidget(control)
+            card.col.addWidget(bar)
+            area.addWidget(card)
+        def store(key,value):
+            self.cfg[key]=value
+            self.save()
+        def toggle(key,title,hint,default=False):
+            def action(value):
+                if not self.demo and key=="startup":self.rt.startup(value)
+                if not self.demo and key=="auto_update":
+                    flag=self.rt.root/"no-update"
+                    if value:flag.unlink(missing_ok=True)
+                    else:flag.touch()
+                store(key,value)
+            add(title,hint,Switch(self.cfg.get(key,default),action,self.accent))
+        def simulation():
+            self.say("Simulation locale • aucune communication externe")
+        def task(fn):
+            return simulation if self.demo else fn
+        def number(key,title,hint,low,high,default):
+            field=QSpinBox()
+            field.setRange(low,high)
+            field.setValue(int(self.cfg.get(key,default)))
+            field.valueChanged.connect(lambda value:store(key,value))
+            add(title,hint,field)
+        if page==0:
+            toggle("startup","Démarrage avec Windows","Lancer le suivi à l’ouverture de session.",True if self.demo else self.rt.startup(None))
+            toggle("background","Démarrage réduit","Rester dans la zone de notification au démarrage.",True)
+            toggle("minimize","Réduire près de l’horloge","La croix masque toujours la fenêtre. Seul Quitter arrête le suivi.",True)
+            add("Préférences sans secrets","Le profil, les noms et les chemins restent sur le PC.",
+                button("Exporter",task(lambda:self.transfer_preferences(True)),"down"))
+            add("Restaurer les préférences","Fichier JSON au format Release Tracker.",
+                button("Importer",task(lambda:self.transfer_preferences(False)),"folder"))
+        elif page==1:
+            def choose():
+                choice=QColorDialog.getColor(QColor(self.accent),self,"Couleur principale")
+                if not choice.isValid():return
+                if choice.lightness()<115:return self.say("Sélectionne une couleur plus claire pour garder le texte lisible.")
+                self.accent=choice.name()
+                store("accent",self.accent)
+                QApplication.instance().setStyleSheet(theme(self.accent))
+                self.build_side()
+                self.navigate(8)
+            add("Couleur principale","Choisis une couleur claire sur le thème sombre.",button("Personnaliser",choose,None,"main"))
+            add("Menu compact","Afficher uniquement les icônes du menu.",Switch(not self.expanded,lambda v:self.toggle_side(),self.accent))
+        elif page==2:
+            toggle("notify","Fin de téléchargement","Recevoir une confirmation privée sur l’iPhone.")
+            toggle("notify_failure","Échec de transfert","Prévenir sur ntfy sans nom de fichier.")
+            add("Conservation de l’historique","Durée de conservation locale des alertes.",
+                combo(["30 jours","60 jours","90 jours"],str(self.cfg.get("retention",60))+" jours",lambda s:store("retention",int(s.split()[0]))))
+            add("Priorité et heures silencieuses","Clic droit sur un dépôt, puis Notifications.",button("Dépôts",lambda:self.navigate(1),"repos"))
+        elif page==3:
+            number("parallel","Transferts simultanés","De 1 à 4. Les transferts actifs se terminent.",1,4,2)
+            number("bandwidth","Limite globale en Mo/s","0 pour ne pas imposer de limite.",0,500,0)
+            toggle("auto_open","Ouverture des ZIP locaux","Seulement après analyse Defender. Les commandes signées du téléphone gardent leur action.")
+            add("Dossiers personnalisés","Configurer la destination dans le menu du dépôt.",button("Dépôts",lambda:self.navigate(1),"folder"))
+        elif page==4:
+            exists=not self.demo and self.rt.dispatch_file.is_file()
+            add("Jeton GitHub","Simulation hors ligne" if self.demo else "Enregistré avec DPAPI" if exists else "Aucun jeton enregistré.",
+                button("Vérifier",task(lambda:self.credential("probe")),"shield"))
+            add("Accès à GitHub Actions","Un test lance un contrôle réel.",button("Tester",task(lambda:self.credential("test")),"pulse"))
+            add("Jeton à granularité fine","Le jeton actuel reste valide si le test échoue.",button("Remplacer" if exists else "Ajouter",task(lambda:self.credential("replace")),"plus"))
+            if exists:add("Oublier le jeton","Supprimer uniquement la copie locale.",button("Oublier",self.forget_token))
+            add("Expiration","Rappels à 14 jours, 7 jours et 24 h. Date : "+(self.cfg.get("expires") or "inconnue"),
+                button("Date",task(self.expiry),"clock"))
+        elif page==5:
+            add("Notifications iPhone","Un message de test sera envoyé sur le canal privé.",
+                button("Tester",task(lambda:self.submit("notify",lambda:self.rt.notify(self.topic,"Test de connexion réussi."),lambda _:self.say("Notification acceptée par ntfy."))),"bell"))
+            add("Demandes différées","La durée de disponibilité dépend du cache ntfy. Les anciennes commandes demandent confirmation.",button("Ouvrir",lambda:self.navigate(4),"time"))
+        elif page==6:
+            add("Copies locales","L’original reste intact pendant la préparation et la restauration.",button("Sauvegardes",lambda:self.navigate(6),"box"))
+            add("Validation obligatoire","Aucune exécution automatique de programme téléchargé.",badge("Active",self.accent))
+        elif page==7:
+            add("Intégrité","Taille, structure de l’archive et SHA-256 lorsque GitHub le fournit.",badge("Active",self.accent))
+            add("Windows Defender","Une analyse non validée bloque l’ouverture.",badge("Obligatoire",self.accent))
+            add("Profil local","Chiffrement DPAPI lié à la session Windows.",badge("Simulation" if self.demo else "DPAPI",self.accent))
+        elif page==8:
+            issues=[] if self.demo else self.rt.diagnostics(self.rows,self.stamp,time.time())
+            add("État général","Aperçu hors ligne" if self.demo else "\n".join(issues) or "Aucune anomalie détectée.",
+                button("Actualiser",self.refresh,"update"))
+            add("Dernière liste reçue",self.rt.date_text(self.stamp,"%d/%m/%Y à %H:%M"),badge(str(len(self.rows))+" dépôts",self.accent))
+            add("Journal local","Les erreurs sont consignées sans jeton ni adresse privée.",
+                button("Consulter",task(self.show_log),"time"))
+            add("Compatibilité du moniteur","Les nouvelles commandes nécessitent le protocole 6.5.",
+                badge("Simulation" if self.demo else "Compatible" if self.compatible() else "À vérifier",self.accent))
+        else:
+            add("Release Tracker 6.5","Interface Qt pour Windows • canal de développement",glyph("logo",size=46))
+            toggle("auto_update","Mises à jour automatiques","Vérification quotidienne sur la branche stable.",True if self.demo else not (self.rt.root/"no-update").exists())
+            add("Vérifier le programme","La version validée sera chargée à la prochaine session.",
+                button("Vérifier",task(lambda:self.submit("update",lambda:self.rt.update(True),lambda msg:self.say(msg or "Aucune mise à jour validée."))),"update"))
+        area.addStretch()
+
+    def compatible(self):
+        return bool(self.rows) and all(row[3].get("protocol")==65 for row in self.rows if row[0].lower() not in self.edits)
+
+    def show_log(self):
+        dlg,v=self.dialog("Journal du client",720)
+        display=QPlainTextEdit()
+        display.setReadOnly(True)
+        journal=self.rt.journal
+        display.setPlainText(journal.read_text(encoding="utf-8")[-50000:] if journal.is_file() else "Aucune entrée.")
+        v.addWidget(display)
+        dlg.exec()
+
+    def credential(self,mode):
+        if self.demo:return
+        value=None
+        if mode=="replace":
+            value,ok=QInputDialog.getText(self,"Jeton GitHub","Jeton masqué • un contrôle réel validera les droits Actions.",QLineEdit.Password)
+            if not ok:return
+        def done(result):
+            state,title,hint=result
+            if state=="ok":
+                if mode=="replace":self.cfg.pop("expires",None)
+                if self.rt.reported_expiration:self.cfg["expires"]=self.rt.reported_expiration
+                self.save()
+                if self.page==8:self.navigate(8)
+            self.say(title+" • "+hint)
+        self.rt.reported_expiration=None
+        self.submit("token",lambda:self.rt.token_status(mode,value),done)
+
+    def forget_token(self):
+        if self.demo:return
+        if QMessageBox.question(self,"Jeton GitHub","Effacer le jeton de ce PC ?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+            self.rt.dispatch_file.unlink(missing_ok=True)
+            self.cfg.pop("expires",None)
+            self.save()
+            self.navigate(8)
+
+    def expiry(self):
+        value,ok=QInputDialog.getText(self,"Expiration","Date au format AAAA-MM-JJ",text=self.cfg.get("expires",""))
+        if not ok:return
+        try:self.rt.token_days(value.strip())
+        except ValueError:return self.say("Date non valide.")
+        self.cfg["expires"]=value.strip()
+        self.save()
+        self.navigate(8)
+
+    def transfer_preferences(self,export):
+        if self.demo:return
+        try:
+            if export:
+                path,_=QFileDialog.getSaveFileName(self,"Préférences","","JSON (*.json)")
+                if not path:return
+                with Path(path).open("x",encoding="utf-8") as file:
+                    json.dump(model.portable(self.cfg),file)
+            else:
+                path,_=QFileDialog.getOpenFileName(self,"Préférences","","JSON (*.json)")
+                if not path:return
+                with Path(path).open("rb") as file:data=json.loads(file.read(4097))
+                values=model.validate(data,self.rt)
+                self.cfg.update(values)
+                self.accent=self.cfg.get("accent",self.accent)
+                QApplication.instance().setStyleSheet(theme(self.accent))
+                self.build_side()
+                self.save()
+                self.navigate(8)
+            self.say("Préférences exportées." if export else "Préférences importées.")
+        except (ValueError,OSError,TypeError):
+            self.say("Fichier indisponible ou incompatible. Utilise un nouveau nom pour l’export.")
 
     def repositories(self):
         bar,h=line(True,9)
@@ -811,6 +991,7 @@ class Window(QMainWindow):
     def edit(self,rows,kind):
         if not rows:return self.say("Sélectionne au moins un dépôt.")
         if len(rows)>10:return self.say("Sélectionne au maximum 10 dépôts par demande.")
+        if not self.demo and not self.compatible():return self.say("Moniteur 6.5 non confirmé. Aucune commande envoyée.")
         if "edit" in self.pending or "sync" in self.pending:return self.say("Synchronisation en cours. Réessaie dans un instant.")
         if any(r[0].lower() in self.edits for r in rows):return self.say("Une modification est déjà en attente.")
         if kind=="remove1" and QMessageBox.question(self,"Suspendre le suivi",
@@ -1055,7 +1236,7 @@ class Window(QMainWindow):
         if dest.is_dir():os.startfile(str(dest))
         else:self.say("Dossier inaccessible.")
 
-    def draw_jobs(self):
+    def animate_jobs(self):
         jobs=self.jobs()
         if self.demo:
             now=time.monotonic()
@@ -1068,6 +1249,8 @@ class Window(QMainWindow):
                 if j["received"]>=j["total"]:
                     self.past[u]=[int(time.time()),"Simulation","",None,j["total"],"Simulée"]
                     self.sim.pop(u,None)
+    def draw_jobs(self):
+        jobs=self.jobs()
         mode=self.transfer_tab
         history=list(self.cfg.get("transfers",[])) or list(self.past.copy().items())
         options=[r for r in self.rows if model.archive_options(self.rt,r)]
@@ -1296,7 +1479,7 @@ class Window(QMainWindow):
         entries=[r for _,r in (self.cfg.get("transfers",[]) or list(self.past.copy().items())) if
                  time.time()-r[0]<self.period*86400 and r[2]]
         volumes=[r[6] if len(r)>6 else r[4] if self.demo else None for r in entries]
-        values=[("Contrôles réussis",f"{percent:.1f} %" if percent is not None else "—","ok"),
+        values=[("Contrôles réussis",f"{percent:.2f} %" if percent is not None else "—","ok"),
                 ("ZIP enregistrés",len(entries) if entries or self.demo else "—","down"),
                 ("Volume transféré",size_text(sum(volumes)) if volumes and None not in volumes else "—","box")]
         bar,h=line(True,14)
@@ -1329,3 +1512,118 @@ class Window(QMainWindow):
         hint.setWordWrap(True)
         v.addWidget(hint)
         v.addStretch()
+
+    def backups(self):
+        bar,h=line(True)
+        self.source=combo([r[0] for r in self.rows],"")
+        h.addWidget(self.source,1)
+        def selected():
+            return next(r for r in self.rows if r[0]==self.source.currentText())
+        attach=button("Associer",lambda:self.folder(selected(),True),"folder")
+        install=button("Préparer une mise à jour",lambda:self.install(selected()),"box","main")
+        attach.setEnabled(bool(self.rows))
+        install.setEnabled(bool(self.rows))
+        h.addWidget(attach)
+        h.addWidget(install)
+        self.canvas.addWidget(bar)
+        body,v=line(False,14,(2,2,10,8))
+        self.canvas.addWidget(scroll(body),1)
+        info=Card()
+        panel_header(info,"Installation facultative")
+        note=text("Les fichiers sont comparés avant validation. Une sauvegarde et une copie séparée sont créées. L’installation d’origine reste intacte, même en cas d’échec.",13,DIM)
+        note.setWordWrap(True)
+        info.col.addWidget(note)
+        v.addWidget(info)
+        records=self.cfg.get("snapshots",[])
+        if self.demo and not records:
+            records=[[r[0],r[3].get("local","—"),int(time.time())-86400*(i+1),"",""]
+                     for i,r in enumerate(self.rows[:2])]
+        previous=self.cfg.get("backups",{})
+        records=records+[[key,"—",0,path,""] for key,path in previous.items() if not any(r[3]==path for r in records)]
+        v.addWidget(text("Sauvegardes locales",16,INK,True))
+        if not records:v.addWidget(text("Aucune sauvegarde enregistrée.",13,DIM))
+        for record in reversed(records):
+            name,version,stamp,path,stage=record
+            card=Card()
+            bar,h=line(True)
+            h.addWidget(self.avatar(name))
+            box,b=line(False,3)
+            b.addWidget(text(compact(self.alias(name),25)+"   ·   "+compact(version,16),14,INK,True))
+            b.addWidget(text(self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),12,DIM))
+            h.addWidget(box,1)
+            h.addWidget(button("Dossier",lambda p=path:self.destination(p),"folder"))
+            h.addWidget(button("Restaurer une copie",lambda rec=record:self.restore(rec),"time"))
+            card.col.addWidget(bar)
+            v.addWidget(card)
+        v.addStretch()
+
+    def install(self,row):
+        name,_,_,m=row
+        key=name.lower()
+        tag=m.get("tag")
+        source=self.cfg.get("installations",{}).get(key)
+        if self.demo:return self.plan(row,None,[["version.json","Conflit"],["ressources/notice.txt","Identique"],["guide.txt","Nouveau"]])
+        if not source:return self.folder(row,True)
+        choices=[u for u,n in model.archive_options(self.rt,row) if len(self.past.get(u,[]))>=4 and self.past[u][2]]
+        if not choices:return self.say("Télécharge d’abord une archive vérifiée de cette version.")
+        url=choices[0]
+        if len(choices)>1:
+            labels=[unquote(u.rsplit("/",1)[1]) for u in choices]
+            choice,ok=QInputDialog.getItem(self,"Installation","Archive vérifiée",labels,0,False)
+            if not ok:return
+            url=choices[labels.index(choice)]
+        entry=self.past[url]
+        args=(Path(source),Path(entry[2]),tag,entry[3])
+        self.say("Comparaison des fichiers en cours…")
+        self.submit("plan",lambda:self.rt.preview_files(*args),lambda files:self.plan(row,args,files))
+
+    def plan(self,row,args,files):
+        dlg,v=self.dialog("Avant installation",670)
+        dlg.resize(670,510)
+        helptext=text("Les conflits concernent uniquement la nouvelle copie. Aucun fichier de l’installation actuelle ne sera remplacé.",13,DIM)
+        helptext.setWordWrap(True)
+        v.addWidget(helptext)
+        tree=table(["Fichier","Comparaison"])
+        tree.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
+        tree.setColumnWidth(1,140)
+        for i,pair in enumerate(files):
+            fill(tree,i,pair)
+            tree.item(i,1).setForeground(QColor(COLORS["orange"] if pair[1]=="Conflit" else self.accent))
+        v.addWidget(tree)
+        consent=QCheckBox("Je valide la sauvegarde et la création d’une copie séparée.")
+        v.addWidget(consent)
+        apply=button("Créer les copies" if not self.demo else "Simuler la préparation",dlg.accept,"box","main")
+        apply.setEnabled(False)
+        consent.toggled.connect(apply.setEnabled)
+        v.addWidget(apply)
+        if not dlg.exec():return
+        if self.demo:return self.say("Simulation terminée • aucun accès au disque")
+        name,_,_,meta=row
+        def ready(result):
+            backup,stage=result
+            self.cfg.setdefault("snapshots",[]).append([name,meta.get("local") or "Inconnue",int(time.time()),str(backup),str(stage)])
+            self.save()
+            self.navigate(6)
+            if QMessageBox.question(self,"Nouvelle copie prête",
+                    f"{stage}\nAssocier ce nouveau dossier à Release Tracker ?",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+                self.associate_copy(name,stage,meta["tag"])
+        approved={n for n,action in files if action!="Nouveau"}
+        self.say("Sauvegarde et préparation de la copie…")
+        self.submit("installation",lambda:self.rt.prepare_update(*args,approved=approved),ready)
+
+    def associate_copy(self,name,directory,version):
+        self.cfg.setdefault("installations",{})[name.lower()]=str(directory)
+        self.cfg.setdefault("installed",{})[name.lower()]=[str(directory),version]
+        self.save()
+        self.refresh()
+
+    def restore(self,record):
+        if self.demo:return self.say("Restauration simulée • aucune modification du disque.")
+        name,version,_,backup,_=record
+        if QMessageBox.question(self,"Restauration","Créer une nouvelle copie de cette sauvegarde et lui associer le suivi ?",
+                                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+        def done(target):
+            self.associate_copy(name,target,version)
+            self.destination(target)
+        self.submit("restore",lambda:self.rt.restore_snapshot(Path(backup)),done)
