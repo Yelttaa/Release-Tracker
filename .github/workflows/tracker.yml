@@ -65,6 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WATCH_LIST: ${{ secrets.WATCH_LIST }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
           POSITION: ${{ inputs.position }}
         run: |
           /usr/bin/python3 - <<'PY'
@@ -72,7 +73,7 @@ jobs:
           import tracker
           stage = 'configuration'
           try:
-              sources, favorites = tracker.watch_list(os.environ['WATCH_LIST'])
+              sources, favorites = tracker.configured_sources()
               n = int(os.environ['POSITION'])
               if not 1 <= n <= len(sources):
                   raise SystemExit('Choose a valid source number.')
@@ -110,6 +111,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WATCH_LIST: ${{ secrets.WATCH_LIST }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
           DISPLAY_NAMES: ${{ secrets.DISPLAY_NAMES }}
         run: |
           /usr/bin/python3 - <<'PY'
@@ -119,7 +121,7 @@ jobs:
 
           def report():
               repo = os.environ['GITHUB_REPOSITORY']
-              sources, favorites = t.watch_list(os.environ['WATCH_LIST'])
+              sources, favorites = t.configured_sources()
               aliases = {k.strip().lower(): v.strip() for k, sep, v in
                          (s.partition('=') for s in os.getenv('DISPLAY_NAMES', '').splitlines()) if sep}
               try:
@@ -169,6 +171,7 @@ jobs:
           DISPLAY_NAMES: ${{ secrets.DISPLAY_NAMES }}
           MODE: ${{ inputs.mode || 'Check' }}
           DAILY_DIGEST: 'true'
+          ACCEPT_ADDITIONS: 'true'
         run: /usr/bin/python3 tracker.py
 
       - name: Save updated checkpoints
@@ -179,6 +182,7 @@ jobs:
           key: rt-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Back up encrypted checkpoints
+        id: backup
         if: always() && steps.scan.outputs.changed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -186,3 +190,17 @@ jobs:
           path: checkpoints.json
           retention-days: 90
           if-no-files-found: error
+
+      - name: Confirm saved desktop requests
+        if: always() && steps.backup.outcome == 'success' && inputs.mode == 'Check'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import tracker
+          try:
+              tracker.ack_additions()
+          except Exception:
+              raise SystemExit('Confirmation unavailable. No request details logged.') from None
+          PY
