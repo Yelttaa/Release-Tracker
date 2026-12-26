@@ -61,6 +61,16 @@ def get(path, binary=False):
         time.sleep(1)
 
 
+def desktop_action(topic, link):
+    raw = topic.encode("ascii")
+    channel = hmac.digest(raw, b"release-tracker/pc/channel/v1", "sha256").hex()[:48]
+    key = hmac.digest(raw, b"release-tracker/pc/signature/v1", "sha256")
+    text = f"rt1|{int(time.time())}|{link}"
+    sig = hmac.digest(key, text.encode(), "sha256").hex()
+    return {"action": "http", "label": "Ouvrir sur mon PC", "method": "POST",
+            "url": "https://ntfy.sh/rtpc-" + channel, "body": text + "|" + sig}
+
+
 def push(title, text, link=None, archive=None, priority=3):
     body = {"topic": os.environ["NTFY_TOPIC"].strip(), "title": title[:140],
             "message": text[:900], "priority": priority}
@@ -69,8 +79,10 @@ def push(title, text, link=None, archive=None, priority=3):
             raise ValueError()
         # A normal tap opens the topic. The link stays available in the message.
         body["message"] += "\n\n" + link
+        if re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/tag/[A-Za-z0-9_+./%~-]+", link) and len(link) <= 650:
+            body["actions"] = [desktop_action(body["topic"], link)]
     if archive:
-        body["actions"] = [{"action": "view", "label": "Télécharger le ZIP", "url": archive}]
+        body.setdefault("actions", []).append({"action": "view", "label": "Télécharger le ZIP", "url": archive})
     req = Request("https://ntfy.sh/", data=json.dumps(body).encode(),
                   headers={"Content-Type": "application/json"})
     with http.open(req, timeout=12) as res:
