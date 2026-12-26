@@ -1,0 +1,165 @@
+"""Offline regression tests. No network calls, real repositories or secrets."""
+import contextlib
+import hashlib
+import hmac
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+import tracker as t
+
+
+def release(n, beta=False, asset=1):
+    return {"id": n, "tag_name": f"v{n}", "published_at": f"2026-01-0{n}T00:00:00Z",
+            "draft": False, "prerelease": beta, "html_url": f"https://github.com/x/a/releases/tag/v{n}",
+            "name": "Fix crash on launch", "body": "Improved performance",
+            "assets": [{"id": asset, "size": 42, "name": "example.zip", "state": "uploaded",
+                        "browser_download_url": "https://github.com/x/a/releases/download/v1/example.zip"}]}
+
+
+class MonitorTests(unittest.TestCase):
+    def setUp(self):
+        self.state, self.sent = {}, []
+
+    def send(self, *args):
+        self.sent.append(args)
+
+    def scan(self, *rows, source="x/a", send=None, legacy=None):
+        t.scan(self.state, source, "Example", rows, 1767312000, send or self.send, legacy)
+
+    def test_seed_and_new_sources(self):
+        self.scan(release(1))
+        self.scan(release(1), source="y/b")
+        self.scan(release(1))
+        self.assertFalse(self.sent)
+        self.scan(release(3), release(2), release(1))
+        self.scan(release(3), release(2), release(1))
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("v1 → v2", self.sent[0][1])
+        self.assertIn("v2 → v3", self.sent[1][1])
+        self.assertEqual(self.sent[1][-1], 4)
+        self.assertEqual(len(self.state["history"]), 2)
+
+    def test_first_publication_and_drafts(self):
+        self.scan()
+        self.scan(dict(release(3), draft=True))
+        self.assertFalse(self.sent)
+        self.scan(release(3))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_promotion_and_replaced_archive(self):
+        self.scan(release(1))
+        self.scan(release(1), release(2, True))
+        self.scan(release(1), release(2))
+        self.scan(release(1), release(2, asset=2))
+        self.scan(release(1), dict(release(2, asset=2), body="Text edited"))
+        self.assertEqual(len(self.sent), 3)
+        for out, event in zip(self.sent, ["Préversion", "Passage en stable", "Fichiers mis à jour"]):
+            self.assertIn(event, out[1])
+
+    def test_archive_ambiguity_and_host(self):
+        row = release(1)
+        self.assertTrue(t.archive_url(row).endswith(".zip"))
+        row["assets"] *= 2
+        self.assertIsNone(t.archive_url(row))
+        row["assets"].pop()
+        row["assets"][0]["browser_download_url"] = "https://example.org/a.zip"
+        self.assertIsNone(t.archive_url(row))
+
+    def test_retry_after_delivery_failure(self):
+        self.scan(release(1))
+        def flaky(*args):
+            if self.sent:
+                raise TimeoutError()
+            self.send(*args)
+        with self.assertRaises(TimeoutError):
+            self.scan(release(2), release(3), send=flaky)
+        self.scan(release(2), release(3))
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("v2 → v3", self.sent[1][1])
+
+    def test_one_outage_notice_and_recovery(self):
+        self.scan(release(1))
+        for _ in range(5):
+            t.unavailable(self.state, "x/a", "Example", self.send)
+        self.assertEqual(len(self.sent), 1)
+        self.scan(release(1))
+        self.scan(release(1))
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("rétabli", self.sent[1][0])
+
+    def test_migration_and_late_release(self):
+        key = hmac.digest(b"example", b"x/a", "sha256")
+        def mark(x):
+            return hmac.new(key, x.encode(), hashlib.sha256).hexdigest()
+        data = {mark("source/x/a"): {"start": "2026-01-02T00:00:00Z", "seen": [mark("x/a/2")]}}
+        rows = [release(1), release(2), release(3)]
+        legacy = t.legacy_entry(data, ["x/a"], "example", "x/a", rows)
+        self.scan(*rows, legacy=legacy)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("v2 → v3", self.sent[0][1])
+
+    def test_encrypted_recovery(self):
+        self.scan(release(1))
+        cipher = Fernet(Fernet.generate_key())
+        encrypted = cipher.encrypt(json.dumps(self.state).encode())
+        self.assertNotIn(b"x/a", encrypted)
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr(t.FILE.name, encrypted)
+        info = {"artifacts": [{"id": 8, "expired": False, "name": t.BACKUP}]}
+        with patch.object(t, "get", side_effect=[info, stream.getvalue()]):
+            recovered, _, backup = t.restore(cipher, "z/c")
+        self.assertTrue(backup)
+        self.assertEqual(recovered, self.state)
+
+    def test_daily_and_history(self):
+        with patch.object(t, "push") as p:
+            t.report(self.state, 1767312000, True)
+            self.assertFalse(p.called)
+            t.remember(self.state, 1767312001, "Example")
+            t.report(self.state, 1767312100, True)
+            t.report(self.state, 1767312200, True)
+            p.assert_called_once()
+            self.assertIn("Example", p.call_args.args[1])
+
+    def test_multiple_runs_and_private_logs(self):
+        config = {"GH_TOKEN": "dummy", "NTFY_TOPIC": "example-topic", "WATCH_LIST": "x/a",
+                  "GITHUB_REPOSITORY": "x/watch", "MODE": "Check", "STATE_KEY": "25"*32,
+                  "DISPLAY_NAMES": "x/a=Alias", "DAILY_DIGEST": "false"}
+        response = {"x/watch": {"pushed_at": "2026-01-01T00:00:00Z"},
+                    "x/a/releases?per_page=100": [release(1)],
+                    "x/watch/actions/artifacts?name=" + t.BACKUP + "&per_page=30": {"artifacts": []}}
+        with tempfile.TemporaryDirectory() as d:
+            config["GITHUB_OUTPUT"] = str(Path(d) / "output")
+            path = Path(d) / "checkpoints.json"
+            logs = io.StringIO()
+            with patch.dict(os.environ, config), patch.object(t, "FILE", path), \
+                 patch.object(t, "get", side_effect=lambda url: response[url]), \
+                 patch.object(t.time, "time", return_value=1767312000), \
+                 contextlib.redirect_stdout(logs), patch.object(t, "push") as p:
+                t.run()
+                first = path.read_bytes()
+                t.run()
+                self.assertEqual(first, path.read_bytes())
+                os.environ["WATCH_LIST"] = "x/a y/b"
+                response["y/b/releases?per_page=100"] = [release(1)]
+                response["x/a/releases?per_page=100"].append(release(3))
+                t.run()
+                t.run()
+                p.assert_called_once()
+                self.assertEqual(p.call_args.args[0], "Alias")
+                self.assertIn("v1 → v3", p.call_args.args[1])
+                for name in ("Alias", "x/a", "y/b", "example-topic"):
+                    self.assertNotIn(name, logs.getvalue())
+                    self.assertNotIn(name.encode(), path.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()
