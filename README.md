@@ -1,6 +1,6 @@
 # Release Tracker
 
-This workflow checks releases on public GitHub repositories and sends private ntfy alerts. A single external scheduler requests a check every five minutes via workflow_dispatch. GitHub labels these API requests as manual runs. The scheduler and GitHub can both introduce delays.
+This workflow checks releases on public GitHub repositories and sends private ntfy alerts. A single external scheduler requests a check every 30 minutes via workflow_dispatch. GitHub labels these API requests as manual runs. The scheduler and GitHub can both introduce delays.
 
 ## Manage repositories
 
@@ -29,4 +29,9 @@ The receiver accepts signed release actions for up to seven days. The PC must be
 
 Once a day it checks this repository for a higher receiver version in an owner-authored commit verified by GitHub. Updates take effect at next sign-in. Create an empty no-update file in %LOCALAPPDATA%/ReleaseTrackerPC to opt out.
 
-While online the receiver checks for a successful workflow every two minutes and alerts after a 15-minute gap. The next successful cloud check can report a past gap. External scheduler alerts cover rejected dispatch requests. An accepted dispatch alone does not establish a successful release scan.
+While online the receiver checks for a successful workflow every three minutes and alerts after a 45-minute gap. The next successful cloud check can report a past gap. External scheduler alerts cover rejected dispatch requests. An accepted dispatch alone does not establish a successful release scan.
+
+
+## Download queue
+
+Up to ten distinct ZIP requests can wait behind a transfer. The app retries transient errors twice, checks the size and compares the SHA-256 digest when supplied by GitHub. A matching local copy is reused. Windows opens the archive with its default viewer. Extraction and installation are left to the user. The tray menu shows download progress, the last successful workflow time and shortcuts to reopen the last archive and release page.

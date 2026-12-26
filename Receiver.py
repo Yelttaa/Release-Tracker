@@ -134,11 +134,10 @@ class Receiver:
             return
         self.opens.append(tick)
         if download:
-            if not downloading.acquire(False):
-                log("Téléchargement déjà en cours")
-                return
-            threading.Thread(target=download_zip,args=(link,),daemon=True).start()
+            log(enqueue(link))
             return
+        global last_link
+        last_link=link
         try:
             launch(link)
             log('Lien transmis au navigateur')
@@ -177,18 +176,21 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 402
+VERSION = 500
+import queue,hashlib
+from urllib.parse import quote,unquote
+from http.client import IncompleteRead
 import base64, datetime, zipfile, tempfile
 from urllib.parse import urlsplit
 from urllib.request import Request
 from urllib.error import URLError
 online=threading.Event()
-downloading=threading.Lock()
+
 repo="Yelttaa/Release-Tracker"
 api_url="https://api.github.com/repos/"+repo
-folder=Path.home()/"Downloads"/"ReleaseTracker"
+
 history_path=root/"History.dat"
-label="En attente"
+label="Version 5 · En attente"
 
 def read_url(url,limit=500000):
     with build_opener(NoRedirect).open(Request(url,headers={"User-Agent":"ReleaseTracker-PC"}),timeout=15) as result:
@@ -205,46 +207,136 @@ class AssetRedirect(HTTPRedirectHandler):
             return super().redirect_request(req,fp,code,msg,headers,url)
         return None
 
+def download_folder():
+    # Respect the Windows Downloads location even after a drive change.
+    if os.name=="nt":
+        try:
+            import uuid
+            guid=c.create_string_buffer(uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le)
+            out=c.c_wchar_p()
+            if c.windll.shell32.SHGetKnownFolderPath(guid,0,None,c.byref(out))==0:
+                try: return Path(out.value)/"ReleaseTracker"
+                finally: c.windll.ole32.CoTaskMemFree(c.cast(out,c.c_void_p))
+        except (OSError,ValueError,TypeError): pass
+    return Path.home()/"Downloads"/"ReleaseTracker"
+
+folder=download_folder()
+jobs=queue.Queue(maxsize=10)
+pending=set()
+last_file=None
+last_link=None
+last_scan="Contrôle GitHub en attente"
+cap=1024**3
+
+def enqueue(url):
+    with lock:
+        if url in pending: return "ZIP déjà en cours"
+        if jobs.full(): return "File pleine · réessaie plus tard"
+        pending.add(url)
+        jobs.put_nowait(url)
+        return "ZIP ajouté à la file"
+
+def download_worker(stop):
+    global label
+    while not stop.is_set():
+        try: url=jobs.get(timeout=.5)
+        except queue.Empty: continue
+        try:
+            for attempt in range(3):
+                if stop.is_set(): return
+                try:
+                    download_zip(url)
+                    break
+                except (URLError,TimeoutError,ConnectionError,IncompleteRead) as exc:
+                    if isinstance(exc,HTTPError) and exc.code not in (408,429,500,502,503,504): raise
+                    if attempt==2: raise
+                    label=f"Nouvel essai {attempt+2}/3"
+                    log(label)
+                    if stop.wait(3*(attempt+1)): return
+        except Exception as exc:
+            label="Échec du ZIP · "+("HTTP "+str(exc.code) if isinstance(exc,HTTPError) else
+                   str(exc) if isinstance(exc,DownloadError) else type(exc).__name__)
+        finally:
+            with lock: pending.discard(url)
+            jobs.task_done()
+            log(label)
+
+class DownloadError(Exception): pass
+
+def metadata(url):
+    owner,project=url.split("/")[3:5]
+    tag=url.split("/releases/download/",1)[1].rsplit("/",1)[0]
+    endpoint="https://api.github.com/repos/"+owner+"/"+project+"/releases/tags/"+quote(unquote(tag),safe="")
+    record=read_url(endpoint,2000000)
+    asset=next((x for x in record["assets"] if x.get("browser_download_url")==url and x.get("state")=="uploaded"),None)
+    if not asset: raise DownloadError("Fichier indisponible sur GitHub")
+    digest=asset.get("digest")
+    if digest and not re.fullmatch("sha256:[0-9a-f]{64}",digest):
+        raise DownloadError("Empreinte non reconnue")
+    return asset["size"],digest
+
+def file_hash(path):
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda:f.read(262144),b""):h.update(block)
+    return "sha256:"+h.hexdigest()
+
+def open_archive(path,description):
+    global label,last_file
+    last_file=path
+    try:
+        os.startfile(str(path),"open")
+        label=description+" · Ouverture demandée"
+    except OSError:
+        label="ZIP disponible · Ouverture impossible"
+
 def download_zip(url):
     global label
+    label="Vérification du ZIP sur GitHub"
+    size,expected=metadata(url)
+    if not 0<size<=cap: raise DownloadError("Taille hors limite (1 Gio)")
+    folder.mkdir(parents=True,exist_ok=True)
+    name=re.sub(r"[^a-zA-Z0-9._-]+","-",unquote(url.rsplit("/",1)[1])[:-4])[:68]
+    base="RT-"+url.split("/")[4][:32]+"-"+name
+    if expected:
+        existing=folder/(base+"-"+expected[7:19]+".zip")
+        if existing.is_file() and not existing.is_symlink() and existing.stat().st_size==size and file_hash(existing)==expected:
+            open_archive(existing,"Déjà téléchargé · SHA-256 vérifié")
+            return
+    if shutil.disk_usage(folder).free<size+32*1024**2: raise DownloadError("Espace disque insuffisant")
     tmp=None
     try:
-        cap=1024**3
-        folder.mkdir(parents=True,exist_ok=True)
-        label="Téléchargement du ZIP…"
-        with build_opener(AssetRedirect).open(url,timeout=30) as data:
-            length=int(data.headers.get("Content-Length",0))
-            if length>cap: raise ValueError()
-            total=0
+        total=0
+        h=hashlib.sha256()
+        with build_opener(AssetRedirect).open(url,timeout=35) as data:
             with tempfile.NamedTemporaryFile(dir=folder,delete=False,suffix=".part") as f:
                 tmp=Path(f.name)
                 while True:
                     block=data.read(262144)
                     if not block: break
                     total+=len(block)
-                    if total>cap or shutil.disk_usage(folder).free<len(block)+32*1024**2: raise ValueError()
+                    if total>size: raise DownloadError("Taille incohérente")
+                    h.update(block)
                     f.write(block)
-            if (length and total!=length) or not zipfile.is_zipfile(tmp): raise ValueError()
+                    label=f"ZIP {total*100//size} % · {size/1048576:.1f} Mo"
+        if total!=size: raise IncompleteRead(b'',size-total)
+        digest="sha256:"+h.hexdigest()
+        if expected and not hmac.compare_digest(expected,digest):raise DownloadError("Empreinte SHA-256 incorrecte")
         with zipfile.ZipFile(tmp) as archive:
-            if not archive.infolist(): raise ValueError()
-        # Generated name only. Never unpack or execute the file.
-        name="RT-"+url.split("/")[4][:40]+"-"+time.strftime("%Y%m%d-%H%M%S")+"-"+os.urandom(3).hex()+".zip"
-        tmp.rename(folder/name)
-        try:
-            Path(str(folder/name)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
-        except OSError: pass
-        label="ZIP enregistré dans Téléchargements"
-        try:
-            os.startfile(str(folder/name), "open")
-            label="ZIP enregistré · Ouverture demandée"
-        except OSError as exc:
-            label="ZIP enregistré · Ouverture impossible ("+str(getattr(exc,"winerror",0))+")"
-    except Exception as exc:
-        label="Échec du ZIP · "+type(exc).__name__
+            if not archive.infolist(): raise DownloadError("Archive vide")
+        target=folder/(base+"-"+digest[7:19]+".zip")
+        if target.exists():
+            if target.is_file() and not target.is_symlink() and file_hash(target)==digest:
+                open_archive(target,"Archive identique")
+                return
+            target=folder/(base+"-"+os.urandom(8).hex()+".zip")
+        tmp.rename(target)
+        if os.name=="nt":
+            try: Path(str(target)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
+            except OSError: pass
+        open_archive(target,"ZIP enregistré · "+("SHA-256 vérifié" if expected else "Empreinte GitHub absente"))
     finally:
         if tmp: tmp.unlink(missing_ok=True)
-        log(label)
-        downloading.release()
 
 def history():
     try: return json.loads(protect(history_path.read_bytes(),True))
@@ -318,6 +410,7 @@ def update():
     log("Nouvelle version prête pour la prochaine session")
 
 def health_worker(topic,stop):
+    global last_scan
     alarm=False
     next_update=0
     while not stop.is_set():
@@ -325,16 +418,17 @@ def health_worker(topic,stop):
             data=read_url(api_url+"/actions/workflows/tracker.yml/runs?status=success&per_page=3")
             runs=data["workflow_runs"]
             stamp=max(datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00")).timestamp() for r in runs)
-            late=time.time()-stamp>=900
+            late=time.time()-stamp>=2700
+            last_scan=time.strftime("Dernier succès GitHub · %H h %M",time.localtime(stamp))
             if late and not alarm:
-                notify(topic,"Aucune exécution réussie depuis 15 min. Vérifie GitHub Actions et cron-job.org.")
+                notify(topic,"Aucune exécution réussie depuis 45 min. Vérifie GitHub Actions et cron-job.org.")
             alarm=late
         except Exception as exc:log("Vérification du suivi indisponible · "+type(exc).__name__)
         if time.monotonic()>=next_update:
             try: update()
             except Exception as exc: log("Mise à jour indisponible · "+type(exc).__name__)
             next_update=time.monotonic()+86400
-        stop.wait(120)
+        stop.wait(180)
 
 def tray(stop):
     from ctypes import wintypes as w
@@ -365,8 +459,11 @@ def tray(stop):
         if msg==0x8062 and lp in (0x202,0x205):
             menu=P(user.CreatePopupMenu())
             try:
-                for i,text in enumerate([label,"Historique des alertes","Dossier des ZIP","Journal de connexion","Gérer les dépôts","Quitter"],1):
-                    user.AppendMenuW(menu,1 if i==1 else 0,i,text)
+                options=[label, "Historique des alertes","Dossier des ZIP","Journal de connexion","Gérer les dépôts",
+                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub"]
+                for i in [1,7,8,9,2,3,10,5,4,6]:
+                    text=options[i-1]
+                    user.AppendMenuW(menu,1 if i in (1,7) or (i==8 and not last_file) or (i==9 and not last_link) else 0,i,text)
                 pos=w.POINT()
                 user.GetCursorPos(c.byref(pos))
                 user.SetForegroundWindow(P(hwnd))
@@ -378,6 +475,9 @@ def tray(stop):
                 if selected==4: os.startfile(str(journal))
                 if selected==5: os.startfile("https://github.com/"+repo+"/settings/secrets/actions/WATCH_LIST")
                 if selected==6: stop.set()
+                if selected==8 and last_file and last_file.is_file(): os.startfile(str(last_file))
+                if selected==9 and last_link: os.startfile(last_link)
+                if selected==10: os.startfile("https://github.com/"+repo+"/actions")
             finally:user.DestroyMenu(menu)
             return 0
         return user.DefWindowProcW(hwnd,msg,wp,lp)
@@ -399,10 +499,10 @@ def tray(stop):
             while user.PeekMessageW(c.byref(msg),None,0,0,1):
                 user.TranslateMessage(c.byref(msg))
                 user.DispatchMessageW(c.byref(msg))
-            current=(online.is_set(),label)
+            current=(online.is_set(),label,jobs.qsize())
             if current!=last:
                 data.icon=user.LoadIconW(None,32516 if current[0] else 32515)
-                data.tip=("Release Tracker · "+("En écoute" if current[0] else "Reconnexion")+" · "+label)[:125]
+                data.tip=("Release Tracker · "+("En écoute" if current[0] else "Reconnexion")+" · "+label+(f" · {jobs.qsize()} en attente" if jobs.qsize() else ""))[:125]
                 added=bool(shell.Shell_NotifyIconW(1 if added else 0,c.byref(data)))
                 if added:last=current
     finally:
@@ -452,7 +552,7 @@ def main():
             topic=input('Nom du sujet ntfy, sans ntfy.sh/ : ').strip()
         if not valid(topic): raise ValueError('Sujet ntfy invalide')
         configure(True,topic,False)
-        log('Démarrage automatique configuré')
+        log('Démarrage automatique configuré · v5')
         api.CloseHandle(handle)
         exe=Path(sys.executable).with_name('pythonw.exe')
         subprocess.Popen([str(exe),'-I',str(script),'--background'],creationflags=subprocess.CREATE_NO_WINDOW,cwd=root)
@@ -465,6 +565,7 @@ def main():
     threading.Thread(target=halt,daemon=True).start()
     receiver=Receiver(topic)
     threading.Thread(target=receiver.listen,args=(stop,os.startfile),daemon=True).start()
+    threading.Thread(target=download_worker,args=(stop,),daemon=True).start()
     for worker in (history_worker,health_worker):
         threading.Thread(target=worker,args=(topic,stop),daemon=True).start()
     try: tray(stop)

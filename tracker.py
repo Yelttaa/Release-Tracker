@@ -253,6 +253,10 @@ def scan(state, source, name, rows, now, send, legacy=None):
                 size = sum(a["size"] for a in files if not zip_link or a.get("browser_download_url") == zip_link)
                 unit = f"{size / 1048576:.1f} Mo" if size >= 1048576 else f"{max(1, round(size / 1024))} Ko"
                 summary += "\n" + ("ZIP" if zip_link else f"{len(files)} fichier(s) au total") + " · " + unit
+                if zip_link:
+                    summary += " · " + next(a["name"][:85] for a in files if a.get("browser_download_url")==zip_link)
+                elif sum(a["name"].lower().endswith(".zip") for a in files)>1:
+                    summary += "\nPlusieurs ZIP · Choisis le fichier sur GitHub."
             line = f"{name} · {event} · {transition}"
             send(name, f"{event} · {transition}\n{summary}", row["html_url"],
                  zip_link, 4 if favorite or (crash and not stars) else 3)
@@ -337,7 +341,9 @@ def report(state, now, daily=False):
         counts = Counter(title.split(" · ")[0] for stamp, title in state.get("history", []) if stamp >= now - 7 * DAY)
         top = " · ".join(f"{k[:32]} ({v})" for k, v in counts.most_common(3))
         text = ("Activité sur 7 jours · " + top + "\n" if top else "") + "\n".join(lines[:20])
-        push("Récapitulatif" if daily else "Historique", text or "Aucune mise à jour enregistrée.")
+        if len(text)>895:
+            text=text[:840].rsplit("\n",1)[0]+"\n… Suite dans l’historique du PC."
+        push((f"Récapitulatif · {len(lines)} événement(s)" if daily else "Historique"), text or "Aucune mise à jour enregistrée.")
     if daily:
         state["digest_at"] = now
 
@@ -348,7 +354,7 @@ def check_gap(state, now, repo):
         if not runs:
             return
         last = max(int(datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")).timestamp()) for r in runs)
-        if now - last >= 900 and last > state.get("gap", 0):
+        if now - last >= 2700 and last > state.get("gap", 0):
             push("Suivi rétabli", f"Intervalle de {(now-last)//60} min depuis le dernier succès. Contrôle terminé.")
             state["gap"] = now
     except Exception:
@@ -424,6 +430,9 @@ def run():
     except Exception:
         errors += 1
         print("::warning::Optional notification failed.")
+    if not available:
+        errors += 1
+        print("::warning::No sources reachable during this run.")
     if recovered or old or before != json.dumps(state, sort_keys=True):
         FILE.write_bytes(cipher.encrypt(json.dumps(state, sort_keys=True).encode()))
         with open(env["GITHUB_OUTPUT"], "a") as out:

@@ -150,8 +150,9 @@ class MonitorTests(unittest.TestCase):
     def test_gap(self):
         with patch.object(t,"push") as p, patch.object(t,"get",return_value={
                 "workflow_runs":[{"updated_at":"2026-01-02T00:00:00Z"}]}):
-            for delta in [899,901,1000]:
+            for delta in [899,901,1800,2699,2700,2999]:
                 t.check_gap(self.state,1767312000+delta,"x/y")
+                if delta<2700: p.assert_not_called()
             p.assert_called_once()
 
     def test_daily_and_history(self):
@@ -206,6 +207,65 @@ class MonitorTests(unittest.TestCase):
                 for name in ("Alias", "x/a", "y/b", "example-topic"):
                     self.assertNotIn(name, logs.getvalue())
                     self.assertNotIn(name.encode(), path.read_bytes())
+
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        import Receiver as app
+        self.app=app
+        self.link=release(1)["assets"][0]["browser_download_url"]
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory=Path(self.tmp.name)
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as archive: archive.writestr("demo.txt","ok")
+        self.raw=buf.getvalue()
+        self.digest="sha256:"+hashlib.sha256(self.raw).hexdigest()
+
+    def run_download(self,digest,data=None):
+        stream=io.BytesIO(self.raw if data is None else data)
+        app=self.app
+        with patch.object(app,"folder",self.directory),patch.object(app,"metadata",return_value=(len(self.raw),digest)),patch.object(app,"build_opener") as client,patch.object(os,"startfile",create=True) as launch:
+            client.return_value.open.return_value=stream
+            try: app.download_zip(self.link)
+            except Exception:
+                launch.assert_not_called()
+                raise
+            launch.assert_called_once()
+            self.assertTrue(Path(launch.call_args.args[0]).is_file())
+            return client.called
+
+    def test_reuse(self):
+        self.assertTrue(self.run_download(self.digest))
+        self.assertFalse(self.run_download(self.digest))
+        self.assertEqual(len(list(self.directory.glob("*.zip"))),1)
+
+    def test_mismatch_and_truncation(self):
+        with self.assertRaises(self.app.DownloadError):
+            self.run_download("sha256:"+"0"*64)
+        with self.assertRaises(self.app.IncompleteRead):
+            self.run_download(self.digest,self.raw[:-1])
+        self.assertEqual(list(self.directory.iterdir()),[])
+
+    def test_no_digest(self):
+        self.assertTrue(self.run_download(None))
+
+    def test_queue(self):
+        app=self.app
+        with patch.object(app,"jobs",app.queue.Queue(maxsize=2)),patch.object(app,"pending",set()):
+            app.enqueue(self.link)
+            app.enqueue(self.link)
+            app.enqueue(self.link+"2")
+            self.assertEqual(app.jobs.qsize(),2)
+            self.assertIn("pleine",app.enqueue(self.link+"3"))
+
+    def test_metadata(self):
+        files=release(1)["assets"]
+        files[0]["digest"]=self.digest
+        with patch.object(self.app,"read_url",return_value={"assets":files}):
+            self.assertEqual(self.app.metadata(self.link),(42,self.digest))
+            with self.assertRaises(self.app.DownloadError): self.app.metadata(self.link+"x")
 
 
 if __name__ == "__main__":
