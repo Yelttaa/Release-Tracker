@@ -4,7 +4,11 @@ This workflow checks releases on public GitHub repositories and sends private nt
 
 ## Manage repositories
 
-On Windows, choose **Ajouter un dépôt…** in the tray menu, paste the public repository URL and select favorite if desired. The desktop validates it and sends an authenticated add-only request via ntfy. Keep the ntfy topic private. Knowing it also allows someone to submit additions. The next Check reads recent messages, validates public repository metadata and merges additions into the encrypted checkpoints. Confirmation follows the backup step. Existing entries keep their priority. The queue reads up to six hours of cached messages and processes up to ten requests per check. Retry if no confirmation arrives after an extended outage.
+On Windows, choose **Ajouter un dépôt…** in the tray menu, paste the public repository URL and select favorite if desired. The desktop validates it and sends an authenticated request via ntfy. Keep the ntfy topic private. Knowing it also allows someone to add, pause and restore monitoring. The next Check reads recent messages, validates public repository metadata and merges additions into the encrypted checkpoints. Confirmation follows the backup step. Existing entries keep their priority. The queue reads up to six hours of cached messages and processes up to ten requests per check. Retry if no confirmation arrives after an extended outage.
+
+Choose **Mes dépôts…** to search the initial list and additions. **Retirer du suivi** pauses checks after confirmation. **Réactiver** resumes from a fresh release baseline with the original priority. Both take effect at the next successful check. Click **Actualiser** after the ntfy confirmation. No GitHub repositories or secrets are edited by these controls.
+
+The desktop reads a Fernet-encrypted snapshot on a separate ntfy channel, refreshed on changes and every three hours. It caches the encrypted copy locally and displays its timestamp. Use a long random topic because it protects both the list and the signed commands. The relay can see individual request names. Paused entries remain in the encrypted checkpoint and count toward the additions limit. Losing all checkpoints resets pauses.
 
 The initial list remains separate. Up to 50 additional sources are held in the same encrypted cache and backups as release history. If all copies expire, those additions must be submitted again.
 

@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import zipfile
+import zlib
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -73,7 +74,7 @@ def watch_list(raw):
     return list(sources.values()), favorites
 
 
-def combined(raw, state):
+def catalog(raw, state):
     base, stars = watch_list(raw)
     names = {s.lower(): s for s in base}
     for entry in state.get("added", []):
@@ -83,6 +84,37 @@ def combined(raw, state):
                 names[source.lower()] = source
                 stars.update(flags)
     return list(names.values()), stars
+
+
+def combined(raw, state):
+    names, stars = catalog(raw, state)
+    hidden = set(state.get("removed", []))
+    return [n for n in names if n.lower() not in hidden], stars - hidden
+
+
+def publish_list(raw, state, topic, now):
+    names, stars = catalog(raw, state)
+    hidden = set(state.get("removed", []))
+    rows = [[n, n.lower() in stars, n.lower() not in hidden] for n in names]
+    payload = zlib.compress(json.dumps(rows, separators=(",", ":")).encode())
+    secret = topic.encode("ascii")
+    channel = "rtlist-" + hmac.digest(secret, b"tracker/list/channel/v1", "sha256").hex()[:48]
+    key = hmac.digest(secret, b"tracker/list/key/v1", "sha256")
+    fingerprint = hmac.digest(key, payload, "sha256").hex()
+    if state.get("list_id") == fingerprint and now-state.get("list_at",0) < 10800:
+        return
+    token = Fernet(base64.urlsafe_b64encode(key)).encrypt_at_time(payload, now)
+    parts = [token[i:i+3400] for i in range(0,len(token),3400)]
+    ident = hashlib.sha256(token).hexdigest()[:24]
+    for i, part in enumerate(parts):
+        packet = f"list1|{ident}|{i}|{len(parts)}|".encode()+part
+        req = Request("https://ntfy.sh/"+channel, data=packet,
+                      headers={"Content-Type":"text/plain", "Cache":"yes"})
+        with http.open(req,timeout=12) as res:
+            if not json.load(res).get("id"):
+                raise OSError()
+    state.update(list_id=fingerprint, list_at=now)
+    print("Encrypted desktop list synchronized.")
 
 
 def configured_sources():
@@ -112,28 +144,42 @@ def pending_additions(topic, now):
                 if not hmac.compare_digest(sig, hmac.digest(key, body.encode(), "sha256").hex()):
                     continue
                 kind, timestamp, nonce, star, name = body.split("|")
-                if kind != "add1" or not -300 <= now-int(timestamp) <= 21600:
+                if kind not in ("add1","remove1","restore1") or not -300 <= now-int(timestamp) <= 21600:
                     continue
                 if not re.fullmatch("[a-f0-9]{24}", nonce) or star not in ("0","1"):
                     continue
                 if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", name) or name.split("/")[-1] in (".",".."):
                     continue
-                yield nonce, name, star=="1"
+                yield nonce, name, star=="1", kind
             except (TypeError, ValueError, KeyError, AttributeError):
                 continue
 
 
 def apply_additions(state, raw, topic, now):
-    known = {name.lower() for name in combined(raw,state)[0]}
+    known = {name.lower() for name in catalog(raw,state)[0]}
     done = state.get("add_receipts", {})
     count = 0
-    for nonce, name, star in pending_additions(topic, now):
+    for nonce, name, star, kind in pending_additions(topic, now):
         if nonce in done:
             continue
         if count >= 10:
             break
         count += 1
-        if name.lower() in known:
+        key = name.lower()
+        removed = set(state.get("removed", []))
+        if kind == "remove1":
+            if key in known and key not in removed:
+                state["removed"] = sorted(removed | {key})
+                result = "Retiré du suivi · " + name
+            else:
+                result = "Déjà hors suivi · " + name
+        elif key in known and key in removed:
+            state["removed"] = sorted(removed - {key})
+            state.get("sources", {}).pop(key, None)
+            result = "Suivi réactivé · " + name
+        elif kind == "restore1" and key not in known:
+            result = "Dépôt absent de la liste · " + name
+        elif key in known:
             result = "Déjà suivi · " + name
         elif len(state.get("added", [])) >= 50:
             result = "Limite de 50 ajouts atteinte · " + name
@@ -148,7 +194,8 @@ def apply_additions(state, raw, topic, now):
                 result = "Ajout refusé · Dépôt privé ou indisponible · " + name
             else:
                 state.setdefault("added", []).append(("*" if star else "") + name)
-                known.add(name.lower())
+                known.add(key)
+                state["removed"] = sorted(removed - {key})
                 result = ("★ Favori ajouté · " if star else "Dépôt ajouté · ") + name
         done[nonce] = now
         state.setdefault("add_notices", {})[nonce] = [os.getenv("GITHUB_RUN_ID"), result]
@@ -528,7 +575,12 @@ def run():
     except Exception:
         errors += 1
         print("::warning::Optional notification failed.")
-    if not available:
+    if mode == "Check" and env.get("ACCEPT_ADDITIONS") == "true":
+        try:
+            publish_list(env["WATCH_LIST"], state, topic, now)
+        except Exception:
+            print("::warning::Desktop list sync delayed. Will retry.")
+    if sources and not available:
         errors += 1
         print("::warning::No sources reachable during this run.")
     if recovered or old or before != json.dumps(state, sort_keys=True):

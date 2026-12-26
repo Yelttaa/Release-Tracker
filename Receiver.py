@@ -176,7 +176,7 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 510
+VERSION = 520
 import queue,hashlib
 from urllib.parse import quote,unquote
 from http.client import IncompleteRead
@@ -190,7 +190,7 @@ repo="Yelttaa/Release-Tracker"
 api_url="https://api.github.com/repos/"+repo
 
 history_path=root/"History.dat"
-label="Version 5.1 · En attente"
+label="Version 5.2 · En attente"
 
 def read_url(url,limit=500000):
     with build_opener(NoRedirect).open(Request(url,headers={"User-Agent":"ReleaseTracker-PC"}),timeout=15) as result:
@@ -442,11 +442,11 @@ def repo_name(value):
         raise ValueError()
     return name
 
-def add_message(topic,name,star):
+def add_message(topic,name,star,kind="add1"):
     secret=topic.encode("ascii")
     channel="rtadd-"+hmac.digest(secret,b"tracker/add/channel/v1","sha256").hex()[:48]
     key=hmac.digest(secret,b"tracker/add/key/v1","sha256")
-    body=f"add1|{int(time.time())}|{os.urandom(12).hex()}|{int(star)}|{name}"
+    body=f"{kind}|{int(time.time())}|{os.urandom(12).hex()}|{int(star)}|{name}"
     return channel,body+"|"+hmac.digest(key,body.encode("ascii"),"sha256").hex()
 
 def send_add(topic,text,star):
@@ -455,12 +455,191 @@ def send_add(topic,text,star):
     if result.get("private") is not False or result.get("disabled") or result.get("full_name","").lower()!=name.lower():
         raise ValueError()
     name=repo_name(result["full_name"])
-    channel,message=add_message(topic,name,star)
+    post_change(*add_message(topic,name,star))
+    return name
+
+def post_change(channel,message):
     req=Request("https://ntfy.sh/"+channel,data=message.encode("ascii"),
                 headers={"Content-Type":"text/plain; charset=utf-8","Cache":"yes"})
     with build_opener(NoRedirect).open(req,timeout=12) as res:
         if not json.load(res).get("id"):raise OSError()
-    return name
+
+def windows_cbc(key, iv, data):
+    # AES-CBC with PKCS7 via the Windows CNG provider.
+    b=c.WinDLL("bcrypt.dll",winmode=0x800)
+    alg=c.c_void_p()
+    handle=c.c_void_p()
+    def check(code):
+        if code: raise ValueError("AES")
+    check(b.BCryptOpenAlgorithmProvider(c.byref(alg),"AES",None,0))
+    try:
+        check(b.BCryptGenerateSymmetricKey(alg,c.byref(handle),None,0,key,len(key),0))
+        try:
+            out=c.create_string_buffer(len(data))
+            size=c.c_ulong()
+            check(b.BCryptDecrypt(handle,data,len(data),None,c.create_string_buffer(iv),len(iv),
+                                  out,len(data),c.byref(size),1))
+            return out.raw[:size.value]
+        finally:
+            b.BCryptDestroyKey(handle)
+    finally:
+        b.BCryptCloseAlgorithmProvider(alg,0)
+
+def decode_list(token,topic):
+    import zlib
+    key=hmac.digest(topic.encode("ascii"),b"tracker/list/key/v1","sha256")
+    raw=base64.b64decode(token,altchars=b"-_",validate=True)
+    if len(raw)<73 or raw[0]!=128 or not hmac.compare_digest(raw[-32:],hmac.digest(key[:16],raw[:-32],"sha256")):
+        raise ValueError()
+    stamp=int.from_bytes(raw[1:9],"big")
+    packed=windows_cbc(key[16:],raw[9:25],raw[25:-32])
+    rows=json.loads(zlib.decompress(packed))
+    for name,star,active in rows:
+        if repo_name(name)!=name or type(star)!=bool or type(active)!=bool: raise ValueError()
+    return stamp,rows
+
+def fetch_list(topic):
+    channel="rtlist-"+hmac.digest(topic.encode("ascii"),b"tracker/list/channel/v1","sha256").hex()[:48]
+    cache=root/(channel+".bin")
+    groups={}
+    candidates=[]
+    try: candidates.append(cache.read_bytes())
+    except OSError: pass
+    try:
+        with build_opener(NoRedirect).open("https://ntfy.sh/"+channel+"/json?poll=1&since=12h",timeout=12) as res:
+            for line in res.read(1024*1024).splitlines():
+                try:
+                    event=json.loads(line)
+                    if event.get("topic")!=channel or event.get("event")!="message": continue
+                    tag,ident,index,count,part=event["message"].split("|")
+                    i,n=int(index),int(count)
+                    if tag!="list1" or not 0<=i<n<=32: continue
+                    parts=groups.setdefault((ident,n),{})
+                    parts[i]=part.encode("ascii")
+                    if len(parts)==n:
+                        token=b"".join(parts[j] for j in range(n))
+                        if hashlib.sha256(token).hexdigest()[:24]==ident: candidates.append(token)
+                except (KeyError,ValueError,TypeError,AttributeError): continue
+    except Exception:
+        if not candidates: raise
+    latest=None
+    for token in reversed(candidates):
+        try: stamp,rows=decode_list(token,topic)
+        except Exception: continue
+        if stamp<=time.time()+300 and (not latest or stamp>latest[0]):
+            latest=(stamp,rows,token)
+    if not latest: raise ValueError()
+    try: cache.write_bytes(latest[2])
+    except OSError: pass
+    return latest[:2]
+
+def list_dialog(topic):
+    import tkinter as tk
+    from tkinter import messagebox
+    w=tk.Tk()
+    w.title("Release Tracker   ·   Mes dépôts")
+    bg="#101827"
+    w.configure(bg=bg,padx=20,pady=16)
+    w.minsize(540,390)
+    def line(size,fg):
+        item=tk.Label(w,bg=bg,fg=fg,font=("Segoe UI",size),anchor="w")
+        item.pack(fill="x",pady=4)
+        return item
+    title=line(15,"white")
+    title.config(text="Mes dépôts")
+    line(10,"#adc2dc").config(text="Rechercher par nom ou propriétaire     ·     ★ Favori")
+    query=tk.StringVar(master=w)
+    search=tk.Entry(w,textvariable=query,font=("Segoe UI",12),relief="flat")
+    search.pack(fill="x",ipady=5,pady=6)
+    search.focus_set()
+    bottom=tk.Frame(w,bg=bg)
+    bottom.pack(side="bottom",fill="x",pady=6)
+    status=tk.Label(w,bg=bg,fg="#93e4cc",font=("Segoe UI",10),wraplength=550,justify="left",anchor="w")
+    status.pack(side="bottom",fill="x",pady=6)
+    pane=tk.Frame(w,bg=bg)
+    pane.pack(fill="both",expand=True)
+    scroll=tk.Scrollbar(pane)
+    scroll.pack(side="right",fill="y")
+    box=tk.Listbox(pane,height=16,width=62,font=("Segoe UI",11),exportselection=False,
+                   relief="flat",bg="#1d2b42",fg="white",selectbackground="#236b77",
+                   activestyle="none",yscrollcommand=scroll.set)
+    box.pack(fill="both",expand=True)
+    scroll.config(command=box.yview)
+    rows=[]
+    shown=[]
+    pending=set()
+    results=queue.Queue()
+    busy=False
+    def selection(event=None):
+        idx=box.curselection()
+        row=shown[idx[0]] if idx else None
+        enabled=row and not busy and row[0] not in pending
+        active=not row or row[2]
+        action.config(text="Retirer du suivi" if active else "Réactiver",
+                      bg="#ffb6a4" if active else "#64e4c1",state="normal" if enabled else "disabled")
+        return row
+    def draw(*args):
+        box.delete(0,"end")
+        shown.clear()
+        for row in sorted(rows,key=lambda r:(not r[2],r[0].lower())):
+            name,star,active=row
+            if query.get().strip().lower() not in name.lower(): continue
+            shown.append(row)
+            suffix="   ·   En attente" if name in pending else "" if active else "   ·   Retiré"
+            box.insert("end",(" ★  " if star else "     ")+name+suffix)
+            if not active: box.itemconfig("end",fg="#a6b5c9")
+        title.config(text=f"Mes dépôts   ·   {sum(r[2] for r in rows)} suivis   ·   {sum(not r[2] for r in rows)} retirés")
+        selection()
+    def worker(row):
+        try:
+            if row:
+                name,star,active=row
+                post_change(*add_message(topic,name,star,"remove1" if active else "restore1"))
+                results.put(("sent",name))
+            else: results.put(("list",fetch_list(topic)))
+        except Exception:
+            results.put(("error","Impossible de synchroniser. Vérifie ta connexion et réessaie après le prochain contrôle."))
+    def poll():
+        nonlocal busy
+        try: kind,data=results.get_nowait()
+        except queue.Empty:
+            w.after(120,poll)
+            return
+        busy=False
+        refresh.config(state="normal")
+        if kind=="list":
+            stamp,items=data
+            rows[:]=items
+            status.config(text="Dernière liste reçue le "+time.strftime("%d/%m à %H:%M",time.localtime(stamp))+"   ·   Contrôle toutes les 30 min")
+        elif kind=="sent":
+            pending.add(data)
+            status.config(text="Demande envoyée. Actualise après la confirmation ntfy.")
+        else: status.config(text=data)
+        draw()
+    def start(row=None):
+        nonlocal busy
+        if busy:return
+        busy=True
+        refresh.config(state="disabled")
+        selection()
+        status.config(text="Transmission…" if row else "Synchronisation…")
+        threading.Thread(target=worker,args=(row,),daemon=True).start()
+        w.after(120,poll)
+    def change():
+        row=selection()
+        if not row:return
+        question=("Retirer "+row[0]+" du suivi ?\n\nLe dépôt GitHub restera intact. Tu pourras réactiver le suivi." if row[2] else "Réactiver le suivi de "+row[0]+" ?")
+        if messagebox.askyesno("Mes dépôts",question,parent=w,default="no"): start(row)
+    refresh=tk.Button(bottom,text="Actualiser",command=lambda:(pending.clear(),start()),relief="flat",padx=14,pady=5)
+    refresh.pack(side="left")
+    action=tk.Button(bottom,command=change,relief="flat",padx=14,pady=5)
+    action.pack(side="right")
+    box.bind("<<ListboxSelect>>",selection)
+    query.trace_add("write",draw)
+    w.bind("<Escape>",lambda event:w.destroy())
+    start()
+    w.mainloop()
+
 
 def add_dialog(topic):
     import tkinter as tk
@@ -552,14 +731,15 @@ def tray(stop,topic):
             menu=P(user.CreatePopupMenu())
             try:
                 options=[label, "Historique des alertes","Dossier des ZIP","Journal de connexion","Modifier la liste GitHub initiale",
-                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub","Ajouter un dépôt…"]
-                for i in [1,7,11,8,9,2,3,10,5,4,6]:
+                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub","Ajouter un dépôt…","Mes dépôts…"]
+                for i in [1,7,12,11,8,9,2,3,10,5,4,6]:
                     text=options[i-1]
                     user.AppendMenuW(menu,1 if i in (1,7) or (i==8 and not last_file) or (i==9 and not last_link) else 0,i,text)
                 pos=w.POINT()
                 user.GetCursorPos(c.byref(pos))
                 user.SetForegroundWindow(P(hwnd))
                 selected=user.TrackPopupMenu(menu,0x102,pos.x,pos.y,0,P(hwnd),None)
+                if selected==12: list_dialog(topic)
                 if selected==11: add_dialog(topic)
                 if selected==2: show_history()
                 if selected==3:

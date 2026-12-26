@@ -307,6 +307,59 @@ class AdditionTests(unittest.TestCase):
         self.process(self.msg,private=True)
         self.assertNotIn("added",self.state)
 
+    def test_remove_all_and_resume(self):
+        self.process(self.msg)
+        for name in ("BASE/one","base/two",self.sender):
+            packet=self.app.add_message(self.topic,name,False,"remove1")[1]
+            self.process(packet)
+            self.process(packet)
+        self.assertEqual(t.combined(self.raw,self.state),([],set()))
+        self.assertEqual(len(self.state["add_notices"]),4)
+        self.state["sources"]={"base/one":{"failures":3}}
+        self.process(self.app.add_message(self.topic,"base/one",False,"restore1")[1])
+        self.process(self.app.add_message(self.topic,self.sender,False)[1])
+        self.assertEqual(t.combined(self.raw,self.state),(["base/one",self.sender],{"base/one",self.sender.lower()}))
+        self.assertEqual(self.state["sources"],{})
+
+    def test_invalid_remove(self):
+        self.process(self.msg.replace("add1","remove1"))
+        self.process(self.app.add_message(self.topic,"base/one",False,"remove1")[1],now=int(t.time.time())+22000)
+        self.assertFalse(self.state)
+
+    def test_desktop_list(self):
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives.padding import PKCS7
+        def cbc(key,iv,data):
+            dec=Cipher(algorithms.AES(key),modes.CBC(iv)).decryptor()
+            pad=PKCS7(128).unpadder()
+            return pad.update(dec.update(data)+dec.finalize())+pad.finalize()
+        self.process(self.msg)
+        self.process(self.app.add_message(self.topic,"base/two",False,"remove1")[1])
+        now=int(t.time.time())
+        packets=[]
+        def record(req,timeout):
+            channel=req.full_url.split("/")[-1]
+            self.assertNotIn(self.sender.encode(),req.data)
+            packets.append(json.dumps(dict(topic=channel,event="message",message=req.data.decode())).encode())
+            return io.BytesIO(b'{"id":"ok"}')
+        with patch.object(t.http,"open",side_effect=record):
+            t.publish_list(self.raw,self.state,self.topic,now)
+            t.publish_list(self.raw,self.state,self.topic,now+1)
+            self.assertEqual(len(packets),1)
+            raw=self.raw+" "+" ".join("test/"+os.urandom(40).hex() for _ in range(60))
+            t.publish_list(raw,self.state,self.topic,now)
+            self.assertGreater(len(packets),2)
+        with tempfile.TemporaryDirectory() as d,patch.object(self.app,"root",Path(d)),patch.object(self.app,"windows_cbc",side_effect=cbc),patch.object(self.app,"build_opener") as client:
+            client.return_value.open.return_value=io.BytesIO(b"\n".join(packets))
+            stamp,rows=self.app.fetch_list(self.topic)
+            self.assertEqual(len(rows),63)
+            self.assertEqual(rows[:2],[["base/one",True,True],["base/two",False,False]])
+            self.assertEqual(rows[-1],[self.sender,True,True])
+            client.return_value.open.side_effect=OSError()
+            self.assertEqual(self.app.fetch_list(self.topic),(stamp,rows))
+            with self.assertRaises(ValueError):
+                self.app.decode_list(next(Path(d).glob("*.bin")).read_bytes(),"other-topic")
+
     def test_existing(self):
         self.process(self.app.add_message(self.topic,"BASE/one",False)[1])
         self.assertEqual(t.combined(self.raw,self.state),t.watch_list(self.raw))
