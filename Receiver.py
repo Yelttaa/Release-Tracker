@@ -176,7 +176,7 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 520
+VERSION = 530
 import queue,hashlib
 from urllib.parse import quote,unquote
 from http.client import IncompleteRead
@@ -190,7 +190,7 @@ repo="Yelttaa/Release-Tracker"
 api_url="https://api.github.com/repos/"+repo
 
 history_path=root/"History.dat"
-label="Version 5.2 · En attente"
+label="Version 5.3 · En attente"
 
 def read_url(url,limit=500000):
     with build_opener(NoRedirect).open(Request(url,headers={"User-Agent":"ReleaseTracker-PC"}),timeout=15) as result:
@@ -458,6 +458,111 @@ def send_add(topic,text,star):
     post_change(*add_message(topic,name,star))
     return name
 
+dispatch_file=root/"Dispatch.dat"
+token_url=("https://github.com/settings/personal-access-tokens/new?name=Release-Tracker-PC"
+           "&target_name="+repo.split("/")[0]+"&expires_in=90&actions=write")
+
+def dispatch_check(token):
+    if not re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,250}",token): raise ValueError()
+    request=Request(api_url+"/actions/workflows/tracker.yml/dispatches",
+                    data=b'{"ref":"main"}',
+                    headers={"Authorization":"Bearer "+token,"User-Agent":"ReleaseTracker-PC",
+                             "Content-Type":"application/json","Accept":"application/vnd.github+json"})
+    with build_opener(NoRedirect).open(request,timeout=12) as res:
+        if res.status not in (200,204): raise OSError()
+
+def enable_dispatch():
+    import tkinter as tk
+    w=tk.Tk()
+    w.title("Release Tracker   ·   Synchro immédiate")
+    w.configure(padx=22,pady=16,bg="#101827")
+    def label53(text):
+        item=tk.Label(w,text=text,bg="#101827",fg="white",font=("Segoe UI",10),justify="left",wraplength=485)
+        item.pack(anchor="w",pady=6)
+        return item
+    label53("1. Crée un jeton GitHub limité à "+repo+".\nChoisis Only select repositories puis Actions en lecture et écriture.")
+    tk.Button(w,text="Ouvrir GitHub",command=lambda:os.startfile(token_url)).pack(anchor="w")
+    label53("2. Colle le jeton ici. Windows le protégera pour ta session.")
+    field=tk.Entry(w,show="*",width=56,font=("Segoe UI",11))
+    field.pack(fill="x",ipady=4)
+    hint=label53("Un contrôle sera lancé pour tester l’accès.")
+    results=queue.Queue()
+    def worker(value):
+        try:
+            dispatch_check(value)
+            tmp=dispatch_file.with_suffix(".tmp")
+            tmp.write_bytes(protect(value.encode("ascii")))
+            tmp.replace(dispatch_file)
+            results.put("Accès enregistré. GitHub a accepté le contrôle.")
+        except HTTPError as e: results.put(f"GitHub a refusé la demande ({e.code}). Vérifie les droits du jeton.")
+        except ValueError: results.put("Utilise un jeton GitHub à granularité fine.")
+        except Exception: results.put("Échec du test ou de l’enregistrement. Réessaie.")
+    def poll():
+        try: hint.config(text=results.get_nowait())
+        except queue.Empty:
+            w.after(120,poll)
+            return
+        save.config(state="normal")
+        off.config(state="normal")
+    def submit():
+        value=field.get().strip()
+        field.delete(0,"end")
+        save.config(state="disabled")
+        off.config(state="disabled")
+        hint.config(text="Test de l’accès GitHub…")
+        threading.Thread(target=worker,args=(value,),daemon=True).start()
+        w.after(120,poll)
+    def forget():
+        dispatch_file.unlink(missing_ok=True)
+        hint.config(text="Jeton effacé de ce PC. Les contrôles programmés restent actifs.")
+    save=tk.Button(w,text="Tester et activer",command=submit,bg="#64e4c1",padx=12,pady=4)
+    save.pack(side="left")
+    off=tk.Button(w,text="Oublier le jeton",command=forget,pady=4)
+    off.pack(side="right")
+    w.mainloop()
+
+def sync_now():
+    if not dispatch_file.is_file():
+        return "Contrôle sous 30 min. Active « Synchro immédiate » pour accélérer."
+    try:
+        dispatch_check(protect(dispatch_file.read_bytes(),True).decode("ascii"))
+        return "Contrôle demandé à GitHub. Synchronisation en cours."
+    except Exception:
+        return "Lancement immédiat non confirmé. Le contrôle programmé prendra le relais."
+
+def edits_file(topic):
+    return root/("Edits-"+hmac.digest(topic.encode(),b"local-edits","sha256").hex()[:32]+".dat")
+
+def local_edits(topic):
+    try:
+        edits=json.loads(protect(edits_file(topic).read_bytes(),True))
+        return {key:v for key,v in edits.items() if 0<=time.time()-v[3]<21600}
+    except Exception: return {}
+
+def write_edits(topic,edits):
+    try:
+        dest=edits_file(topic)
+        tmp=dest.with_suffix(".tmp")
+        tmp.write_bytes(protect(json.dumps(edits).encode()))
+        tmp.replace(dest)
+    except Exception: log("État provisoire indisponible")
+
+def remember_edit(topic,name,star,active):
+    edits=local_edits(topic)
+    edits[name.lower()]=[name,star,active,int(time.time())]
+    write_edits(topic,edits)
+
+def preview_changes(rows,edits,stamp):
+    view={name.lower():[name,star,active] for name,star,active in rows}
+    for key,(name,star,active,when) in list(edits.items()):
+        if key in view:
+            if view[key][2]==active and stamp>=when:
+                del edits[key]
+                continue
+            view[key][2]=active
+        else: view[key]=[name,star,active]
+    return list(view.values())
+
 def post_change(channel,message):
     req=Request("https://ntfy.sh/"+channel,data=message.encode("ascii"),
                 headers={"Content-Type":"text/plain; charset=utf-8","Cache":"yes"})
@@ -535,7 +640,6 @@ def fetch_list(topic):
 
 def list_dialog(topic):
     import tkinter as tk
-    from tkinter import messagebox
     w=tk.Tk()
     w.title("Release Tracker   ·   Mes dépôts")
     bg="#101827"
@@ -567,13 +671,13 @@ def list_dialog(topic):
     scroll.config(command=box.yview)
     rows=[]
     shown=[]
-    pending=set()
+    pending={}
     results=queue.Queue()
     busy=False
     def selection(event=None):
         idx=box.curselection()
         row=shown[idx[0]] if idx else None
-        enabled=row and not busy and row[0] not in pending
+        enabled=row and not busy
         active=not row or row[2]
         action.config(text="Retirer du suivi" if active else "Réactiver",
                       bg="#ffb6a4" if active else "#64e4c1",state="normal" if enabled else "disabled")
@@ -585,7 +689,7 @@ def list_dialog(topic):
             name,star,active=row
             if query.get().strip().lower() not in name.lower(): continue
             shown.append(row)
-            suffix="   ·   En attente" if name in pending else "" if active else "   ·   Retiré"
+            suffix="   ·   En attente" if name.lower() in pending else "" if active else "   ·   Retiré"
             box.insert("end",(" ★  " if star else "     ")+name+suffix)
             if not active: box.itemconfig("end",fg="#a6b5c9")
         title.config(text=f"Mes dépôts   ·   {sum(r[2] for r in rows)} suivis   ·   {sum(not r[2] for r in rows)} retirés")
@@ -595,7 +699,9 @@ def list_dialog(topic):
             if row:
                 name,star,active=row
                 post_change(*add_message(topic,name,star,"remove1" if active else "restore1"))
-                results.put(("sent",name))
+                remember_edit(topic,name,star,not active)
+                results.put(("sent",(row,"Demande envoyée. Synchronisation…")))
+                results.put(("dispatch",sync_now()))
             else: results.put(("list",fetch_list(topic)))
         except Exception:
             results.put(("error","Impossible de synchroniser. Vérifie ta connexion et réessaie après le prochain contrôle."))
@@ -605,17 +711,43 @@ def list_dialog(topic):
         except queue.Empty:
             w.after(120,poll)
             return
-        busy=False
-        refresh.config(state="normal")
+        if kind=="dispatch":
+            status.config(text=data)
+            busy=False
+            refresh.config(state="normal")
+            selection()
+            return
+        busy=kind=="sent"
+        refresh.config(state="disabled" if busy else "normal")
+        if busy: w.after(120,poll)
         if kind=="list":
+            pending.clear()
+            pending.update(local_edits(topic))
             stamp,items=data
-            rows[:]=items
+            rows[:]=preview_changes(items,pending,stamp)
+            write_edits(topic,pending)
             status.config(text="Dernière liste reçue le "+time.strftime("%d/%m à %H:%M",time.localtime(stamp))+"   ·   Contrôle toutes les 30 min")
         elif kind=="sent":
-            pending.add(data)
-            status.config(text="Demande envoyée. Actualise après la confirmation ntfy.")
+            row,message=data
+            name,star,active=row
+            pending[name.lower()]=[name,star,not active,int(time.time())]
+            rows[:]=preview_changes(rows,pending,0)
+            status.config(text=message)
         else: status.config(text=data)
         draw()
+        if kind=="sent":
+            for pos,item in enumerate(shown):
+                if item[0]==name: box.selection_set(pos)
+            if box.curselection(): box.see(box.curselection()[0])
+            selection()
+        if pending and kind!="error" and dispatch_file.exists():
+            if time.time()-max(v[3] for v in pending.values())<100:
+                schedule_poll()
+    timer=None
+    def schedule_poll():
+        nonlocal timer
+        if timer: w.after_cancel(timer)
+        timer=w.after(12000,start)
     def start(row=None):
         nonlocal busy
         if busy:return
@@ -628,9 +760,8 @@ def list_dialog(topic):
     def change():
         row=selection()
         if not row:return
-        question=("Retirer "+row[0]+" du suivi ?\n\nLe dépôt GitHub restera intact. Tu pourras réactiver le suivi." if row[2] else "Réactiver le suivi de "+row[0]+" ?")
-        if messagebox.askyesno("Mes dépôts",question,parent=w,default="no"): start(row)
-    refresh=tk.Button(bottom,text="Actualiser",command=lambda:(pending.clear(),start()),relief="flat",padx=14,pady=5)
+        start(row)
+    refresh=tk.Button(bottom,text="Actualiser",command=start,relief="flat",padx=14,pady=5)
     refresh.pack(side="left")
     action=tk.Button(bottom,command=change,relief="flat",padx=14,pady=5)
     action.pack(side="right")
@@ -660,11 +791,14 @@ def add_dialog(topic):
     tk.Checkbutton(w,text="Favori · notifications prioritaires",variable=star,bg="#101827",
                    selectcolor="#293c53",activebackground="#101827",fg="white",
                    activeforeground="white",font=("Segoe UI",10)).pack(anchor="w",pady=6)
-    hint=line("Confirmation sur ton iPhone au prochain contrôle.","#93e4cc")
+    hint=line("Le dépôt apparaîtra dans Mes dépôts dès l’envoi.","#93e4cc")
     hint.configure(wraplength=440)
     results=queue.Queue()
     def worker(value,fav):
-        try: results.put((True,send_add(topic,value,fav)))
+        try:
+            name=send_add(topic,value,fav)
+            remember_edit(topic,name,fav,True)
+            results.put((True,name+" · "+sync_now()))
         except HTTPError as exc:
             results.put((False,"Dépôt introuvable ou privé." if exc.code==404 else f"Erreur HTTP {exc.code}. Réessaie plus tard."))
         except ValueError: results.put((False,"Vérifie l’URL. Utilise la page principale du dépôt GitHub."))
@@ -679,7 +813,7 @@ def add_dialog(topic):
         if ok:
             field.delete(0,"end")
             star.set(False)
-        hint.configure(text=("Demande transmise pour "+message+". Attends la confirmation ntfy.") if ok else message,fg="#74ecc8" if ok else "#ffac96")
+        hint.configure(text=message,fg="#74ecc8" if ok else "#ffac96")
         field.focus_set()
     def submit():
         if button.cget("state")=="disabled": return
@@ -731,14 +865,15 @@ def tray(stop,topic):
             menu=P(user.CreatePopupMenu())
             try:
                 options=[label, "Historique des alertes","Dossier des ZIP","Journal de connexion","Modifier la liste GitHub initiale",
-                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub","Ajouter un dépôt…","Mes dépôts…"]
-                for i in [1,7,12,11,8,9,2,3,10,5,4,6]:
+                         "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub","Ajouter un dépôt…","Mes dépôts…","Synchro immédiate…"]
+                for i in [1,7,12,11,13,8,9,2,3,10,5,4,6]:
                     text=options[i-1]
                     user.AppendMenuW(menu,1 if i in (1,7) or (i==8 and not last_file) or (i==9 and not last_link) else 0,i,text)
                 pos=w.POINT()
                 user.GetCursorPos(c.byref(pos))
                 user.SetForegroundWindow(P(hwnd))
                 selected=user.TrackPopupMenu(menu,0x102,pos.x,pos.y,0,P(hwnd),None)
+                if selected==13: enable_dispatch()
                 if selected==12: list_dialog(topic)
                 if selected==11: add_dialog(topic)
                 if selected==2: show_history()
@@ -801,6 +936,8 @@ def main():
                 except FileNotFoundError: pass
             settings.unlink(missing_ok=True)
             script.unlink(missing_ok=True)
+            dispatch_file.unlink(missing_ok=True)
+            for f in root.glob("Edits-*.dat"): f.unlink(missing_ok=True)
         return
     if exists:
         if auto: return

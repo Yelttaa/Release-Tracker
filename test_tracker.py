@@ -360,6 +360,37 @@ class AdditionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.app.decode_list(next(Path(d).glob("*.bin")).read_bytes(),"other-topic")
 
+    def test_preview_and_undo(self):
+        rows=[["base/one",True,True]]
+        edits={"base/one":["base/one",False,False,100]}
+        self.assertEqual(self.app.preview_changes(rows,edits,90),[["base/one",True,False]])
+        edits["base/one"][2]=True
+        self.assertEqual(self.app.preview_changes(rows,edits,90),rows)
+        self.assertTrue(edits)
+        self.assertEqual(self.app.preview_changes(rows,edits,110),rows)
+        self.assertFalse(edits)
+
+    def test_dispatch(self):
+        token="github_pat_"+"x"*30
+        with patch.object(self.app,"build_opener") as client:
+            response=client.return_value.open.return_value.__enter__.return_value
+            for status in (200,204):
+                response.status=status
+                self.app.dispatch_check(token)
+                req=client.return_value.open.call_args.args[0]
+                self.assertEqual(req.full_url,self.app.api_url+"/actions/workflows/tracker.yml/dispatches")
+                self.assertEqual(req.get_method(),"POST")
+                self.assertEqual(json.loads(req.data),{"ref":"main"})
+                self.assertEqual(req.get_header("Authorization"),"Bearer "+token)
+            with self.assertRaises(ValueError): self.app.dispatch_check("invalid")
+
+    def test_dispatch_fallback(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(self.app,"dispatch_file",Path(d)/"file"):
+            self.assertIn("30 min",self.app.sync_now())
+            self.app.dispatch_file.write_bytes(b"bad")
+            with patch.object(self.app,"protect",side_effect=ValueError()):
+                self.assertIn("relais",self.app.sync_now())
+
     def test_existing(self):
         self.process(self.app.add_message(self.topic,"BASE/one",False)[1])
         self.assertEqual(t.combined(self.raw,self.state),t.watch_list(self.raw))
