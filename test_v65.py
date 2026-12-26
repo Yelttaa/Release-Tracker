@@ -123,3 +123,66 @@ class Regressions(unittest.TestCase):
                 panel.shutdown()
                 panel.deleteLater()
                 app.processEvents()
+
+
+class Transfers(unittest.TestCase):
+    def setUp(self):
+        import transfers65 as module
+        self.module=module
+        self.url="https://github.com/x/a/releases/download/v1/test.zip"
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        for key,value in dict(root=self.root,folder=self.root,preferences={},completed={},
+                              protect=lambda x,*args:x,last_file=None).items():
+            scope=patch.object(rt,key,value)
+            scope.start()
+            self.addCleanup(scope.stop)
+        self.manager=module.Manager(rt,threading.Event())
+        buf=io.BytesIO()
+        with rt.zipfile.ZipFile(buf,"w") as archive:archive.writestr("a.txt","payload")
+        self.raw=buf.getvalue()
+        self.digest="sha256:"+rt.hashlib.sha256(self.raw).hexdigest()
+
+    def test_persistent_pause_and_cancel(self):
+        m=self.manager
+        m.add(self.url)
+        m.add(self.url)
+        m.control(self.url,"pause")
+        fresh=self.module.Manager(rt,threading.Event())
+        self.assertEqual(len(fresh.snapshot()),1)
+        self.assertTrue(fresh.snapshot()[self.url]["pause"])
+        fresh.control(self.url,"cancel")
+        self.assertFalse(self.module.Manager(rt,threading.Event()).snapshot())
+
+    def test_resume_and_server_fallback(self):
+        for status in (206,200):
+            m=self.manager
+            m.add(self.url)
+            j=m.items[self.url]
+            j["expected"]=self.digest
+            m.part(j).write_bytes(self.raw[:24])
+            m.persist()
+            fresh=self.module.Manager(rt,threading.Event())
+            stream=io.BytesIO(self.raw[24:] if status==206 else self.raw)
+            stream.status=status
+            stream.headers={"Content-Range":f"bytes 24-{len(self.raw)-1}/{len(self.raw)}"}
+            with patch.object(rt,"metadata",return_value=(len(self.raw),self.digest)), \
+                 patch.object(rt,"build_opener") as client,patch.object(rt,"scan_zip",return_value=True), \
+                 patch.object(rt,"open_archive") as launch:
+                client.return_value.open.return_value=stream
+                fresh.run_job(self.url,fresh.items[self.url])
+                self.assertEqual(client.return_value.open.call_args.args[0].get_header("Range"),"bytes=24-")
+                launch.assert_not_called()
+                path=Path(rt.completed[self.url][2])
+                self.assertEqual(path.read_bytes(),self.raw)
+                path.unlink()
+                m.items.clear()
+
+    def test_reject_inconsistent_range(self):
+        response=Mock(status=206,headers={"Content-Range":"bytes 15-19/20"})
+        self.assertFalse(self.module.offset_allowed(response,10,20))
+
+    def test_non_zip_refused(self):
+        self.manager.add(self.url+".exe")
+        self.assertFalse(self.manager.items)

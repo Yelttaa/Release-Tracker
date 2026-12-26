@@ -388,6 +388,7 @@ class Window(QMainWindow):
             "En écoute" if self.rt.online.is_set() else "Reconnexion"]):
             label.setText("Simulation" if self.demo else value)
         if self.page==0:
+            self.transfer_count.setText(str(len(self.jobs())))
             stamp=self.stamp if self.demo else self.rt.last_success or max((r[3].get("checked",0) for r in self.rows if r[2]),default=0)
             self.clock.setText(self.rt.clock_text(stamp,time.time()).removeprefix("Dans "))
             self.last.setText("Dernier succès   "+self.rt.date_text(stamp,"%d/%m à %H:%M"))
@@ -871,7 +872,7 @@ class Window(QMainWindow):
                     self.sim[url]=dict(total=size or 0,received=0,speed=0,state="En attente",scan="En attente")
                     count+=1
             elif self.rt.enqueue(url,False).startswith("ZIP ajouté"):count+=1
-        self.navigate(3)
+        self.tab(0)
         self.say(f"{count} ajout(s)   •   {len(files)-count} déjà en file ou indisponible(s)")
 
     def detail(self,row):
@@ -1009,3 +1010,322 @@ class Window(QMainWindow):
         self.cfg.setdefault("installations" if installation else "folders",{})[row[0].lower()]=path
         self.save()
         self.refresh()
+
+    def jobs(self):
+        if self.demo:return self.sim
+        return self.rt.manager.snapshot() if self.rt.manager else {}
+
+    def archive_batch(self):
+        dlg,v=self.dialog("Tout télécharger")
+        options=["Mises à jour identifiées uniquement","Toutes les archives compatibles"]
+        field=combo(options,options[0])
+        v.addWidget(field)
+        v.addWidget(text("Les versions locales inconnues sont exclues du premier choix.",12,DIM))
+        v.addWidget(button("Continuer",dlg.accept,"down","main"))
+        if dlg.exec():
+            rows=self.updates() if field.currentIndex()==0 else self.rows
+            self.queue_rows([r for r in rows if r[3].get("tag")!=r[3].get("rule",{}).get("ignore")])
+
+    def downloads(self):
+        bar,h=line(True)
+        for i,title in enumerate(["File d’attente","Historique","ZIP disponibles"]):
+            h.addWidget(button(title,lambda idx=i:self.tab(idx),None,"active" if self.transfer_tab==i else "quiet"))
+        h.addStretch()
+        h.addWidget(button("Tout télécharger",self.archive_batch,"down","main"))
+        self.canvas.addWidget(bar)
+        self.job_area=None
+        self.job_signature=None
+        self.job_views={}
+        self.draw_jobs()
+
+    def tab(self,idx):
+        self.transfer_tab=idx
+        self.navigate(3)
+
+    def transfer_action(self,url,action):
+        if self.demo:
+            if action=="cancel":self.sim.pop(url,None)
+            else:self.sim[url]["state"]="En pause" if action=="pause" else "En cours"
+        else:self.rt.manager.control(url,action)
+        self.draw_jobs()
+
+    def destination(self,path):
+        if self.demo:return self.say("Simulation • aucun fichier sur disque")
+        dest=Path(path)
+        if dest.is_dir():os.startfile(str(dest))
+        else:self.say("Dossier inaccessible.")
+
+    def draw_jobs(self):
+        jobs=self.jobs()
+        if self.demo:
+            now=time.monotonic()
+            elapsed=min(.5,now-getattr(self,"last_animation",now))
+            self.last_animation=now
+            for u,j in list(jobs.items())[:self.cfg.get("parallel",2)]:
+                if j["state"]=="En pause":continue
+                speed=min(850000,int(self.cfg.get("bandwidth",0)*1048576) or 850000)
+                j.update(state="En cours",speed=speed,received=j["received"]+int(elapsed*speed))
+                if j["received"]>=j["total"]:
+                    self.past[u]=[int(time.time()),"Simulation","",None,j["total"],"Simulée"]
+                    self.sim.pop(u,None)
+        mode=self.transfer_tab
+        history=list(self.cfg.get("transfers",[])) or list(self.past.copy().items())
+        options=[r for r in self.rows if model.archive_options(self.rt,r)]
+        signature=(mode,tuple((url,j["state"]) for url,j in jobs.items()),len(history),len(options))
+        if self.job_signature!=signature:
+            self.job_signature=signature
+            if self.job_area:
+                self.canvas.removeWidget(self.job_area)
+                self.job_area.hide()
+                self.job_area.deleteLater()
+            self.job_views={}
+            body,v=line(False,12,(2,2,9,10))
+            self.job_area=scroll(body)
+            self.canvas.addWidget(self.job_area,1)
+            if mode==2:
+                for row in options:
+                    name,_,_,m=row
+                    card=Card(pad=14)
+                    bar,h=line(True)
+                    h.addWidget(self.avatar(name))
+                    h.addWidget(text(compact(self.alias(name),22),14,INK,True),1)
+                    h.addWidget(text(compact(m.get("tag","—"),14),12,DIM))
+                    h.addWidget(badge(str(len(model.archive_options(self.rt,row)))+" ZIP",self.accent))
+                    h.addWidget(button("",lambda r=row:self.folder(r,False),"folder"))
+                    h.addWidget(button("Télécharger",lambda r=row:self.queue_rows([r]),"down"))
+                    card.col.addWidget(bar)
+                    v.addWidget(card)
+            else:
+                entries=history[::-1][:150] if mode else list(jobs.items())
+                for url,item in entries:
+                    name="/".join(url.split("/")[3:5])
+                    tag=unquote(url.split("/releases/download/")[-1].rsplit("/",1)[0])
+                    filename=unquote(url.split("/")[-1])
+                    card=Card(pad=16)
+                    bar,h=line(True)
+                    h.addWidget(self.avatar(name))
+                    title,sub=line(False,2)
+                    sub.addWidget(text(compact(self.alias(name)+"  ·  "+tag,35),14,INK,True))
+                    sub.addWidget(text(compact(filename,38),12,DIM))
+                    h.addWidget(title,1)
+                    card.col.addWidget(bar)
+                    if mode:
+                        h.addWidget(text(self.rt.date_text(item[0],"%d/%m  %H:%M"),12,DIM))
+                        if item[2]:h.addWidget(button("Dossier",lambda p=item[2]:self.destination(Path(p).parent),"folder"))
+                        card.col.addWidget(text(compact(item[1],50)+"   •   "+size_text(item[4] if len(item)>4 else None)
+                            +"   •   Defender : "+(item[5] if len(item)>5 else "Inconnu"),12,self.accent if item[2] else DIM))
+                    else:
+                        paused=item["state"]=="En pause"
+                        h.addWidget(badge(item["state"],COLORS["orange"] if paused else self.accent))
+                        h.addWidget(button("",lambda u=url,a="resume" if paused else "pause":self.transfer_action(u,a),"play" if paused else "pause"))
+                        h.addWidget(button("",lambda u=url:self.transfer_action(u,"cancel"),"close"))
+                        progress=QProgressBar()
+                        progress.setTextVisible(False)
+                        card.col.addWidget(progress)
+                        detail=text("",12,DIM)
+                        detail.setWordWrap(True)
+                        card.col.addWidget(detail)
+                        self.job_views[url]=progress,detail
+                    v.addWidget(card)
+            if not v.count():
+                card=Card(pad=32)
+                card.col.addWidget(glyph("down",self.accent,35),0,Qt.AlignCenter)
+                msg=text("Aucun transfert en cours" if mode==0 else "Aucun élément disponible",16,INK,True)
+                card.col.addWidget(msg,0,Qt.AlignCenter)
+                if mode==0:card.col.addWidget(button("Explorer les archives",lambda:self.tab(2),"box"),0,Qt.AlignCenter)
+                v.addWidget(card)
+            v.addStretch()
+        for url,(progress,detail) in self.job_views.items():
+            j=jobs[url]
+            total,done=j["total"],j["received"]
+            speed=j["speed"] if j["state"]=="En cours" else 0
+            pct=min(100,100*done//max(1,total))
+            progress.setValue(pct)
+            eta=f"{max(0,int((total-done)/speed))} s" if speed else "—"
+            detail.setText(f"{pct} %    •    {size_text(done)} / {size_text(total)}    •    {speed/1048576:.1f} Mo/s    •    Temps restant {eta}    •    Defender : {j['scan']}")
+
+    def mark_all(self):
+        self.read={a[0] for a in self.alerts}
+        self.cfg["read"]=list(self.read)
+        self.save()
+        self.navigate(self.page)
+
+    def history_rows(self):
+        entries=[]
+        for entry in self.alerts:
+            key,stamp,title,body=entry
+            name,link=model.event_source(self.rt,entry)
+            if self.demo:
+                match=next((r for r in self.rows if r[0].endswith("/"+title)),None)
+                if match:name,link=match[0],match[3].get("url","")
+            entries.append((key,stamp,name,title,body,model.event_type(title+" "+body),link))
+        if self.page==5:
+            for url,item in self.cfg.get("transfers",[]) or list(self.past.copy().items()):
+                name="/".join(url.split("/")[3:5])
+                entries.append((None,item[0],name,self.alias(name),item[1],"Téléchargement",""))
+        return sorted(entries,key=lambda r:r[1],reverse=True)
+
+    def timeline(self):
+        self.events=self.history_rows()
+        if self.cfg.get("inbox") and not self.demo and self.page==4:
+            self.canvas.addWidget(button(f"Commandes en attente   •   {len(self.cfg['inbox'])}",self.inbox,"device","main"))
+        bar,h=line(True,7)
+        self.timeline_search=QLineEdit(self.history_search)
+        self.timeline_search.setPlaceholderText("Rechercher…")
+        self.timeline_search.setClearButtonEnabled(True)
+        h.addWidget(self.timeline_search,1)
+        self.by_source=combo(["Tous les dépôts"]+sorted({e[2] for e in self.events}),"Tous les dépôts")
+        self.by_source.setMaximumWidth(185)
+        self.by_type=combo(["Tous les types"]+sorted({e[5] for e in self.events}),"Tous les types")
+        self.by_age=combo(["Toute la période","24 heures","7 jours","30 jours","60 jours","90 jours"],"Toute la période")
+        for field in [self.by_source,self.by_type,self.by_age]:
+            h.addWidget(field)
+            field.currentIndexChanged.connect(self.draw_timeline)
+        self.timeline_search.textChanged.connect(self.draw_timeline)
+        self.canvas.addWidget(bar)
+        self.timeline_list=table(["","Événement","Détail","Date et heure",""])
+        t=self.timeline_list
+        t.verticalHeader().setDefaultSectionSize(67)
+        for i,width in enumerate([48,164,215,132,94]):t.setColumnWidth(i,width)
+        t.horizontalHeader().setSectionResizeMode(2,QHeaderView.Stretch)
+        t.cellDoubleClicked.connect(lambda i,c:self.open_event(self.filtered_events[i]))
+        self.canvas.addWidget(t,1)
+        bottom,h=line(True)
+        self.event_count=text("",12,DIM)
+        h.addWidget(self.event_count,1)
+        self.unread=QCheckBox("Non lues uniquement")
+        self.unread.toggled.connect(self.draw_timeline)
+        h.addWidget(self.unread)
+        if self.page==5:h.addWidget(button("Exporter",self.export_history,"down"))
+        self.canvas.addWidget(bottom)
+        self.draw_timeline()
+
+    def draw_timeline(self,*args):
+        t=self.timeline_list
+        self.history_search=self.timeline_search.text()
+        needle=self.history_search.lower()
+        cutoff=time.time()-[1000000,1,7,30,60,90][self.by_age.currentIndex()]*86400
+        t.setRowCount(0)
+        self.filtered_events=[]
+        for e in self.events:
+            key,stamp,name,title,body,category,link=e
+            unread=key and key not in self.read
+            if (stamp<cutoff or (self.unread.isChecked() and not unread)
+                or needle not in (title+" "+body+" "+name).lower()
+                or (self.by_source.currentIndex() and name!=self.by_source.currentText())
+                or (self.by_type.currentIndex() and category!=self.by_type.currentText())):continue
+            self.filtered_events.append(e)
+            i=t.rowCount()
+            fill(t,i,["","",body.split("\n")[0],self.rt.date_text(stamp,"%d/%m/%y  %H:%M"),""])
+            t.item(i,0).setIcon(icon("dot" if unread else "down" if not key else "ok",self.accent if unread else DIM, bool(unread)))
+            box,b=line(False,3,(5,6,0,6))
+            b.addWidget(text(compact(self.alias(name),20),14,INK,bool(unread)))
+            b.addWidget(text(category,12,self.accent if unread else DIM))
+            box.setAttribute(Qt.WA_TransparentForMouseEvents)
+            t.setCellWidget(i,1,box)
+            t.item(i,2).setToolTip(body)
+            controls,h=line(True,2)
+            h.addWidget(button("",lambda entry=e:self.open_event(entry),"right","quiet"))
+            if link:h.addWidget(button("",lambda url=link:self.open_url(url),"open","quiet",DIM))
+            t.setCellWidget(i,4,controls)
+        self.event_count.setText(f"{len(self.filtered_events)} événements enregistrés")
+
+    def open_event(self,event):
+        key,stamp,name,title,body,category,link=event
+        if key:
+            self.read.add(key)
+            self.cfg["read"]=[a[0] for a in self.alerts if a[0] in self.read]
+            self.save()
+            self.draw_timeline()
+        dlg,v=self.dialog(compact(title,40),590)
+        v.addWidget(text(category+"   ·   "+self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),13,DIM))
+        note=text(body,14)
+        note.setWordWrap(True)
+        note.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(note)
+        if link:
+            row=next((r for r in self.rows if r[0].lower()==name.lower()),None)
+            v.addWidget(button("Ouvrir la publication",lambda:self.open_url(link),"open"))
+            def archive():
+                dlg.accept()
+                if self.demo:
+                    if row:self.queue_rows([row])
+                    return
+                tag=unquote(link.split("/releases/tag/")[1])
+                def fetch():
+                    data=self.rt.read_url("https://api.github.com/repos/"+name+"/releases/tags/"+self.rt.quote(tag,safe=""),2000000)
+                    return [[a["browser_download_url"],a.get("size")] for a in data["assets"]
+                            if a.get("state")=="uploaded" and self.rt.safe_archive(name,a.get("browser_download_url"))]
+                self.submit("archives",fetch,lambda choices:self.queue_rows([[name,False,True,dict(archives=choices,tag=tag)]]))
+            v.addWidget(button("Télécharger cette version",archive,"down","main"))
+        dlg.exec()
+
+    def export_history(self):
+        if self.demo:return self.say("Export désactivé dans l’aperçu.")
+        if QMessageBox.question(self,"Exporter l’historique",
+              "Créer un fichier local non chiffré contenant les noms et messages affichés ? Ne le partage pas.",
+              QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+        path,_=QFileDialog.getSaveFileName(self,"Historique privé","","JSON (*.json)")
+        if path:
+            with Path(path).open("x",encoding="utf-8") as file:
+                json.dump([dict(date=e[1],depot=e[2],type=e[5],texte=e[4]) for e in self.filtered_events],file,ensure_ascii=False)
+
+    def inbox(self):
+        if self.demo:return
+        item=self.cfg["inbox"][0]
+        payload=item[1]
+        download=payload.startswith("zip1|")
+        url=self.rt.check(payload,self.rt.keys(self.topic)[1],time.time(),download)
+        if url:
+            choice=QMessageBox.question(self,"Commande signée en attente",
+                ("Télécharger le ZIP ?" if download else "Ouvrir la publication ?")+"\n"+url+
+                "\nNon pour ignorer, Annuler pour garder en attente.",QMessageBox.Yes|QMessageBox.No|QMessageBox.Cancel,QMessageBox.Cancel)
+            if choice==QMessageBox.Cancel:return
+            if choice==QMessageBox.Yes:
+                if download:
+                    if not self.rt.enqueue(url).startswith("ZIP"):return self.say("File indisponible.")
+                else:self.open_url(url)
+        self.cfg["inbox"]=[r for r in self.cfg["inbox"] if r!=item]
+        self.save()
+        self.navigate(4)
+
+    def stats(self):
+        body,v=line(False,16,(2,2,9,10))
+        self.canvas.addWidget(scroll(body),1)
+        percent,top=model.totals(self.rows,self.period)
+        entries=[r for _,r in (self.cfg.get("transfers",[]) or list(self.past.copy().items())) if
+                 time.time()-r[0]<self.period*86400 and r[2]]
+        volumes=[r[6] if len(r)>6 else r[4] if self.demo else None for r in entries]
+        values=[("Contrôles réussis",f"{percent:.1f} %" if percent is not None else "—","ok"),
+                ("ZIP enregistrés",len(entries) if entries or self.demo else "—","down"),
+                ("Volume transféré",size_text(sum(volumes)) if volumes and None not in volumes else "—","box")]
+        bar,h=line(True,14)
+        for name,value,key in values:
+            card=Card()
+            card.col.addWidget(glyph(key,self.accent))
+            card.col.addWidget(text(value,23,INK,True))
+            card.col.addWidget(text(name,12,DIM))
+            h.addWidget(card,1)
+        v.addWidget(bar)
+        card=self.trend()
+        card.setMinimumHeight(252)
+        v.addWidget(card)
+        ranking=Card()
+        panel_header(ranking,"Dépôts les plus actifs")
+        if not top:ranking.col.addWidget(text("Données insuffisantes.",13,DIM))
+        for count,name in top[:5]:
+            bar,h=line(True)
+            h.addWidget(self.avatar(name,28))
+            h.addWidget(text(compact(self.alias(name),23),13,INK,True),1)
+            progress=QProgressBar()
+            progress.setMaximum(max(1,top[0][0]))
+            progress.setValue(count)
+            progress.setTextVisible(False)
+            h.addWidget(progress,3)
+            h.addWidget(text(f"{count} publications",12,DIM))
+            ranking.col.addWidget(bar)
+        v.addWidget(ranking)
+        hint=text("Calcul sur les contrôles par dépôt observés et les transferts consignés sur ce PC. Un tiret indique des données insuffisantes.",12,DIM)
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        v.addStretch()

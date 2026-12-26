@@ -67,7 +67,7 @@ def configure(enabled, topic="", extra=False):
         if len(command) >= 260: raise ValueError("Chemin trop long")
         data = protect(json.dumps([topic,extra]).encode())
         root.mkdir(parents=True,exist_ok=True)
-        for dest,content in [(script,Path(__file__).read_bytes()),(settings,data)]:
+        for dest,content in [(script,local_bundle()),(settings,data)]:
             tmp=dest.with_suffix(".tmp")
             tmp.write_bytes(content)
             tmp.replace(dest)
@@ -191,7 +191,8 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 600
+# Distinct marker so the legacy single-file updater cannot install one module alone.
+VERSION=650
 import queue,hashlib
 from urllib.parse import quote,unquote
 from http.client import IncompleteRead
@@ -205,7 +206,12 @@ repo="Yelttaa/Release-Tracker"
 api_url="https://api.github.com/repos/"+repo
 
 history_path=root/"History.dat"
-label="Version 6.0 · En attente"
+label="Version 6.5 · En attente"
+check_state="En attente du moniteur"
+requested_id=None
+requested_at=0
+refresh_health=threading.Event()
+reported_expiration=None
 github_ok = None
 last_success = 0
 
@@ -330,7 +336,10 @@ def finish_download(path,description,managed,launch):
     return path
 
 
+manager=None
+
 def enqueue(url,launch=True):
+    if manager:return manager.add(url,launch)
     with lock:
         if url in pending: return "ZIP déjà en cours"
         if jobs.full(): return "File pleine · réessaie plus tard"
@@ -479,10 +488,13 @@ def merge(entries,events,topic):
         if event.get("topic")!=topic or event.get("event")!="message": continue
         msg=event.get("message","")
         title=event.get("title","")
-        if title.startswith("[Simulation]") or not ("/releases/tag/" in msg or msg.startswith("Version retirée")): continue
+        if not isinstance(title,str) or not isinstance(msg,str):continue
+        if title.startswith("[Simulation]") or not ("/releases/tag/" in msg or msg.startswith("Version retirée")
+                or title in ("Dépôt inaccessible","Suivi rétabli","Rappel de mise à jour")): continue
         if not isinstance(event.get('time'),int) or not event.get('id'): continue
         rows[event['id']]=[event['id'],event['time'],str(title)[:110],msg[:1000]]
-    return sorted(rows.values(),key=lambda row:row[1])[-20:]
+    cutoff=time.time()-preferences.get("retention",60)*86400
+    return sorted((row for row in rows.values() if row[1]>=cutoff),key=lambda row:row[1])[-10000:]
 
 def history_worker(topic,stop):
     entries=history()
@@ -505,9 +517,29 @@ def notify(topic,text):
     with build_opener(NoRedirect).open(Request("https://ntfy.sh/",data=data,headers={"Content-Type":"application/json"}),timeout=12) as res:
         if not json.load(res).get("id"):raise ValueError()
 
-def update():
+MODULES=("Receiver.py","desktop65.py","art65.py","model65.py","transfers65.py")
+
+
+def bundle(files):
+    import io
+    result=io.BytesIO()
+    with zipfile.ZipFile(result,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in MODULES:
+            data=files[name]
+            compile(data,name,"exec")
+            archive.writestr(name,data)
+        archive.writestr("__main__.py","import Receiver\nReceiver.start(False)\n")
+    return result.getvalue()
+
+
+def local_bundle():
+    if zipfile.is_zipfile(sys.argv[0]):return Path(sys.argv[0]).read_bytes()
+    return bundle({name:Path(__file__).with_name(name).read_bytes() for name in MODULES})
+
+
+def update(manual=False):
     # Only signed, owner-authored commits from the default branch. Pin content to that commit.
-    if (root/"no-update").exists():return
+    if not manual and (root/"no-update").exists():return
     entry=read_url(api_url+"/commits?sha=main&path=Receiver.py&per_page=1")[0]
     if (entry.get("author") or {}).get("login","").lower()!=repo.split("/")[0].lower():return
     if not entry["commit"]["verification"]["verified"]:return
@@ -516,28 +548,57 @@ def update():
     obj=read_url(api_url+"/contents/Receiver.py?ref="+sha)
     if obj["type"]!="file" or obj["path"]!="Receiver.py" or obj["encoding"]!="base64":return
     raw=base64.b64decode(obj["content"])
-    match=re.search(rb"(?m)^VERSION = ([0-9]+)\r?$",raw)
-    if not match or int(match[1])<=VERSION:return
-    compile(raw,str(script),"exec")
-    if script.read_bytes()==raw:return
+    match=re.search(rb"(?m)^VERSION=([0-9]+)\r?$",raw)
+    if not match or int(match[1])<=VERSION:return "Aucune mise à jour compatible."
+    files={"Receiver.py":raw}
+    for name in MODULES[1:]:
+        data=read_url(api_url+"/contents/"+name+"?ref="+sha)
+        if data.get("type")!="file" or data.get("path")!=name or data.get("encoding")!="base64":raise ValueError()
+        files[name]=base64.b64decode(data["content"])
+    raw=bundle(files)
     tmp=root/"Receiver.new"
     tmp.write_bytes(raw)
     shutil.copyfile(script,root/"Receiver.previous")
     tmp.replace(script)
     log("Nouvelle version prête pour la prochaine session")
+    return "Nouvelle version prête pour la prochaine session."
+
+
+def run_status(record):
+    if record.get("status")=="completed":
+        return "Contrôle réussi" if record.get("conclusion")=="success" else "Contrôle en échec ou annulé"
+    if record.get("status")=="in_progress":return "Contrôle en cours"
+    return "Contrôle demandé • en attente"
+
+
+def poll_requested():
+    global check_state,requested_id
+    run=requested_id
+    if not run:return
+    if time.monotonic()-requested_at>600:
+        requested_id=None
+        check_state="Résultat non confirmé"
+        return
+    data=read_url(api_url+f"/actions/runs/{run}")
+    if requested_id!=run or data.get("id")!=run:return
+    check_state=run_status(data)
+    if data["status"]=="completed":requested_id=None
 
 def health_worker(topic,stop):
-    global last_scan, github_ok, last_success
+    global last_scan, github_ok, last_success, check_state
     alarm=False
     next_update=0
     while not stop.is_set():
         try:
-            data=read_url(api_url+"/actions/workflows/tracker.yml/runs?status=success&per_page=3")
+            data=read_url(api_url+"/actions/workflows/tracker.yml/runs?branch=main&per_page=30")
             runs=data["workflow_runs"]
-            stamp=max(datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00")).timestamp() for r in runs)
+            if runs and not requested_id and time.monotonic()-requested_at>600:
+                check_state=run_status(runs[0])
+            stamp=max((datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00")).timestamp()
+                       for r in runs if r.get("conclusion")=="success"),default=last_success)
             late=time.time()-stamp>=2700
             github_ok, last_success = True, stamp
-            last_scan=time.strftime("Dernier succès GitHub · %H h %M",time.localtime(stamp))
+            last_scan=time.strftime("Dernier succès GitHub · %H h %M",time.localtime(stamp)) if stamp else "Succès GitHub non confirmé"
             if late and not alarm:
                 notify(topic,"Aucune exécution réussie depuis 45 min. Vérifie GitHub Actions et cron-job.org.")
             alarm=late
@@ -550,7 +611,17 @@ def health_worker(topic,stop):
             try: update()
             except Exception as exc: log("Mise à jour indisponible · "+type(exc).__name__)
             next_update=time.monotonic()+86400
-        stop.wait(180)
+        deadline=time.monotonic()+180
+        while not stop.is_set() and time.monotonic()<deadline:
+            refresh_health.wait(min(25 if requested_id else 180,max(0,deadline-time.monotonic())))
+            refresh_health.clear()
+            if requested_id:
+                try:poll_requested()
+                except HTTPError as exc:
+                    check_state="Limite GitHub • résultat en attente" if exc.code in (403,429) else "Résultat non confirmé"
+                    exc.close()
+                    if exc.code in (403,429):stop.wait(180)
+                except Exception:check_state="Vérification interrompue • nouvel essai prévu"
 
 def repo_name(value):
     text=value.strip()
@@ -584,14 +655,32 @@ dispatch_file=root/"Dispatch.dat"
 token_url=("https://github.com/settings/personal-access-tokens/new?name=Release-Tracker-PC"
            "&target_name="+repo.split("/")[0]+"&expires_in=90&actions=write")
 
+def expiration_header(res):
+    global reported_expiration
+    value=getattr(res,"headers",{}).get("GitHub-Authentication-Token-Expiration")
+    if isinstance(value,str):
+        try:
+            token_days(value[:10])
+            reported_expiration=value[:10]
+        except ValueError:pass
+
+
 def dispatch_check(token):
+    global requested_id, check_state,requested_at
     if not re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,250}",token): raise ValueError()
     request=Request(api_url+"/actions/workflows/tracker.yml/dispatches",
                     data=b'{"ref":"main"}',
-                    headers={"Authorization":"Bearer "+token,"User-Agent":"ReleaseTracker-PC",
+                    headers={"X-GitHub-Api-Version":"2026-03-10","Authorization":"Bearer "+token,"User-Agent":"ReleaseTracker-PC",
                              "Content-Type":"application/json","Accept":"application/vnd.github+json"})
     with build_opener(NoRedirect).open(request,timeout=12) as res:
         if res.status not in (200,204): raise OSError()
+        expiration_header(res)
+        try:run=json.load(res).get("workflow_run_id") if res.status==200 else None
+        except (ValueError,TypeError,AttributeError):run=None
+        requested_id=run if type(run)==int and run>0 else None
+        requested_at=time.monotonic()
+        check_state="Contrôle demandé" if requested_id else "Demande acceptée • résultat non confirmé"
+        refresh_health.set()
 
 def probe_account(token):
     request=Request("https://api.github.com/user",
@@ -599,6 +688,7 @@ def probe_account(token):
                              "Accept":"application/vnd.github+json"})
     with build_opener(NoRedirect).open(request,timeout=12) as res:
         if res.status!=200 or not json.load(res).get("login"): raise OSError()
+        expiration_header(res)
 
 def token_status(mode, candidate=None):
     if mode=="replace":
@@ -746,12 +836,15 @@ def enable_dispatch(parent=None):
 
 
 def sync_now():
+    global check_state
     if not dispatch_file.is_file():
+        check_state="Contrôle programmé • jeton absent"
         return "Contrôle sous 30 min. Active « Synchro immédiate » pour accélérer."
     try:
         dispatch_check(protect(dispatch_file.read_bytes(),True).decode("ascii"))
         return "Contrôle demandé à GitHub. Synchronisation en cours."
     except Exception:
+        check_state="Demande non confirmée"
         return "Lancement immédiat non confirmé. Le contrôle programmé prendra le relais."
 
 def edits_file(topic):
@@ -977,11 +1070,15 @@ def token_days(value):
 
 def warn_expiry(topic):
     days=token_days(preferences.get("expires"))
-    if days is None or days>7 or not dispatch_file.is_file():return
+    if days is None or days>14 or not dispatch_file.is_file():return
+    stage=14 if days>7 else 7 if days>1 else 1 if days==1 else 0
+    marker=f"{preferences['expires']}/{stage}"
+    if preferences.get("expiry_warning")==marker:return
     today=datetime.date.today().isoformat()
     if preferences.get("warned")==today:return
     notify(topic, "Jeton GitHub à renouveler." if days<=0 else f"Le jeton GitHub expire dans {days} j.")
     preferences["warned"]=today
+    preferences["expiry_warning"]=marker
     save_desktop_settings()
 
 
@@ -2153,14 +2250,17 @@ def desktop(stop,topic=None):
     while not stop.is_set() and requests.empty():
         stop.wait(.20)
     if not stop.is_set():
-        panel=Dashboard(topic,stop,requests,preview)
-        panel.win.mainloop()
+        from desktop65 import Window,application
+        qt=application()
+        panel=Window(sys.modules[__name__],stop,requests,topic)
+        panel.reveal()
+        qt.exec()
     stop.set()
     thread.join(timeout=1)
 
 
 def main():
-    global download_topic
+    global download_topic,manager
     if os.name!='nt': raise OSError('Windows requis')
     import winreg
     api=c.WinDLL('kernel32',use_last_error=True)
@@ -2187,7 +2287,7 @@ def main():
         api.CloseHandle(handle)
         return
     topic,extra=load_profile()
-    if not auto:
+    if not auto and (not zipfile.is_zipfile(sys.argv[0]) or "--setup" in sys.argv):
         if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None):
             input("Quitte l’ancien Release Tracker près de l’horloge, puis appuie sur Entrée.")
             if c.windll.user32.FindWindowW('ReleaseTrackerPC.Native.2',None): return
@@ -2207,9 +2307,11 @@ def main():
         api.WaitForSingleObject(handle,0xffffffff)
         stop.set()
     threading.Thread(target=halt,daemon=True).start()
+    from transfers65 import Manager
+    manager=Manager(sys.modules[__name__],stop)
+    manager.start()
     receiver=Receiver(topic,persistent=True)
     threading.Thread(target=receiver.listen,args=(stop,os.startfile),daemon=True).start()
-    threading.Thread(target=download_worker,args=(stop,),daemon=True).start()
     for worker in (history_worker,health_worker):
         threading.Thread(target=worker,args=(topic,stop),daemon=True).start()
     try: desktop(stop,topic)
@@ -2217,6 +2319,9 @@ def main():
         log("Icône indisponible · "+type(exc).__name__)
         stop.wait()
     log('Arrêt')
+
+if __name__=="__main__":
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
 
 if __name__=='__main__' and ('--preview' in sys.argv or
         (Path(__file__).resolve()!=script.resolve() and '--install-v6' not in sys.argv)):
