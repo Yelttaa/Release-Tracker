@@ -70,22 +70,6 @@ def configure(enabled, topic="", extra=False):
             tmp.replace(dest)
         winreg.SetValueEx(k, NAME, 0, winreg.REG_SZ, command)
 
-def backup(stop):
-    gh=shutil.which("gh.exe")
-    if not gh:
-        log("GitHub CLI absent")
-        return
-    while not stop.is_set():
-        try:
-            proc=subprocess.run([gh,"workflow","run","tracker.yml","--repo","Yelttaa/Release-Tracker","--ref","main","-f","mode=Check"],
-               capture_output=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW,
-               env=dict(os.environ,GH_PROMPT_DISABLED="1"))
-            msg="Contrôle demandé à "+time.strftime("%H h %M") if proc.returncode==0 else "Vérifie ta connexion avec gh auth status."
-        except Exception:
-            msg="GitHub ne répond pas. Nouvel essai dans 5 min."
-        log(msg)
-        stop.wait(300)
-
 journal=root/'reception.log'
 lock=threading.Lock()
 def log(message):
@@ -193,7 +177,7 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 400
+VERSION = 401
 import base64, datetime, zipfile, tempfile
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -374,7 +358,7 @@ def tray(stop):
         if msg==0x8062 and lp in (0x202,0x205):
             menu=P(user.CreatePopupMenu())
             try:
-                for i,text in enumerate([label,"Historique des alertes","Dossier des ZIP","Journal de connexion","Quitter"],1):
+                for i,text in enumerate([label,"Historique des alertes","Dossier des ZIP","Journal de connexion","Gérer les dépôts","Quitter"],1):
                     user.AppendMenuW(menu,1 if i==1 else 0,i,text)
                 pos=w.POINT()
                 user.GetCursorPos(c.byref(pos))
@@ -385,7 +369,8 @@ def tray(stop):
                     folder.mkdir(parents=True,exist_ok=True)
                     os.startfile(str(folder))
                 if selected==4: os.startfile(str(journal))
-                if selected==5: stop.set()
+                if selected==5: os.startfile("https://github.com/"+repo+"/settings/secrets/actions/WATCH_LIST")
+                if selected==6: stop.set()
             finally:user.DestroyMenu(menu)
             return 0
         return user.DefWindowProcW(hwnd,msg,wp,lp)
@@ -459,7 +444,7 @@ def main():
         if not topic or '--setup' in sys.argv:
             topic=input('Nom du sujet ntfy, sans ntfy.sh/ : ').strip()
         if not valid(topic): raise ValueError('Sujet ntfy invalide')
-        configure(True,topic,extra)
+        configure(True,topic,False)
         log('Démarrage automatique configuré')
         api.CloseHandle(handle)
         exe=Path(sys.executable).with_name('pythonw.exe')
@@ -471,7 +456,6 @@ def main():
         api.WaitForSingleObject(handle,0xffffffff)
         stop.set()
     threading.Thread(target=halt,daemon=True).start()
-    if extra: threading.Thread(target=backup,args=(stop,),daemon=True).start()
     receiver=Receiver(topic)
     threading.Thread(target=receiver.listen,args=(stop,os.startfile),daemon=True).start()
     for worker in (history_worker,health_worker):

@@ -342,19 +342,6 @@ def report(state, now, daily=False):
         state["digest_at"] = now
 
 
-def maintenance(state, repo, now):
-    if now - state.get("status_at", 0) < DAY:
-        return
-    updated = get(repo)["pushed_at"]
-    age = now - datetime.fromisoformat(updated.replace("Z", "+00:00")).timestamp()
-    if age >= 50 * DAY and state.get("reminded") != updated:
-        push("Vérifie la planification", "Ce dépôt approche de 60 jours sans changement. "
-             "Vérifie le suivi dans Actions et actualise le dépôt si nécessaire.",
-             "https://github.com/" + repo + "/actions")
-        state["reminded"] = updated
-    state["status_at"] = now
-
-
 def check_gap(state, now, repo):
     try:
         runs = get(repo + "/actions/workflows/tracker.yml/runs?status=success&per_page=5")["workflow_runs"]
@@ -434,10 +421,9 @@ def run():
             prev = datetime.fromtimestamp(state.get("digest_at", 0), PARIS)
             if local.hour >= 20 and local.date() > prev.date():
                 report(state, now, True)
-        maintenance(state, repo, now)
     except Exception:
         errors += 1
-        print("::warning::Optional notification or maintenance check failed.")
+        print("::warning::Optional notification failed.")
     if recovered or old or before != json.dumps(state, sort_keys=True):
         FILE.write_bytes(cipher.encrypt(json.dumps(state, sort_keys=True).encode()))
         with open(env["GITHUB_OUTPUT"], "a") as out:

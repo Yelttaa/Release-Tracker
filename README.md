@@ -1,49 +1,32 @@
 # Release Tracker
 
-Get a notification through ntfy when a public GitHub project publishes a release. The tracker checks every five minutes, subject to GitHub Actions scheduling delays. It runs on GitHub, so your computer can stay off.
+This workflow checks releases on public GitHub repositories and sends private ntfy alerts. A single external scheduler requests a check every five minutes via workflow_dispatch. GitHub labels these API requests as manual runs. The scheduler and GitHub can both introduce delays.
 
-## What triggers an alert
+## Manage repositories
 
-The first successful scheduled check covering all configured projects sends a one-time confirmation with a link to the run. Manual tests do not count.
+Open **Settings → Secrets and variables → Actions → WATCH_LIST**. Keep a private local copy. The form replaces the entire list and cannot display the old value.
 
-- A published release or pre-release, a promotion to stable, or a renamed version.
-- A change to the files attached to a release. The tracker compares file names, asset IDs, sizes and available digests. Editing release notes alone is silent.
-- Three consecutive failed checks for a project, followed by one recovery notice when it responds again.
+- Enter one GitHub repository URL or owner/repository pair per line.
+- Prefix a favorite with an asterisk directly before the URL to request high priority.
+- Remove a line to stop watching that repository. Save the complete edited list.
+- New sources start from the current release list. Older releases are not replayed.
 
-Tap an alert to see the release on GitHub. If exactly one uploaded ZIP is available, the notification includes a download action for clients that support it. Nothing is installed automatically. The previous tag comes from the last observed publication. The tracker cannot see what is installed on a device.
+Keep NTFY_TOPIC, WATCH_LIST, STATE_KEY and optional DISPLAY_NAMES in repository secrets. Use a random private topic name and a stable, independent 32-byte key encoded as 64 hex characters. Anyone who knows an unprotected topic can read and publish messages. Never include secret values in commits or logs.
 
-French labels flag possible crash fixes, compatibility issues, installation notes and other common changes. They use local keyword matching on release notes. Open the original notes for the full details.
+## Checks and alerts
 
-## Run a check
+The tracker monitors up to 100 published releases per repository. It identifies promotions, tag changes and file replacements using asset identifiers, sizes, names and available digests. A missing release triggers an alert after three checks with complete lists. A full page of 100 results suppresses removal alerts to avoid false positives. A repository that fails three checks generates an availability alert and a recovery alert when accessible again.
 
-Open **Actions → Release Tracker → Run workflow** on the default branch.
+French summaries use local rules for common changes. Consult the release notes for details. The first check after 20:00 Paris time sends a digest if anything changed, with a seven-day activity ranking based on the 80 most recent recorded events. History and digest messages may be abbreviated.
 
-| Mode | Result |
-| --- | --- |
-| Check | Check for updates. Remain silent when nothing changed. |
-| Test | Check for updates and send one test message. |
-| History | Send the ten most recent release events, without changing the checkpoints. |
-| Verify backup | Download and authenticate the latest encrypted backup, compare it with the cache when available and send no notification. |
+The Actions menu supports Check, Test, History, Status, Verify backup and Simulate. Simulation uses a source position starting at 1 and leaves the live release history intact. Encrypted checkpoints are cached and backed up as artifacts for up to 90 days. Run the tests with python3 -m unittest -v test_tracker and the cryptography package.
 
-To receive a daily summary when updates have occurred, set the Actions **variable** `DAILY_DIGEST` to `true`. The first run after 20:00 in Europe/Paris sends up to ten entries. This option is off by default.
+## Windows receiver
 
-## Configuration
+Install Receiver.py with Python 3.10 or later on Windows. The receiver registers itself for the current user's sign-in. It stores its profile and local alert history using Windows data protection. Use the tray icon for status, the last 20 alerts available locally, the download folder, logs and list settings. Run the script with --remove to remove its startup entry and profile.
 
-Under **Settings → Secrets and variables → Actions**, create repository **secrets**. Never put their values in code, logs, screenshots or issues.
+The receiver accepts signed release actions for up to seven days. The PC must be online. Each new press can open the same link. A single compatible ZIP can be saved under Downloads/ReleaseTracker, up to 1 GiB. Never run untrusted content. The receiver does not extract or execute archives.
 
-| Secret | Value |
-| --- | --- |
-| `WATCH_LIST` | Space-separated public repository names in `owner/repository` format. |
-| `NTFY_TOPIC` | A long, random topic name on ntfy.sh. Anyone who knows an unprotected topic can read and post to it. |
-| `STATE_KEY` | An independent random 32-byte key, encoded as 64 hexadecimal characters. Keep this value stable. Existing backups require it. |
-| `DISPLAY_NAMES` | Optional aliases, one `owner/repository=Display name` entry per line. |
+Once a day it checks this repository for a higher receiver version in an owner-authored commit verified by GitHub. Updates take effect at next sign-in. Create an empty no-update file in %LOCALAPPDATA%/ReleaseTrackerPC to opt out.
 
-Initial checks establish a baseline without replaying old releases. Adding a source preserves other checkpoints. Each run inspects up to 100 release records per repository. Drafts, plain tags and commits are ignored. A failed delivery is retried on a later check. A lost acknowledgement can cause a repeat notification.
-
-## Storage and maintenance
-
-The read-only workflow uses a GitHub Actions cache and encrypted artifact backups retained for up to 90 days. Both store authenticated ciphertext. The tracker keeps up to 80 recent release events, plus per-source checkpoints. Only aggregate counts and source positions appear in the logs. A missing cache triggers a backup lookup. If all copies expire, the next scan creates a fresh baseline.
-
-GitHub can delay or skip scheduled runs and disables schedules on public repositories after 60 days of inactivity. A reminder based on the last push is sent after 50 days if the workflow is still running. Check the Actions tab if alerts stop.
-
-Run the offline regression suite with `python3 -m unittest -v test_tracker` in an environment with the Python cryptography package.
+While online the receiver checks for a successful workflow every two minutes and alerts after a 15-minute gap. The next successful cloud check can report a past gap. External scheduler alerts cover rejected dispatch requests. An accepted dispatch alone does not establish a successful release scan.
