@@ -50,6 +50,32 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: /usr/bin/python3 -m unittest discover -v
 
+      - name: Restore verified translation data
+        if: inputs.mode == 'Check' || inputs.mode == 'Simulate'
+        id: translation
+        continue-on-error: true
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        with:
+          path: .translation
+          key: opus-en-fr-23ae4207
+
+      - name: Prepare optional offline translation before loading any secrets
+        id: prepare
+        if: inputs.mode == 'Check' || inputs.mode == 'Simulate'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: |
+          /usr/bin/python3 -m pip install --disable-pip-version-check --only-binary=:all: --target .translation-libs ctranslate2==4.9.5 sentencepiece==0.2.3
+          /usr/bin/python3 fetch_model.py
+
+      - name: Cache public model data only
+        if: steps.prepare.outcome == 'success' && steps.translation.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        with:
+          path: .translation
+          key: opus-en-fr-23ae4207
+
       - name: Restore checkpoints
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:

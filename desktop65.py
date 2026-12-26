@@ -143,6 +143,7 @@ class Window(QMainWindow):
         self.page=-1
         self.settings_page=0
         self.transfer_tab=0
+        self.sample=0
         self.history_search=""
         self.check_message=""
         self.refresh_at=self.rapid_until=0
@@ -933,6 +934,7 @@ class Window(QMainWindow):
 
     def dialog(self,title,width=505):
         box=QDialog(self)
+        if self.testAttribute(Qt.WA_DontShowOnScreen):box.setAttribute(Qt.WA_DontShowOnScreen,True)
         box.setWindowTitle(title)
         box.resize(width,100)
         layout=QVBoxLayout(box)
@@ -1018,8 +1020,8 @@ class Window(QMainWindow):
                 if ":" in kind:
                     rule=row[3].setdefault("rule",{})
                     if kind.startswith("prefs2:"):
-                        muted,start,end,priority=map(int,kind.split(":")[1].split(","))
-                        rule.update(muted=bool(muted),start=start,end=end,priority=priority)
+                        muted,start,end,priority,translate=map(int,kind.split(":")[1].split(","))
+                        rule.update(muted=bool(muted),start=start,end=end,priority=priority,translate=bool(translate))
                     elif kind.startswith("ignore2:"):rule["ignore"]=row[3].get("tag")
                     elif kind.startswith("undo2:"):rule.pop("ignore",None)
                     else:rule["reminder"]=[time.time()+86400]
@@ -1160,6 +1162,9 @@ class Window(QMainWindow):
         enabled=QCheckBox("Recevoir les alertes de ce dépôt")
         enabled.setChecked(not rule.get("muted"))
         v.addWidget(enabled)
+        translate=QCheckBox("Traduire les alertes en français dans GitHub Actions")
+        translate.setChecked(rule.get("translate",True))
+        v.addWidget(translate)
         options=["Automatique","Minimum","Basse","Normale","Haute","Urgente"]
         priority=combo(options,options[rule.get("priority",0)])
         v.addWidget(text("Priorité sur l’iPhone",12,DIM))
@@ -1179,7 +1184,7 @@ class Window(QMainWindow):
         if rule.get("reminder"):v.addWidget(text("Rappel prévu le "+self.rt.date_text(rule["reminder"][0],"%d/%m à %H:%M")))
         v.addWidget(button("Enregistrer",dlg.accept,"check","main"))
         if dlg.exec():
-            self.edit([row],f"prefs2:{int(not enabled.isChecked())},{hours[0].value()},{hours[1].value()},{priority.currentIndex()}")
+            self.edit([row],f"prefs2:{int(not enabled.isChecked())},{hours[0].value()},{hours[1].value()},{priority.currentIndex()},{int(translate.isChecked())}")
 
     def folder(self,row,installation):
         if self.demo:return self.say("Les dossiers personnels restent inaccessibles dans l’aperçu.")
@@ -1348,7 +1353,50 @@ class Window(QMainWindow):
                 entries.append((None,item[0],name,self.alias(name),item[1],"Téléchargement",""))
         return sorted(entries,key=lambda r:r[1],reverse=True)
 
+    def show_sample(self,index):
+        self.sample=index
+        self.navigate(4)
+
+    def phone_samples(self):
+        import notes65
+        examples=None
+        if self.isolated:
+            try:examples=json.loads(Path("preview65/iphone.json").read_text(encoding="utf-8"))
+            except (OSError,ValueError):pass
+        examples=examples or notes65.examples()
+        sample=examples[self.sample]
+        card=Card(pad=18)
+        bar,h=line(True)
+        h.addWidget(glyph("device",self.accent))
+        h.addWidget(text(sample["title"],17,INK,True),1)
+        h.addWidget(badge("ntfy  •  Exemple",self.accent))
+        card.col.addWidget(bar)
+        content,v=line(False,7,(1,0,9,0))
+        for part in sample["message"].split("\n\n"):
+            lines=part.splitlines()
+            for i,chunk in enumerate(lines):
+                label=text(chunk,13,INK if i else self.accent,not i)
+                label.setTextFormat(Qt.PlainText)
+                label.setWordWrap(True)
+                label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                v.addWidget(label)
+            v.addSpacing(4)
+        v.addStretch()
+        card.col.addWidget(scroll(content),1)
+        bar,h=line(True,7)
+        for label,symbol in [("Ouvrir sur mon PC","device"),("ZIP sur mon PC","box"),("Télécharger le ZIP","down")]:
+            h.addWidget(button(label,lambda s=label:self.say(s+" • simulation locale, aucun envoi"),symbol))
+        card.col.addWidget(bar)
+        self.canvas.addWidget(card,1)
+
     def timeline(self):
+        if self.demo and self.page==4:
+            bar,h=line(True,6)
+            for i,label in enumerate(["Stable","Préversion","Sans notes","Toutes les alertes"]):
+                h.addWidget(button(label,lambda n=i:self.show_sample(n),None,"active" if self.sample==i else "quiet"))
+            h.addStretch()
+            self.canvas.addWidget(bar)
+            if self.sample<3:return self.phone_samples()
         self.events=self.history_rows()
         if self.cfg.get("inbox") and not self.demo and self.page==4:
             self.canvas.addWidget(button(f"Commandes en attente   •   {len(self.cfg['inbox'])}",self.inbox,"device","main"))

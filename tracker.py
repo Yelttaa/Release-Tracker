@@ -1,5 +1,6 @@
 """Publish release notifications. Only encrypted checkpoints leave the runner."""
 import base64
+import notes65 as notes
 import hashlib
 import hmac
 import io
@@ -167,7 +168,7 @@ def pending_additions(topic, now):
                 if not hmac.compare_digest(sig, hmac.digest(key, body.encode(), "sha256").hex()):
                     continue
                 kind, timestamp, nonce, star, name = body.split("|")
-                private = re.fullmatch(r"star2|prefs2:[01],\d{1,2},\d{1,2}(?:,[0-5])?|(?:ignore2|undo2|remind2):[0-9a-f]{64}",kind)
+                private = re.fullmatch(r"star2|prefs2:[01],\d{1,2},\d{1,2}(?:,[0-5](?:,[01])?)?|(?:ignore2|undo2|remind2):[0-9a-f]{64}",kind)
                 if kind not in ("add1","remove1","restore1") and not (encrypted and private):
                     continue
                 if not -300 <= now-int(timestamp) <= 21600:
@@ -260,75 +261,31 @@ def desktop_action(topic, link, download=False):
             "url": "https://ntfy.sh/rtpc-" + channel, "body": text + "|" + sig}
 
 
-def push(title, text, link=None, archive=None, priority=3):
-    body = {"topic": os.environ["NTFY_TOPIC"].strip(), "title": title[:140],
-            "message": text[:900], "priority": priority}
+def payload(topic,title,text,link=None,archive=None,priority=3):
+    prefix="🔔 " if link and "/releases/tag/" in link and not title.startswith("[Simulation]") else ""
+    body={"topic":topic,"title":prefix+title[:135],"priority":priority}
     if link:
         if not link.startswith("https://github.com/"):
             raise ValueError()
-        # A normal tap opens the topic. The link stays available in the message.
-        body["message"] += "\n\n" + link
         if re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/tag/[A-Za-z0-9_+./%~-]+", link) and len(link) <= 650:
             body["actions"] = [desktop_action(body["topic"], link)]
-    if archive and len(archive) <= 650 and link and archive.split("/")[:5] == link.split("/")[:5]:
+    if archive and re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_+./%~()-]+[.]zip",archive,re.I) and len(archive) <= 650 and link and archive.split("/")[:5] == link.split("/")[:5]:
         body.setdefault("actions", []).append(desktop_action(body["topic"], archive, True))
         body.setdefault("actions", []).append({"action": "view", "label": "Télécharger le ZIP", "url": archive})
-    req = Request("https://ntfy.sh/", data=json.dumps(body).encode(),
+    return notes.fit(body,text,link)
+
+
+def push(title, text, link=None, archive=None, priority=3):
+    body=payload(os.environ["NTFY_TOPIC"].strip(),title,text,link,archive,priority)
+    req = Request("https://ntfy.sh/", data=notes.encode(body),
                   headers={"Content-Type": "application/json"})
     with http.open(req, timeout=12) as res:
         if not json.load(res).get("id"):
             raise ValueError()
 
 
-def details(row):
-    # Local, conservative cues. Never forward release prose to a translation service.
-    heading = (row.get("name") or "")[:250]
-    text = (heading + "\n" + (row.get("body") or "")[:1800]).lower()
-    text = re.split(r"\n#+\s*(?:previous release|older versions|historique|précédemment)", text)[0]
-    crash = any(re.search(r"crash|plantage|segfault", line) and
-                re.search(r"fix|corrig|résolu|resolve|prevent|correctif|repair", line) and
-                not re.search(r"not fixed|unfixed|known issue|unresolved|still crash", line)
-                for line in text.splitlines())
-    hints = []
-    if crash:
-        hints.append("Correctif de plantage signalé")
-    elif re.search(r"\bhot[ -]?fix\b|correctif urgent", text):
-        hints.append("Correctif rapide")
-    for pattern, label in [
-        (r"breaking change|incompatib|migration required", "Compatibilité à vérifier"),
-        (r"backup|back up|sauvegardez", "Sauvegarde mentionnée"),
-        (r"reinstall|réinstall|clean install|installing or updating", "Consignes d’installation"),
-        (r"\bperformance|optimi[sz]|stutter|frame rate|\bfps\b", "Performances"),
-        (r"\bnew features?\b|\badded\b|nouveaut|ajout", "Nouveautés"),
-        (r"bug ?fix|\bfixed\b|corrections?|\bfixes\b", "Corrections"),
-    ]:
-        if re.search(pattern, text) and not (hints and label == "Corrections"):
-            hints.append(label)
-    changes = []
-    for line in text.splitlines():
-        if re.search(r"known issue|unfixed|not fixed|unresolved|still crash|todo|planned", line):
-            continue
-        action = next((v for pattern, v in [
-            (r"\b(fix(ed|es)?|resolved|corrected|corrig\w*)\b", "Correction"),
-            (r"\b(add(ed|s)?|introduced|ajout\w*)\b", "Ajout"),
-            (r"\b(improved|optimized|optimised|amélior\w*)\b", "Amélioration"),
-            (r"\b(removed|deleted|supprim\w*)\b", "Suppression"),
-            (r"\b(updated|changed|modified)\b", "Modification")
-        ] if re.search(pattern, line)), None)
-        target = next((v for pattern, v in [
-            (r"crash|plantage", "plantages"), (r"memory leak", "fuites de mémoire"),
-            (r"stutter|freeze|hitch", "saccades ou blocages"),
-            (r"performance|frame rate|fps", "performances"), (r"compatib", "compatibilité"),
-            (r"translation|locali[sz]ation", "traductions"), (r"save game|save file|saving", "sauvegardes"),
-            (r"settings|config", "réglages"), (r"controller|gamepad", "manette"),
-            (r"keyboard|keybind|shortcut", "raccourcis clavier"), (r"menu|interface|\bui\b", "interface"),
-            (r"loading|startup", "chargement"), (r"animation", "animations"),
-            (r"audio|sound", "audio"), (r"texture", "textures"), (r"bug", "bugs")
-        ] if re.search(pattern, line)), None)
-        if action and target and (action, target) not in changes:
-            changes.append((action, target))
-    return ("\n".join(f"• {a} — {t}" for a, t in changes[:3]) or
-            " · ".join(hints[:2]) or "Consulte les notes de version."), crash
+def details(row,automatic=False):
+    return notes.details(row,automatic)
 
 
 def assets(row):
@@ -421,6 +378,7 @@ def notification_edit(state, key, kind, now):
         rule.update(muted=bool(muted), start=start, end=end)
         if priority:
             rule["priority"] = priority[0]
+        if len(priority)>1:rule["translate"]=bool(priority[1])
         if muted:
             state.get("deferred", {}).pop(key,None)
     elif latest.get("tag") and hashlib.sha256(latest["tag"].encode()).hexdigest() == value:
@@ -472,7 +430,7 @@ def scan(state, source, name, rows, now, send, legacy=None):
                                      if a["name"].lower().endswith(".zip")][:32]
         item["latest"].update(tag=latest["tag_name"][:100], published=latest["published_at"],
                               beta=bool(latest["prerelease"]), archive=archive_url(latest),
-                              url=latest.get("html_url"), summary=details(latest)[0])
+                              url=latest.get("html_url"), summary=details(latest)[0][:650])
     missing = item.setdefault("missing", {})
     visible = {str(r["id"]) for r in rows}
     previous = set(item.get("visible", []))
@@ -514,23 +472,16 @@ def scan(state, source, name, rows, now, send, legacy=None):
         if event and not baseline and not ignored:
             before, after = old["tag"] if old else last, current["tag"]
             transition = f"{before} → {after}" if before and before != after else after
-            summary, crash = details(row)
+            rule=state.get("notifications",{}).get(key,{})
+            summary, crash = details(row,rule.get("translate",True) and not rule.get("muted"))
             if event == "Fichiers mis à jour":
                 summary, crash = "Les pièces jointes de cette version ont changé.", False
             files = assets(row)
             zip_link = archive_url(row)
-            if files:
-                size = sum(a["size"] for a in files if not zip_link or a.get("browser_download_url") == zip_link)
-                unit = f"{size / 1048576:.1f} Mo" if size >= 1048576 else f"{max(1, round(size / 1024))} Ko"
-                summary += "\n" + ("ZIP" if zip_link else f"{len(files)} fichier(s) au total") + " · " + unit
-                if zip_link:
-                    summary += " · " + next(a["name"][:85] for a in files if a.get("browser_download_url")==zip_link)
-                elif sum(a["name"].lower().endswith(".zip") for a in files)>1:
-                    summary += "\nPlusieurs ZIP · Choisis le fichier sur GitHub."
             line = f"{name} · {event} · {transition}"
             published = datetime.fromtimestamp(when, PARIS).strftime("%d/%m/%Y à %H:%M")
             priority = state.get("notifications", {}).get(key, {}).get("priority")
-            send(name, f"{event} · {transition}\nPublié le {published}\n{summary}", row["html_url"],
+            send(name,notes.message(row,event,transition,published,summary,zip_link),row["html_url"],
                  zip_link, priority or (4 if favorite or (crash and not stars) else 3))
             remember(state, now, line, key)
         versions[rid] = current

@@ -1,5 +1,7 @@
 """Rendu depuis les widgets Qt fictifs, sans accès au bureau ni au profil."""
 import sys
+import notes65
+import json
 import queue
 import threading
 import zipfile
@@ -24,6 +26,8 @@ def screenshot(widget,name):
 
 
 with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.object(rt,"protect",side_effect=AssertionError) as dpapi:
+    if 4 in pages:
+        (out/"iphone.json").write_text(json.dumps(notes65.examples(True)),encoding="utf-8")
     ui=Window(rt,threading.Event(),queue.Queue(),None,True)
     ui.setAttribute(Qt.WA_DontShowOnScreen,True)
     def capture_details():
@@ -52,6 +56,13 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
             painter.drawPixmap(490*(i%3),(366 if not full else 324)*(i//3),sample)
         painter.end()
         assert sheet.save(str(out/("pages.png" if full else "compact.png")))
+    if 4 in pages:
+        for i in range(3):
+            ui.hide()
+            ui.show_sample(i)
+            ui.show()
+            for _ in range(4):app.processEvents()
+            screenshot(ui,"iphone"+str(i))
     if 1 in pages:
         ui.hide()
         ui.navigate(1)
@@ -68,3 +79,4 @@ if len(pages)==9:
         for i,title in enumerate(["Vue-ensemble","Depots","Mises-a-jour","Telechargements","Notifications","Historique","Sauvegardes","Statistiques","Parametres"]):
             archive.write(out/f"{i}.png",f"{i+1}-{title}.png")
         archive.write(out/"fiche.png","Fiche.png")
+        for i in range(3):archive.write(out/f"iphone{i}.png",f"iPhone-{i+1}.png")

@@ -1,0 +1,104 @@
+"""Synthetic fixtures only. No network, Windows profile or dispatch."""
+import json
+import os
+import time
+import unittest
+from unittest.mock import patch
+import notes65 as notes
+import Receiver as rt
+import tracker
+from test_tracker import release
+
+
+class Notes(unittest.TestCase):
+    def test_select_tag_even_if_not_first(self):
+        row=dict(tag_name="v2.1.0",body="""## [Unreleased]
+- Experimental cards
+## [2.1.0] - 2026-03-01
+### Fixed
+* Fixed a crash loading `dark.json` in **API** v3.1.
+* Fixed a crash loading `dark.json` in **API** v3.1.
+### Credits
+- Someone else
+## v2.0.0
+- Added obsolete features.
+""")
+        summary,_=notes.details(row,False)
+        self.assertIn("Corrections de bugs",summary)
+        self.assertEqual(summary.count("dark.json"),1)
+        for word in ("obsolete","Experimental","Someone","`","**"):self.assertNotIn(word,summary)
+
+    def test_noise_and_missing_notes(self):
+        for body in ("","## Fixes","Thanks to everyone!\n[Donate](https://example.org)",
+                     "## v1.1.1\n- Fixed the old issue."):
+            out,_=notes.details(dict(tag_name="v2",body=body))
+            self.assertIn("Aucune note",out)
+
+    def test_translation_rejected_without_facts(self):
+        raw="Do not install `app.exe` before upgrading to v1.7."
+        for error,value in [(ValueError(),None),(None,["Installez app.exe avant de passer à v1.7."]),
+                            (None,["Ne pas installer app.exe avant de passer à v1.9."]),(None,[])]:
+            with patch.object(notes,"translate",side_effect=error,return_value=value):
+                self.assertIn(raw.replace("`",""),notes.details(dict(body=raw))[0])
+
+    def test_french_and_english(self):
+        with patch.object(notes,"translate",return_value=["Ajout de deux profils."]) as tr:
+            raw="## New\nAdded two profiles.\n## Fixed\nCorrection du menu des favoris."
+            s,_=notes.details(dict(body=raw))
+            tr.assert_called_once_with(["Added two profiles."])
+            self.assertIn("Ajout de deux profils.",s)
+            self.assertIn("Correction du menu des favoris.",s)
+            self.assertNotIn("Incompatibilités",s)
+            self.assertIn("Added two",notes.details(dict(body=raw),False)[0])
+
+    def test_sections_and_caveats(self):
+        raw="**New**\n- Added file support. This requires v4.1.\n**Fixed**\n- Settings are now saved.\n**Updating?**\n1. Close the program.\n2. Extract the archive.\n**Warning:** Back up `data.json` first."
+        groups=notes.extract(dict(body=raw))
+        self.assertEqual([x[0] for x in groups],[5,5,4,0,1])
+        self.assertIn("requires v4.1",groups[3][1])
+
+    def test_ten_important_changes_and_whole_sentences(self):
+        raw="\n".join(f"- Ajout du mode {i} "+("é🎨"*85)+" fin." for i in range(25))
+        raw+="\n## Breaking changes\n- Incompatible avec v1.2."
+        row=dict(release(2,True),body=raw,name="")
+        summary,_=notes.details(row,False)
+        self.assertEqual(summary.count("• "),10)
+        packet=self.packet(row,summary)
+        self.assertLessEqual(len(notes.encode(packet)),3850)
+        content=packet["message"]
+        for line in content.splitlines():
+            if line.startswith("•"):self.assertTrue(line.endswith("."))
+        for token in ("Incompatible","example.zip","42 octets","Préversion","v1 → v2",row["html_url"]):
+            self.assertIn(token,content)
+
+    def packet(self,row,summary):
+        link=tracker.archive_url(row)
+        content=notes.message(row,"Préversion","v1 → v2","01/01/2026",summary,link)
+        return tracker.payload(os.urandom(18).hex(),"Exemple",content,row["html_url"],link,4)
+
+    def test_three_buttons_signed_repeatable(self):
+        row=release(2,True)
+        body=self.packet(row,"Notes")
+        actions=body["actions"]
+        self.assertEqual([a["label"] for a in actions],["Ouvrir sur mon PC","ZIP sur mon PC","Télécharger le ZIP"])
+        _,key=rt.keys(body["topic"])
+        for i,url in enumerate([row["html_url"],tracker.archive_url(row)]):
+            for _ in range(2):self.assertEqual(rt.check(actions[i]["body"],key,time.time(),bool(i)),url)
+            self.assertFalse(rt.check(actions[i]["body"]+"x",key,time.time(),bool(i)))
+        self.assertEqual(actions[2]["url"],tracker.archive_url(row))
+        self.assertEqual(body["priority"],4)
+
+    def test_no_profile_or_topic_in_model_input(self):
+        with patch.object(notes.Path,"is_file",return_value=True),patch.object(notes.subprocess,"run") as run:
+            run.return_value.stdout=b'["ok"]'
+            with patch.dict(os.environ,{"NTFY_TOPIC":os.urandom(12).hex()}):
+                notes.translate(["Example only"])
+            self.assertNotIn("NTFY_TOPIC",run.call_args.kwargs["env"])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]),["Example only"])
+
+    def test_translation_preference(self):
+        state={}
+        tracker.notification_edit(state,"x/a","prefs2:0,1,3,4,0",0)
+        rule=state["notifications"]["x/a"]
+        self.assertFalse(rule["translate"])
+        self.assertEqual(rule["priority"],4)

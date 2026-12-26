@@ -15,3 +15,6 @@ preview65/
 *.zip
 *.part.*
 *.ico
+.translation/
+.translation-libs/
+*.local.json

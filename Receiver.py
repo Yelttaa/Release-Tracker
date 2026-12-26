@@ -507,7 +507,7 @@ def merge(entries,events,topic):
         if title.startswith("[Simulation]") or not ("/releases/tag/" in msg or msg.startswith("Version retirée")
                 or title in ("Dépôt inaccessible","Suivi rétabli","Rappel de mise à jour")): continue
         if not isinstance(event.get('time'),int) or not event.get('id'): continue
-        rows[event['id']]=[event['id'],event['time'],str(title)[:110],msg[:1000]]
+        rows[event['id']]=[event['id'],event['time'],str(title)[:110],msg[:4096]]
     cutoff=time.time()-preferences.get("retention",60)*86400
     return sorted((row for row in rows.values() if row[1]>=cutoff),key=lambda row:row[1])[-10000:]
 
@@ -532,7 +532,7 @@ def notify(topic,text):
     with build_opener(NoRedirect).open(Request("https://ntfy.sh/",data=data,headers={"Content-Type":"application/json"}),timeout=12) as res:
         if not json.load(res).get("id"):raise ValueError()
 
-MODULES=("Receiver.py","desktop65.py","art65.py","model65.py","transfers65.py")
+MODULES=("Receiver.py","desktop65.py","art65.py","model65.py","transfers65.py","notes65.py")
 
 
 def bundle(files):
