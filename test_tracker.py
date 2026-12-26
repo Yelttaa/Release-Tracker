@@ -370,6 +370,49 @@ class AdditionTests(unittest.TestCase):
         self.assertEqual(self.app.preview_changes(rows,edits,110),rows)
         self.assertFalse(edits)
 
+    def test_account_probe_read_only(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(self.app,"dispatch_file",Path(d)/"file"),patch.object(self.app,"build_opener") as client,patch.object(self.app,"protect",side_effect=lambda x,*a:x):
+            self.assertEqual(self.app.token_status("probe")[0],"bad")
+            client.assert_not_called()
+            self.app.dispatch_file.write_bytes(b"sample")
+            response=client.return_value.open.return_value.__enter__.return_value
+            response.status=200
+            response.read.return_value=b'{"login":"example"}'
+            self.assertEqual(self.app.token_status("probe")[0],"ok")
+            request=client.return_value.open.call_args.args[0]
+            self.assertEqual(request.get_method(),"GET")
+            self.assertEqual(request.full_url,"https://api.github.com/user")
+
+    def test_failed_replace_preserves_previous(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(self.app,"dispatch_file",Path(d)/"file"),patch.object(self.app,"dispatch_check") as check:
+            self.app.dispatch_file.write_bytes(b"previous")
+            candidate="github_pat_"+"x"*35
+            for code,kind in [(401,"bad"),(403,"wait"),(404,"wait"),(429,"wait"),(503,"wait")]:
+                check.side_effect=t.HTTPError("url",code,"failed",{},None)
+                outcome=self.app.token_status("replace",candidate)
+                self.assertEqual(outcome[0],kind)
+                self.assertNotIn(candidate,str(outcome))
+                self.assertEqual(self.app.dispatch_file.read_bytes(),b"previous")
+            check.side_effect=TimeoutError()
+            self.assertEqual(self.app.token_status("replace",candidate)[0],"wait")
+            check.side_effect=None
+            with patch.object(self.app,"protect",side_effect=OSError()):
+                self.assertEqual(self.app.token_status("replace",candidate)[0],"bad")
+            self.assertEqual(self.app.dispatch_file.read_bytes(),b"previous")
+
+    def test_replace_and_retest(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(self.app,"dispatch_file",Path(d)/"file"),patch.object(self.app,"dispatch_check") as check,patch.object(self.app,"protect",side_effect=lambda data,*args:data[::-1]):
+            candidate="github_pat_"+"x"*35
+            self.assertEqual(self.app.token_status("replace","invalid")[0],"bad")
+            check.assert_not_called()
+            self.assertEqual(self.app.token_status("replace",candidate)[0],"ok")
+            saved=self.app.dispatch_file.read_bytes()
+            self.assertNotEqual(saved,candidate.encode())
+            self.assertEqual(self.app.token_status("test")[0],"ok")
+            check.assert_called_with(candidate)
+            self.assertEqual(check.call_count,2)
+            self.assertEqual(saved,self.app.dispatch_file.read_bytes())
+
     def test_dispatch(self):
         token="github_pat_"+"x"*30
         with patch.object(self.app,"build_opener") as client:

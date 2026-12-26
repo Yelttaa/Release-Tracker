@@ -176,7 +176,7 @@ class Receiver:
             stop.wait(pause)
             pause=min(60,pause*2)
 
-VERSION = 530
+VERSION = 540
 import queue,hashlib
 from urllib.parse import quote,unquote
 from http.client import IncompleteRead
@@ -190,7 +190,7 @@ repo="Yelttaa/Release-Tracker"
 api_url="https://api.github.com/repos/"+repo
 
 history_path=root/"History.dat"
-label="Version 5.3 · En attente"
+label="Version 5.4 · En attente"
 
 def read_url(url,limit=500000):
     with build_opener(NoRedirect).open(Request(url,headers={"User-Agent":"ReleaseTracker-PC"}),timeout=15) as result:
@@ -471,55 +471,148 @@ def dispatch_check(token):
     with build_opener(NoRedirect).open(request,timeout=12) as res:
         if res.status not in (200,204): raise OSError()
 
-def enable_dispatch():
-    import tkinter as tk
-    w=tk.Tk()
-    w.title("Release Tracker   ·   Synchro immédiate")
-    w.configure(padx=22,pady=16,bg="#101827")
-    def label53(text):
-        item=tk.Label(w,text=text,bg="#101827",fg="white",font=("Segoe UI",10),justify="left",wraplength=485)
-        item.pack(anchor="w",pady=6)
-        return item
-    label53("1. Crée un jeton GitHub limité à "+repo+".\nChoisis Only select repositories puis Actions en lecture et écriture.")
-    tk.Button(w,text="Ouvrir GitHub",command=lambda:os.startfile(token_url)).pack(anchor="w")
-    label53("2. Colle le jeton ici. Windows le protégera pour ta session.")
-    field=tk.Entry(w,show="*",width=56,font=("Segoe UI",11))
-    field.pack(fill="x",ipady=4)
-    hint=label53("Un contrôle sera lancé pour tester l’accès.")
-    results=queue.Queue()
-    def worker(value):
+def probe_account(token):
+    request=Request("https://api.github.com/user",
+                    headers={"Authorization":"Bearer "+token,"User-Agent":"ReleaseTracker-PC",
+                             "Accept":"application/vnd.github+json"})
+    with build_opener(NoRedirect).open(request,timeout=12) as res:
+        if res.status!=200 or not json.load(res).get("login"): raise OSError()
+
+def token_status(mode, candidate=None):
+    if mode=="replace":
+        value=(candidate or "").strip()
+        if not re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,250}",value):
+            return "bad","Format invalide","Utilise un jeton GitHub à granularité fine."
+    else:
         try:
-            dispatch_check(value)
-            tmp=dispatch_file.with_suffix(".tmp")
+            value=protect(dispatch_file.read_bytes(),True).decode("ascii")
+        except FileNotFoundError:
+            return "bad","Aucun jeton enregistré","Les contrôles programmés restent actifs."
+        except Exception:
+            return "bad","Jeton illisible","Windows ne peut pas lire le jeton avec cette session."
+    try:
+        if mode=="probe":
+            probe_account(value)
+            return "ok","Jeton enregistré et actif","GitHub reconnaît le jeton. Teste la connexion pour vérifier les droits Actions."
+        dispatch_check(value)
+    except HTTPError as exc:
+        headers=exc.headers or {}
+        if exc.code==401:
+            return "bad","Jeton refusé","Le jeton est invalide, expiré ou révoqué."
+        if exc.code==429 or (exc.code==403 and (headers.get("X-RateLimit-Remaining")=="0" or headers.get("Retry-After"))):
+            return "wait","Limite GitHub atteinte","Réessaie plus tard."
+        if exc.code in (403,404):
+            return "wait","Accès refusé ou indisponible","Vérifie le dépôt sélectionné et les droits Actions en écriture."
+        return "wait","Vérification impossible",f"GitHub a répondu HTTP {exc.code}. Réessaie plus tard."
+    except ValueError:
+        return "bad","Format illisible","Vérifie le jeton enregistré."
+    except Exception:
+        return "wait","Connexion non confirmée","Vérifie le réseau et réessaie. Le contrôle a pu être reçu."
+    if mode=="replace":
+        tmp=dispatch_file.with_suffix(".tmp")
+        try:
             tmp.write_bytes(protect(value.encode("ascii")))
             tmp.replace(dispatch_file)
-            results.put("Accès enregistré. GitHub a accepté le contrôle.")
-        except HTTPError as e: results.put(f"GitHub a refusé la demande ({e.code}). Vérifie les droits du jeton.")
-        except ValueError: results.put("Utilise un jeton GitHub à granularité fine.")
-        except Exception: results.put("Échec du test ou de l’enregistrement. Réessaie.")
-    def poll():
-        try: hint.config(text=results.get_nowait())
-        except queue.Empty:
-            w.after(120,poll)
-            return
-        save.config(state="normal")
-        off.config(state="normal")
-    def submit():
-        value=field.get().strip()
+        except Exception:
+            return "bad","Enregistrement impossible","GitHub a accepté le contrôle mais Windows n’a pas enregistré ce jeton."
+    return "ok","Jeton enregistré et actif","GitHub a accepté le contrôle. Les droits Actions sont confirmés."
+
+def enable_dispatch():
+    import tkinter as tk
+    from tkinter import messagebox
+    w=tk.Tk()
+    w.title("Release Tracker   ·   Synchro immédiate")
+    bg="#101827"
+    w.configure(padx=22,pady=18,bg=bg)
+    w.resizable(False,False)
+    colors={"ok":"#73e8be","bad":"#ffa78f","wait":"#ffd28a"}
+    def label(parent,text,size=10,color="#bdd0e6"):
+        item=tk.Label(parent,text=text,bg=bg,fg=color,font=("Segoe UI",size),justify="left",wraplength=495)
+        item.pack(anchor="w",pady=4)
+        return item
+    def button(parent,text,command,primary=False):
+        item=tk.Button(parent,text=text,command=command,relief="flat",padx=10,pady=6,
+                       font=("Segoe UI",10),bg="#64e4c1" if primary else "#263750",
+                       fg="#102535" if primary else "white")
+        item.pack(side="left",padx=(0,6))
+        return item
+    label(w,repo)
+    title=label(w,"Synchro immédiate",16,"white")
+    detail=label(w,"")
+    detail.configure(width=60,anchor="w")
+    controls=tk.Frame(w,bg=bg)
+    controls.pack(anchor="w",pady=9)
+    editor=tk.Frame(w,bg=bg)
+    label(editor,"Choisis Only select repositories, limite le jeton à "+repo+" et autorise Actions en lecture et écriture.")
+    field=tk.Entry(editor,show="*",width=48,font=("Segoe UI",11))
+    field.pack(fill="x",ipady=5,pady=5)
+    label(editor,"Seul un jeton validé sera enregistré. Le test lance un contrôle.")
+    bar=tk.Frame(editor,bg=bg)
+    bar.pack(anchor="w",pady=6)
+    results=queue.Queue()
+    busy=False
+    def edit():
+        editor.pack(fill="x",pady=6)
+        field.focus_set()
+    def cancel():
         field.delete(0,"end")
-        save.config(state="disabled")
-        off.config(state="disabled")
-        hint.config(text="Test de l’accès GitHub…")
-        threading.Thread(target=worker,args=(value,),daemon=True).start()
-        w.after(120,poll)
-    def forget():
-        dispatch_file.unlink(missing_ok=True)
-        hint.config(text="Jeton effacé de ce PC. Les contrôles programmés restent actifs.")
-    save=tk.Button(w,text="Tester et activer",command=submit,bg="#64e4c1",padx=12,pady=4)
-    save.pack(side="left")
-    off=tk.Button(w,text="Oublier le jeton",command=forget,pady=4)
-    off.pack(side="right")
+        editor.pack_forget()
+    def render(result):
+        kind,text,hint=result
+        title.configure(text="●  "+text,fg=colors[kind])
+        detail.configure(text=hint)
+        exists=dispatch_file.is_file()
+        replace.configure(text="Remplacer le jeton" if exists else "Ajouter un jeton")
+        for item in [test,forget]:
+            item.configure(state="normal" if exists else "disabled")
+        if not exists: edit()
+    def poll(mode):
+        nonlocal busy
+        try: result=results.get_nowait()
+        except queue.Empty:
+            w.after(100,poll,mode)
+            return
+        busy=False
+        for item in buttons: item.configure(state="normal")
+        if mode=="replace":
+            if result[0]=="ok": cancel()
+            elif dispatch_file.is_file():
+                result=(result[0],"Nouveau jeton non enregistré",result[1]+". "+result[2]+" Ancien jeton conservé.")
+        render(result)
+    def run(mode):
+        nonlocal busy
+        if busy:return
+        busy=True
+        value=field.get().strip() if mode=="replace" else None
+        if mode=="replace":field.delete(0,"end")
+        for item in buttons: item.configure(state="disabled")
+        title.configure(text="Vérification en cours…",fg=colors["wait"])
+        detail.configure(text="Vérification du jeton enregistré…" if mode=="probe" else "Demande de contrôle envoyée à GitHub…")
+        def worker():
+            try: results.put(token_status(mode,value))
+            except Exception: results.put(("wait","Vérification impossible","Réessaie plus tard."))
+        threading.Thread(target=worker,daemon=True).start()
+        w.after(100,poll,mode)
+    def remove():
+        if not messagebox.askyesno("Oublier le jeton","Effacer le jeton de ce PC ? Les vérifications programmées continueront.",parent=w,default="no"):return
+        try: dispatch_file.unlink(missing_ok=True)
+        except OSError:
+            detail.configure(text="Impossible de supprimer le fichier local.")
+            return
+        cancel()
+        render(("bad","Aucun jeton enregistré","Jeton effacé de ce PC. Il reste à le révoquer sur GitHub si nécessaire."))
+    test=button(controls,"Tester la connexion",lambda:run("test"),True)
+    replace=button(controls,"Remplacer le jeton",edit)
+    forget=button(controls,"Oublier le jeton",remove)
+    save=button(bar,"Tester et activer",lambda:run("replace"),True)
+    create=button(bar,"Créer sur GitHub",lambda:os.startfile(token_url))
+    back=button(bar,"Annuler",cancel)
+    buttons=[test,replace,forget,field,save,create,back]
+    label(w,"« Tester la connexion » lance un contrôle réel. Le jeton reste masqué.")
+    if dispatch_file.is_file(): run("probe")
+    else: render(("bad","Aucun jeton enregistré","Les contrôles programmés restent actifs."))
     w.mainloop()
+
 
 def sync_now():
     if not dispatch_file.is_file():

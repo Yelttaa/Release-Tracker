@@ -10,6 +10,8 @@ Choose **Mes dépôts…** to search the initial list and additions. **Retirer d
 
 For immediate dispatch, open **Synchro immédiate…** once. Create a fine-grained personal access token limited to this repository with Actions read and write. The app tests it with one Check and stores it using Windows DPAPI. The token is sent only to the GitHub API. Never share it. Renew it when it expires. Without this option or after a dispatch failure the 30-minute schedule still processes requests. GitHub may queue runs. The open list automatically refreshes for about 100 seconds after a change with immediate dispatch enabled. No GitHub repositories or secrets are edited by these controls.
 
+Opening **Synchro immédiate…** checks authentication with a read-only GitHub request. **Tester la connexion** requests one real check to verify Actions access. **Remplacer le jeton** saves a replacement only after GitHub accepts the dispatch. **Oublier le jeton** removes the local copy. Revoke exposed tokens in GitHub settings.
+
 The desktop reads a Fernet-encrypted snapshot on a separate ntfy channel, refreshed on changes and every three hours. It caches the encrypted copy locally and displays its timestamp. Use a long random topic because it protects both the list and the signed commands. The relay can see individual request names. Paused entries remain in the encrypted checkpoint and count toward the additions limit. Losing all checkpoints resets pauses.
 
 The initial list remains separate. Up to 50 additional sources are held in the same encrypted cache and backups as release history. If all copies expire, those additions must be submitted again.
