@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 import uuid
+from transfer7 import receive
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE / ".local" / "pc"
@@ -106,9 +107,13 @@ class Transport:
             require(re.fullmatch("sha256:[0-9a-f]{64}", digest))
         return "https://github.com/" + repo + "/releases/download/" + tag + "/" + c["file"], digest
 
-    def stream(self, url):
+    def stream(self, url, offset=0):
         require(urlsplit(url).netloc == "github.com" and urlsplit(url).scheme == "https")
-        req = Request(url, headers={"User-Agent": "Release-Tracker-Mobile"})
+        headers = {"User-Agent": "Release-Tracker-Mobile"}
+        if offset:
+            require(isinstance(offset, int) and 0 < offset < 1073741824)
+            headers["Range"] = f"bytes={offset}-"
+        req = Request(url, headers=headers)
         return build_opener(AssetRedirect()).open(req, timeout=20)
 
 
@@ -201,7 +206,7 @@ class Agent:
         require(j["command"]["repo"] == c["repo"])
         if op == "retry":
             require(j["state"] == "error" and not self.folder(j).exists())
-            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0)
+            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, count=0)
         elif op == "cancel":
             require(j["state"] in ("running", "queued", "paused", "checking"))
             self.update(j, state="cancelled", speed=0)
@@ -221,7 +226,9 @@ class Agent:
         except Cancelled:
             pass
         except Exception:
-            self.update(j, state="error", speed=0, started=False)
+            with self.lock:
+                if j["state"] != "cancelled":
+                    self.update(j, state="error", speed=0, started=False)
 
     def download(self, j):
         c = j["command"]
@@ -232,31 +239,19 @@ class Agent:
         archive.free_space(folder.parent, c["total"])
         url, reference = self.api.resolve(c)
         path = folder.parent / (uuid.uuid4().hex + ".zip")
-        received = 0
-
         def tick():
             while j["state"] == "paused":
                 time.sleep(.1)
             if j["state"] == "cancelled":
                 raise Cancelled()
 
-        tick()
-        with self.api.stream(url) as stream, path.open("xb") as file:
-            require(stream.status == 200)
-            since, last = time.monotonic(), 0
-            while True:
-                tick()
-                block = stream.read(131072)
-                if not block:
-                    break
-                received += len(block)
-                require(received <= c["total"])
-                file.write(block)
-                elapsed = time.monotonic() - since
-                if elapsed >= .4:
-                    self.update(j, bytes=received, speed=(received-last)/elapsed)
-                    since, last = time.monotonic(), received
-            require(received == c["total"])
+        def record(received, speed):
+            self.update(j, bytes=received, speed=speed)
+
+        def remember(target):
+            self.update(j, partial=target.name, identity=archive.stamp(target)[:2])
+
+        received = receive(self.api, url, reference, c["total"], path, tick, record, remember)
         while True:
             tick()
             with self.lock:
@@ -284,7 +279,8 @@ class Agent:
         proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
         require(archive.fingerprint(folder) == proof)
         removed = False
-        if self.delete and archive.stamp(path) == original and self.file_hash(path) == digest:
+        if (self.delete and j.get("identity") == original[:2] and archive.stamp(path) == original
+                and self.file_hash(path) == digest and archive.stamp(path) == original):
             try:
                 path.unlink()
                 removed = True
@@ -318,7 +314,7 @@ class Agent:
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in self.approved.items()])
         with self.lock:
-            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started")}
+            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started", "partial", "identity")}
                        for key in list(self.dirty)[:24]]
         if self.ack:
             fields.update(ack=self.ack[0], accepted=self.ack[1])
@@ -355,8 +351,13 @@ class Agent:
         if full:
             self.refresh_profile(result["sources"])
             self.sync_at = time.monotonic() + (5 if self.translations else 120)
-        return .25 if self.ack else 1 if self.dirty or any(
-            v["state"] not in END for v in self.jobs.values()) else 30
+        if self.ack:
+            return .25
+        if self.dirty or any(j["state"] in {"running", "checking", "extracting"} for j in self.jobs.values()):
+            return 1
+        if self.translations:
+            return 5
+        return 12 if any(j["state"] == "paused" for j in self.jobs.values()) else 30
 
 
 def setup(origin):

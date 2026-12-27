@@ -1,0 +1,156 @@
+from pathlib import Path
+import hashlib
+import io
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import windows
+
+
+def makezip(name="paquet/data.txt"):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(name, "Données fictives")
+    return buf.getvalue()
+
+
+class Response(io.BytesIO):
+    def __init__(self, data, status=200, span=None):
+        super().__init__(data)
+        self.status = status
+        self.headers = {"Content-Range": span}
+
+
+class Transport:
+    def __init__(self, data):
+        self.data = data
+        self.digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        self.requests = []
+        self.failure = None
+
+    def resolve(self, cmd):
+        return "fixture", self.digest
+
+    def stream(self, url, offset=0):
+        self.requests.append(offset)
+        if self.failure:
+            if not offset:
+                return Response(self.data[:19])
+            end = len(self.data)
+            if self.failure == "wrong":
+                return Response(self.data[offset:], 206, f"bytes 0-{end-1}/{end}")
+            if self.failure == "reset":
+                return Response(self.data)
+            return Response(self.data[offset:], 206, f"bytes {offset}-{end-1}/{end}")
+        return Response(self.data)
+
+
+class WindowsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.api = Transport(makezip())
+        self.allowed = [{"repo": "demo/atlas"}]
+        self.agent = self.create()
+        self.cmd = dict(repo="demo/atlas", tag="v1", kind="download", release="gh-123",
+                        id=str(uuid.uuid4()), expires=(time.time()+300)*1000,
+                        total=len(self.api.data), file="download.zip", asset=12)
+
+    def create(self):
+        agent = windows.Agent(self.root, self.api, self.allowed)
+        self.addCleanup(agent.db.close)
+        return agent
+
+    def start(self):
+        self.agent.accept(self.cmd)
+        job = self.agent.jobs[self.cmd["id"]]
+        self.agent.update(job, state="running")
+        with patch("transfer7.time.sleep"):
+            self.agent.run_job(job)
+        return job
+
+    def test_disconnect_resume_verified_boundary(self):
+        self.api.failure = "break"
+        job = self.start()
+        self.assertEqual(self.api.requests, [0, 19])
+        self.assertEqual(job["state"], "done")
+        self.assertTrue(job["removed"] and self.agent.valid_folder(job))
+        self.assertEqual(list(self.root.rglob("*.zip")), [])
+
+    def test_missing_digest_no_partial_merge(self):
+        self.api.failure = "break"
+        self.api.digest = None
+        self.assertEqual(self.start()["state"], "error")
+        self.assertEqual(self.api.requests, [0])
+        self.assertEqual(next(self.root.rglob("*.zip")).stat().st_size, 19)
+
+    def test_wrong_range(self):
+        self.api.failure = "wrong"
+        self.assert_failed()
+
+    def test_server_ignores_range(self):
+        self.api.failure = "reset"
+        self.assert_failed()
+
+    def test_corrupt(self):
+        self.api.data = b"x"*len(self.api.data)
+        self.api.digest = None
+        self.assert_failed()
+
+    def test_hash_mismatch(self):
+        self.api.digest = "sha256:"+"0"*64
+        self.assert_failed()
+
+    def test_outside_destination(self):
+        self.api = self.agent.api = Transport(makezip("../outside.txt"))
+        self.cmd["total"] = len(self.api.data)
+        self.assert_failed()
+        self.assertFalse(list(self.root.rglob("outside.txt")))
+
+    def test_space_unavailable(self):
+        with patch.object(windows.archive, "free_space", side_effect=ValueError):
+            self.assertEqual(self.start()["state"], "error")
+        self.assertEqual(self.api.requests, [])
+
+    def test_occupied_destination(self):
+        self.agent.accept(self.cmd)
+        folder = self.agent.folder(self.agent.jobs[self.cmd["id"]])
+        folder.mkdir(parents=True)
+        other = folder / "data.txt"
+        other.write_text("origine")
+        self.assertEqual(self.start()["state"], "error")
+        self.assertEqual(other.read_text(), "origine")
+        self.assertFalse(self.api.requests)
+
+    def test_restart_explicit_retry(self):
+        self.agent.accept(self.cmd)
+        job = self.agent.jobs[self.cmd["id"]]
+        self.agent.update(job, state="running")
+        self.agent.db.close()
+        self.agent = self.create()
+        job = self.agent.jobs[self.cmd["id"]]
+        self.assertEqual(job["state"], "error")
+        retry = dict(self.cmd, id=str(uuid.uuid4()), target=job["id"], kind="retry")
+        self.assertTrue(self.agent.accept(retry))
+        self.assertTrue(self.agent.accept(retry))
+        self.assertEqual(self.start()["state"], "done")
+        self.assertEqual(self.api.requests, [0])
+
+    def test_reject_unauthorized_and_expired(self):
+        for cmd in (dict(self.cmd,repo="demo/autre"),dict(self.cmd, expires=0),dict(self.cmd,file="../test.zip")):
+            with self.assertRaises(ValueError):
+                self.agent.accept(cmd)
+        self.assertEqual(self.agent.jobs, {})
+
+    def assert_failed(self):
+        job = self.start()
+        self.assertEqual(job["state"], "error")
+        self.assertFalse(self.agent.folder(job).exists())
+        self.assertEqual(len(list(self.root.rglob("*.zip"))), 1)

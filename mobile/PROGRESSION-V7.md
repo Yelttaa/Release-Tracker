@@ -12,7 +12,11 @@ Branche exclusive `v7-mobile`. Le profil V7, son agent Windows et son relais de 
 - Correctif de la barre et accord du compteur déployés. WebKit installé simulé sur quatre géométries, Chrome et WebKit tactiles sur quatre tailles, rechargement et gestes validés.
 - Contrôle npm sans vulnérabilité connue signalée. Le test Push cible l’appareil demandeur. Une réponse d’acceptation du service de transport est distincte de la réception sur le téléphone. La fiche de la dernière stable est choisie en priorité.
 - Vérification GitHub du nom, de la taille et de la présence du SHA-256 de l’archive stable. Lecture partielle confirmée par HTTP 206. ZIP synthétique réellement extrait sur Windows dans le test local.
-- Le moteur de résumé V7 traite désormais un titre abrégé de type 2.3 pour 2.3.0. Les quatre fiches donnent des groupes de notes localement. Le contrôle PC en ligne reste à refaire après la mise à jour de l’agent.
+- Le moteur de résumé V7 traite désormais un titre abrégé de type 2.3 pour 2.3.0. Les quatre fiches donnent des groupes de notes localement. Agent V7 de recette mis à jour en dehors de tout transfert. Vérifier la remontée des nouveaux résumés.
+
+- Deuxième déploiement des corrections de notification et de résumé. Le relais authentifié confirme un appareil et un abonnement. La réception physique doit encore être testée.
+- Téléchargement réel dans un profil Windows éphémère, vérification, extraction, contrôle de l’empreinte du contenu, suppression du ZIP et dédoublonnage réussis. Aucun fichier exécuté. La file distante du téléphone reste vierge.
+- Quatorze tests Python réussis, dont les reprises après une rupture, les refus de plage, les contenus corrompus, les collisions et le manque de place.
 
 ## À poursuivre
 
