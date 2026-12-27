@@ -33,6 +33,7 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Révision inattendue' }
       - name: Préparer les dépendances dans un environnement temporaire
+        id: preparation
         shell: pwsh
         run: |
           python -I -m venv .venv
@@ -44,5 +45,6 @@ jobs:
         shell: pwsh
         run: .\.venv\Scripts\python.exe -I -B -X utf8 recette65.py
       - name: Vérifier le registre temporaire et rejouer le démarrage réduit
+        if: "!cancelled() && steps.preparation.outcome == 'success'"
         shell: pwsh
         run: .\.venv\Scripts\python.exe -I -B -X utf8 recette_windows65.py --registre-temporaire

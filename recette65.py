@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import traceback
 import unittest
 
 
@@ -10,6 +11,22 @@ def offline(event,args):
     if event in {"socket.connect","socket.getaddrinfo","socket.sendto","os.startfile",
                  "winreg.SetValue","winreg.DeleteValue"}:
         raise RuntimeError("Accès externe interdit pendant la recette")
+
+
+class Report(unittest.TestResult):
+    def report(self,test,error):
+        frame=traceback.extract_tb(error[2])[-1]
+        # Never include arguments, paths or the exception message.
+        print(f"::error::{test.id()} - {error[0].__name__}, "
+              f"{Path(frame.filename).name} L{frame.lineno} (Python {sys.version_info.minor})")
+
+    def addError(self,test,error):
+        self.report(test,error)
+        super().addError(test,error)
+
+    def addFailure(self,test,error):
+        self.report(test,error)
+        super().addFailure(test,error)
 
 
 def main():
@@ -29,9 +46,9 @@ def main():
             tests=unittest.defaultTestLoader.loadTestsFromNames(
                 ["test_sync65","test_tracker","test_notes","test_runtime65","test_audit"])
             # Report counts and test identifiers only. No payloads or stack traces.
-            result=unittest.TestResult()
+            result=Report()
             tests.run(result)
-            for test,_ in result.failures+result.errors:print("Échec",test.id())
+            for test,_ in result.skipped:print(f"::warning::{test.id()} ignoré")
             print(f"{result.testsRun} tests exécutés, {len(result.skipped)} ignorés.")
             if not result.wasSuccessful() or result.testsRun==0 or (os.name=="nt" and result.skipped):
                 raise SystemExit(1)
