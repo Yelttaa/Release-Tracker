@@ -108,8 +108,7 @@ class Receiver:
         mid=event.get('id')
         if not isinstance(mid,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}',mid): return
         if mid in self.seen: return
-        self.seen.append(mid)
-        self.cursor=mid
+        if not isinstance(event.get('time'),int):return
         now=time.time()
         age=now-event.get('time',0)
         if not -90<=age<(21600 if self.persistent else 90): return
@@ -120,23 +119,40 @@ class Receiver:
         if not link:
             log('Lien refusé : signature, format ou date')
             return
-        if self.persistent:
-            preferences["received"]=list(self.seen)
-            delayed=age>=90 or event["time"]<self.start
-            if delayed:
-                waiting=preferences.get("inbox",[])
-                preferences["inbox"]=(waiting+[[event["time"],payload]])[-25:]
-            save_desktop_settings()
-            if delayed:return
+        delayed=self.persistent and (age>=90 or event["time"]<self.start)
         tick=time.monotonic()
-        while self.opens and tick-self.opens[0]>=10: self.opens.popleft()
+        while self.opens and tick-self.opens[0]>=10:self.opens.popleft()
         if len(self.opens)>=12:
-            log('Limite de 12 ouvertures en 10 secondes')
-            return
+            log("Limite de 12 ouvertures en 10 secondes")
+            if not self.persistent:return
+            delayed=True
+        if not delayed and download:
+            status=enqueue(link)
+            log(status)
+            if not status.startswith(("ZIP ajouté","ZIP déjà")):
+                if not self.persistent:return
+                delayed=True
+        if self.persistent:
+            # Commit the command or its pending confirmation before advancing the ntfy cursor.
+            with profile_lock:
+                previous={key:preferences.get(key) for key in ("received","inbox")}
+                try:
+                    if delayed:
+                        waiting=preferences.get("inbox",[])
+                        if len(waiting)>=100:raise OSError("Confirmations en attente")
+                        preferences["inbox"]=waiting+[[event["time"],payload]]
+                    preferences["received"]=(list(self.seen)+[mid])[-1024:]
+                    save_desktop_settings()
+                except Exception as exc:
+                    for key,old in previous.items():
+                        if old is None:preferences.pop(key,None)
+                        else:preferences[key]=old
+                    raise OSError("Commande non enregistrée") from exc
+        self.seen.append(mid)
+        self.cursor=mid
+        if delayed:return
         self.opens.append(tick)
-        if download:
-            log(enqueue(link))
-            return
+        if download:return
         global last_link
         last_link=link
         try:
@@ -235,7 +251,7 @@ last_scan="Contrôle GitHub en attente"
 cap=1024**3
 completed = {}
 preferences = {}
-profile_lock = threading.Lock()
+profile_lock = threading.RLock()
 download_topic = None
 
 
@@ -321,13 +337,15 @@ def history(strict=False):
 def merge(entries,events,topic):
     rows={row[0]:row for row in entries}
     for event in events:
+        if not isinstance(event,dict):continue
         if event.get("topic")!=topic or event.get("event")!="message": continue
         msg=event.get("message","")
         title=event.get("title","")
         if not isinstance(title,str) or not isinstance(msg,str):continue
-        if title.startswith("[Simulation]") or not ("/releases/tag/" in msg or msg.startswith("Version retirée")
+        if title.startswith(("[Simulation]","[TEST V6.5]","🔔 [TEST V6.5]")) or not ("/releases/tag/" in msg or msg.startswith("Version retirée")
                 or title in ("Dépôt inaccessible","Suivi rétabli","Rappel de mise à jour")): continue
-        if not isinstance(event.get('time'),int) or not event.get('id'): continue
+        if (type(event.get("time")) is not int or not 0<=event["time"]<=time.time()+300
+            or not isinstance(event.get("id"),str) or not re.fullmatch("[a-zA-Z0-9_-]{1,64}",event["id"])):continue
         rows[event['id']]=[event['id'],event['time'],str(title)[:110],msg[:4096]]
     cutoff=time.time()-preferences.get("retention",60)*86400
     return sorted((row for row in rows.values() if row[1]>=cutoff),key=lambda row:row[1])[-10000:]
@@ -459,7 +477,8 @@ def health_worker(topic,stop):
     while not stop.is_set():
         try:
             data=read_url(api_url+"/actions/workflows/tracker.yml/runs?branch=main&per_page=30")
-            runs=data["workflow_runs"]
+            runs=[r for r in data["workflow_runs"] if r.get("display_title") in
+                  (None,"Release Tracker","Release Tracker / Check")]
             if runs and not requested_id and time.monotonic()-requested_at>600:
                 check_state=run_status(runs[0])
             stamp=max((datetime.datetime.fromisoformat(r["updated_at"].replace("Z","+00:00")).timestamp()
@@ -677,7 +696,11 @@ def decode_list(token,topic,dashboard=False):
         raise ValueError()
     stamp=int.from_bytes(raw[1:9],"big")
     packed=windows_cbc(key[16:],raw[9:25],raw[25:-32])
-    rows=json.loads(zlib.decompress(packed))
+    stream=zlib.decompressobj()
+    unpacked=stream.decompress(packed,4*1024*1024)
+    if not stream.eof or stream.unused_data:raise ValueError("Liste invalide")
+    rows=json.loads(unpacked)
+    if not isinstance(rows,list):raise ValueError()
     for row in rows:
         if len(row)!=(4 if dashboard else 3): raise ValueError()
         name,star,active=row[:3]
@@ -702,7 +725,8 @@ def fetch_list(topic,dashboard=False):
     except OSError: pass
     try:
         with build_opener(NoRedirect).open("https://ntfy.sh/"+channel+"/json?poll=1&since=12h",timeout=12) as res:
-            for line in res.read(1024*1024).splitlines():
+            # Keep complete recent snapshots even when the 12 h feed exceeds one MiB.
+            for line in res.read(8*1024*1024).splitlines():
                 try:
                     event=json.loads(line)
                     if event.get("topic")!=channel or event.get("event")!="message": continue

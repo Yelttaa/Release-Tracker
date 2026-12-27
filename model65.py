@@ -1,7 +1,6 @@
 """Données partagées par le client et l’aperçu. Aucun accès implicite au profil."""
 import datetime as dt
 import hashlib
-import json
 import re
 import time
 from pathlib import Path
@@ -103,7 +102,6 @@ def release_archives(rt,name,tag,record):
         url=asset.get("browser_download_url","")
         size=asset.get("size",0)
         if asset.get("state")!="uploaded" or not 0<size<=rt.cap or not rt.safe_archive(name,url):continue
-        from urllib.parse import unquote
         if unquote(url.split("/releases/download/")[-1].rsplit("/",1)[0])==tag:
             choices.append([url,size])
     return choices

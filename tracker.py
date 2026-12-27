@@ -191,7 +191,6 @@ def apply_additions(state, raw, topic, now):
             continue
         if count >= 10:
             break
-        count += 1
         key = name.lower()
         removed = set(state.get("removed", []))
         if ":" in kind:
@@ -236,6 +235,7 @@ def apply_additions(state, raw, topic, now):
                 state["removed"] = sorted(removed - {key})
                 result = ("★ Favori ajouté · " if star else "Dépôt ajouté · ") + name
         result = result.removesuffix(" · " + name)
+        count += 1
         done[nonce] = now
         state.setdefault("add_notices", {})[nonce] = [os.getenv("GITHUB_RUN_ID"), result]
         state["add_receipts"] = {k:v for k,v in done.items() if now-v < DAY}
@@ -389,6 +389,11 @@ def notification_edit(state, key, kind, now):
     elif latest.get("tag") and hashlib.sha256(latest["tag"].encode()).hexdigest() == value:
         if action=="ignore2":
             rule["ignore"] = latest["tag"]
+            if rule.get("reminder",[None,None])[1]==latest["tag"]:
+                rule.pop("reminder",None)
+            waiting=state.get("deferred",{}).get(key,[])
+            if latest.get("url"):
+                waiting[:]=[item for item in waiting if len(item)<3 or item[2]!=latest["url"]]
         elif action=="undo2":
             rule.pop("ignore", None)
         elif action=="remind2":
@@ -530,12 +535,24 @@ def legacy_entry(data, sources, topic, source, rows):
 
 def restore(cipher, repo, cached=None, verify=False):
     old = {}
-    if cached and not verify:
-        if cached.startswith(b"{"):
-            old = json.loads(cached)
-        else:
-            print("Encrypted checkpoint restored.")
-            return json.loads(cipher.decrypt(cached)), {}, False
+    damaged=False
+    if cached is not None and not verify:
+        try:
+            if cached.startswith(b"{"):
+                legacy=json.loads(cached)
+                if not legacy or not all(re.fullmatch("[a-f0-9]{64}",key) and isinstance(v,dict)
+                                         and "start" in v and "seen" in v for key,v in legacy.items()):
+                    raise ValueError()
+                old=legacy
+            else:
+                checkpoint=json.loads(cipher.decrypt(cached))
+                if checkpoint.get("schema")!=2 or not isinstance(checkpoint.get("sources"),dict):
+                    raise ValueError()
+                print("Encrypted checkpoint restored.")
+                return checkpoint, {}, False
+        except (InvalidToken,ValueError,TypeError,AttributeError):
+            damaged=True
+            print("::warning::Checkpoint unreadable. Checking encrypted backup.")
     info = get(f"{repo}/actions/artifacts?name={BACKUP}&per_page=30")
     choices = [a for a in info["artifacts"] if not a["expired"] and a["name"] == BACKUP]
     if choices:
@@ -545,9 +562,11 @@ def restore(cipher, repo, cached=None, verify=False):
             if archive.getinfo(FILE.name).file_size > 3_000_000:
                 raise ValueError()
             data = json.loads(cipher.decrypt(archive.read(FILE.name)))
+            if data.get("schema")!=2 or not isinstance(data.get("sources"),dict):
+                raise ValueError("Invalid backup")
             print("Encrypted backup verified.")
             return data, {}, True
-    if verify:
+    if verify or damaged:
         raise ValueError()
     return {"schema": 2, "sources": {}, "history": []}, old, False
 
@@ -587,9 +606,14 @@ def report(state, now, daily=False):
         state["digest_at"] = now
 
 
+def monitoring_runs(runs):
+    # Older workflows did not give each mode a distinct title.
+    return [r for r in runs if r.get("display_title") in (None,"Release Tracker","Release Tracker / Check")]
+
+
 def check_gap(state, now, repo):
     try:
-        runs = get(repo + "/actions/workflows/tracker.yml/runs?status=success&per_page=5")["workflow_runs"]
+        runs = monitoring_runs(get(repo + "/actions/workflows/tracker.yml/runs?branch=main&status=success&per_page=30")["workflow_runs"])
         if not runs:
             return
         last = max(int(datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")).timestamp()) for r in runs)
@@ -626,18 +650,30 @@ def run():
     if mode == "History":
         report(state, now)
         return
+    if mode == "Test":
+        active,_=combined(env["WATCH_LIST"],state)
+        reachable=0
+        for source in active:
+            try:reachable+=int(isinstance(get(source+"/releases?per_page=100"),list))
+            except Exception:continue
+        push("[Simulation] [TEST V6.5] Release Tracker",f"Test d’accès · {reachable}/{len(active)} dépôts accessibles.")
+        if reachable!=len(active):raise SystemExit("Some sources unavailable during test.")
+        return
+    if mode!="Check":raise ValueError("Unknown mode")
+    errors=0
     before = json.dumps(state, sort_keys=True)
     if mode == "Check" and env.get("ACCEPT_ADDITIONS") == "true":
         state.pop("add_notices", None)
         try:
             apply_additions(state, env["WATCH_LIST"], topic, now)
         except Exception:
+            errors += 1
             print("::warning::Could not process additions. Regular checks continue.")
     sources, favorites = combined(env["WATCH_LIST"], state)
     inactive = (set(state.get("notifications", {})) | set(state.get("deferred", {}))) - {s.lower() for s in sources}
     for key in inactive:
         clear_pending(state, key)
-    total = available = errors = empty = 0
+    total = available = empty = 0
     for i, source in enumerate(sources, 1):
         name = names.get(source.lower()) or source.split("/")[1]
         try:
@@ -645,6 +681,7 @@ def run():
             if not isinstance(rows, list):
                 raise ValueError()
         except Exception:
+            errors += 1
             print(f"::warning::Source {i} unavailable.")
             try:
                 unavailable(state, source, name, schedule_notifications(state,source,now,push))
@@ -670,8 +707,6 @@ def run():
             confirm_schedule(state, available, repo)
             if mode == "Check" and env.get("GITHUB_RUN_ID"):
                 check_gap(state, now, repo)
-        if mode == "Test":
-            push("Release Tracker", f"Test réussi · {available}/{len(sources)} dépôts accessibles.")
         if (env.get("DAILY_DIGEST") or "true").lower() == "true":
             local = datetime.fromtimestamp(now, PARIS)
             prev = datetime.fromtimestamp(state.get("digest_at", 0), PARIS)
@@ -685,10 +720,8 @@ def run():
             publish_list(env["WATCH_LIST"], state, topic, now)
             publish_list(env["WATCH_LIST"], state, topic, now, dashboard=True)
         except Exception:
+            errors += 1
             print("::warning::Desktop list sync delayed. Will retry.")
-    if sources and not available:
-        errors += 1
-        print("::warning::No sources reachable during this run.")
     if recovered or old or before != json.dumps(state, sort_keys=True):
         FILE.write_bytes(cipher.encrypt(json.dumps(state, sort_keys=True).encode()))
         with open(env["GITHUB_OUTPUT"], "a") as out:

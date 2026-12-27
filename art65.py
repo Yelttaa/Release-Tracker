@@ -1,7 +1,6 @@
 """Icônes vectorielles et composants communs de Release Tracker."""
 from functools import lru_cache
-import math
-from PySide6.QtCore import Qt, QRectF, QPointF, QSize, QByteArray, QVariantAnimation, QTimer
+from PySide6.QtCore import Qt, QPointF, QSize, QByteArray
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPainter, QPen, QLinearGradient, QPainterPath, QFont
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,

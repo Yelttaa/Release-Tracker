@@ -1,6 +1,5 @@
 """Tests V6.5 isolés. Aucune connexion au profil installé."""
 import io
-import json
 import os
 import tempfile
 import threading

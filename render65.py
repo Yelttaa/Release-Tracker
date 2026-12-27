@@ -11,10 +11,12 @@ from pathlib import Path
 from unittest.mock import patch
 import Receiver as rt
 from desktop65 import Window,application,Qt,QTimer,QApplication
-from PySide6.QtGui import QPixmap,QPainter,QColor
+from PySide6.QtGui import QPixmap,QPainter,QColor,QFontMetrics
 
 app=application()
 assert app.platformName()=="offscreen"
+metrics=QFontMetrics(app.font())
+assert all(metrics.inFontUcs4(ord(letter)) for letter in "Dépôt à vérifier")
 out=Path("preview65")
 out.mkdir(exist_ok=True)
 pages=[int(v) for v in sys.argv[1:]] or list(range(9))
@@ -42,6 +44,9 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
             if dlg is None:return
             try:
                 assert dlg.testAttribute(Qt.WA_DontShowOnScreen)
+                if name in ("ajout","journal"):
+                    from PySide6.QtWidgets import QPlainTextEdit
+                    assert dlg.findChild(QPlainTextEdit).height()>=140
                 if inspect:inspect()
                 else:screenshot(dlg,name)
                 checked.append(True)

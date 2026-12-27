@@ -1,5 +1,4 @@
 """Atelier local explicitement démarré. Un seul rendu visible, validation hors processus."""
-import hashlib
 import importlib
 import json
 from pathlib import Path

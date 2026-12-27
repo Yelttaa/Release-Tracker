@@ -107,6 +107,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_encrypted_recovery(self):
         self.scan(release(1))
+        self.state["schema"]=2
         cipher = Fernet(Fernet.generate_key())
         encrypted = cipher.encrypt(json.dumps(self.state).encode())
         self.assertNotIn(b"x/a", encrypted)
@@ -476,6 +477,7 @@ class AdditionTests(unittest.TestCase):
         config={"WATCH_LIST":self.raw,"GITHUB_RUN_ID":"321","STATE_KEY":os.urandom(32).hex(),"GITHUB_REPOSITORY":"unit/watch"}
         with patch.dict(os.environ,config),tempfile.TemporaryDirectory() as d,patch.object(t,"FILE",Path(d)/"encrypted"),patch.object(t,"push") as p:
             self.process(self.msg)
+            self.state.update(schema=2,sources={})
             cipher=Fernet(t.base64.urlsafe_b64encode(bytes.fromhex(config["STATE_KEY"])))
             t.FILE.write_bytes(cipher.encrypt(json.dumps(self.state).encode()))
             self.assertNotIn(self.sender.encode(),t.FILE.read_bytes())

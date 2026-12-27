@@ -1,6 +1,5 @@
 """Lancer l’atelier uniquement dans un clone de développement de confiance."""
 from pathlib import Path
-import os
 import queue
 import subprocess
 import sys

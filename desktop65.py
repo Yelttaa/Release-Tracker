@@ -1,28 +1,26 @@
 """Client Qt chargé à la demande. Les travailleurs ne touchent jamais aux widgets."""
-import datetime as dt
 import hashlib
 import json
 import os
 import queue
 import re
 import sys
-import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote
 from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import (Qt, QTimer, QSize, QByteArray, QEasingCurve, QPropertyAnimation,
                             QLocale, QLibraryInfo, QTranslator, QSettings, QStandardPaths)
-from PySide6.QtGui import (QColor, QPixmap, QIcon, QKeySequence, QShortcut, QTextDocument,
-                           QImageReader, QCursor)
-from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QLabel,QHBoxLayout,QVBoxLayout,
-    QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDialog,
+from PySide6.QtGui import (QColor, QPixmap, QKeySequence, QShortcut)
+from PySide6.QtWidgets import (QApplication,QMainWindow,QLabel,QVBoxLayout,
+    QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDialog,
     QFileDialog,QMessageBox,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,
     QMenu,QProgressBar,QTextBrowser,QTabWidget,QCheckBox,QGraphicsOpacityEffect,QInputDialog,
-    QButtonGroup,QSizePolicy,QColorDialog,QSplitter)
+    QColorDialog)
+from shiboken6 import isValid
 import model65 as model
 import archives65 as az
-from art65 import (Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,COLORS,INK,DIM,CARD,BG)
+from art65 import (Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,COLORS,INK,DIM)
 
 PAGES=["Vue d’ensemble","Mes dépôts","Mises à jour","Téléchargements","Notifications",
        "Historique","Sauvegardes","Statistiques","Paramètres"]
@@ -40,6 +38,12 @@ def application():
     if not app:
         QLocale.setDefault(QLocale("fr_FR"))
         app=QApplication([sys.argv[0]])
+        if app.platformName()=="offscreen" and sys.platform=="win32":
+            # The offscreen backend can start without the Windows font database.
+            from PySide6.QtGui import QFontDatabase,QFont
+            for name in ("segoeui","seguisb","segoeuib","seguiemj","seguisym"):
+                QFontDatabase.addApplicationFont(str(Path(os.environ["SystemRoot"])/"Fonts"/(name+".ttf")))
+            app.setFont(QFont("Segoe UI",10))
         app.setQuitOnLastWindowClosed(False)
         app.setWindowIcon(icon("logo"))
         app.translator=QTranslator(app)
@@ -269,6 +273,8 @@ class Window(QMainWindow):
         if not self.demo and now>=self.refresh_at and not self.pending.intersection({"sync","edit"}):
             self.refresh()
         self.update_status()
+        if not self.demo and self.page==4 and self.inbox_count!=len(self.cfg.get("inbox",[])):
+            self.navigate(4)
         if self.demo and self.sim:self.animate_jobs()
         if self.page==3:self.draw_jobs()
 
@@ -541,7 +547,7 @@ class Window(QMainWindow):
         center,h=line(True,15)
         h.addWidget(self.trend(),2)
         card=Card(lambda:self.navigate(8))
-        issues=[] if self.demo else model.diagnostics(self.rows,self.stamp,time.time())
+        issues=[] if self.demo else self.rt.diagnostics(self.rows,self.stamp,time.time())
         bar,b=line(True)
         bar.setMinimumHeight(32)
         b.addWidget(glyph("pulse",self.accent))
@@ -640,7 +646,8 @@ class Window(QMainWindow):
                     if value:flag.unlink(missing_ok=True)
                     else:flag.touch()
                 store(key,value)
-            add(title,hint,Switch(self.cfg.get(key,default),action,self.accent))
+            initial=default if key in ("startup","auto_update") else self.cfg.get(key,default)
+            add(title,hint,Switch(initial,action,self.accent))
         def simulation():
             self.say("Simulation locale • aucune communication externe")
         def task(fn):
@@ -724,10 +731,12 @@ class Window(QMainWindow):
         area.addStretch()
 
     def compatible(self):
-        return bool(self.rows) and all(row[3].get("protocol")==65 for row in self.rows if row[0].lower() not in self.edits)
+        rows=[r for r in self.rows if r[0].lower() not in self.edits]
+        return bool(rows) and -300<=time.time()-self.stamp<2700 and all(r[3].get("protocol")==65 for r in rows)
 
     def show_log(self):
         dlg,v=self.dialog("Journal du client",720)
+        dlg.resize(720,min(480,self.height()-40))
         display=QPlainTextEdit()
         display.setReadOnly(True)
         journal=self.rt.journal
@@ -945,6 +954,7 @@ class Window(QMainWindow):
 
     def dialog(self,title,width=505):
         box=QDialog(self)
+        box.finished.connect(box.deleteLater)
         if self.testAttribute(Qt.WA_DontShowOnScreen):box.setAttribute(Qt.WA_DontShowOnScreen,True)
         box.setWindowTitle(title)
         box.resize(width,100)
@@ -973,8 +983,10 @@ class Window(QMainWindow):
 
     def add(self):
         dialog,v=self.dialog("Ajouter des dépôts")
+        dialog.resize(520,min(430,self.height()-40))
         v.addWidget(text("Une URL GitHub ou une paire propriétaire/dépôt par ligne.",13,DIM))
         field=QPlainTextEdit()
+        field.setStyleSheet("min-height:140px")
         field.setPlaceholderText("propriétaire/dépôt")
         v.addWidget(field)
         star=QCheckBox("Ajouter aux favoris")
@@ -1121,7 +1133,7 @@ class Window(QMainWindow):
         h.addWidget(dl)
         v.addWidget(actions)
         def show(data):
-            if not dlg.isVisible():return
+            if not isValid(dlg) or not dlg.isVisible():return
             description,releases=data
             desc.setText(compact(description,250))
             if not releases:
@@ -1400,6 +1412,8 @@ class Window(QMainWindow):
             progress.setValue(pct)
             eta=f"{max(0,int((total-done)/speed))} s" if speed else "—"
             detail.setText(f"{pct} %    •    {size_text(done)} / {size_text(total)}    •    {speed/1048576:.1f} Mo/s    •    Temps restant {eta}")
+            if j.get("pause") and j.get("integrity") not in (None,"En attente"):
+                detail.setText(detail.text()+"    •    "+j["integrity"])
 
     def mark_all(self):
         self.read={a[0] for a in self.alerts}
@@ -1469,6 +1483,7 @@ class Window(QMainWindow):
             self.canvas.addWidget(bar)
             if self.sample<3:return self.phone_samples()
         self.events=self.history_rows()
+        self.inbox_count=len(self.cfg.get("inbox",[]))
         if self.cfg.get("inbox") and not self.demo and self.page==4:
             self.canvas.addWidget(button(f"Commandes en attente   •   {len(self.cfg['inbox'])}",self.inbox,"device","main"))
         bar,h=line(True,7)
@@ -1558,7 +1573,10 @@ class Window(QMainWindow):
             h.addWidget(status)
             v.addWidget(bar)
             def available(choices):
-                if not dlg.isVisible() and not self.demo:return
+                if not isValid(dlg) or (not dlg.isVisible() and not self.demo):return
+                if choices is None:
+                    status.setText("ZIP non vérifié")
+                    return
                 status.hide()
                 if not choices:return
                 def download():
@@ -1568,8 +1586,10 @@ class Window(QMainWindow):
             if self.demo:available(model.archive_options(self.rt,row) if row else [])
             else:
                 def fetch():
-                    data=self.rt.read_url("https://api.github.com/repos/"+name+"/releases/tags/"+self.rt.quote(tag,safe=""),2000000)
-                    return model.release_archives(self.rt,name,tag,data)
+                    try:
+                        data=self.rt.read_url("https://api.github.com/repos/"+name+"/releases/tags/"+self.rt.quote(tag,safe=""),2000000)
+                        return model.release_archives(self.rt,name,tag,data)
+                    except (OSError,ValueError,TypeError,AttributeError):return None
                 self.submit("archives-"+str(id(dlg)),fetch,available)
         dlg.exec()
 
@@ -1585,6 +1605,7 @@ class Window(QMainWindow):
 
     def inbox(self):
         if self.demo:return
+        if not self.cfg.get("inbox"):return
         item=self.cfg["inbox"][0]
         payload=item[1]
         download=payload.startswith("zip1|")
@@ -1598,8 +1619,14 @@ class Window(QMainWindow):
                 if download:
                     if not self.rt.enqueue(url).startswith("ZIP"):return self.say("File indisponible.")
                 else:self.open_url(url)
-        self.cfg["inbox"]=[r for r in self.cfg["inbox"] if r!=item]
-        self.save()
+        with self.rt.profile_lock:
+            waiting=self.cfg["inbox"]
+            if not waiting or waiting[0]!=item:return
+            self.cfg["inbox"]=waiting[1:]
+            try:self.save()
+            except OSError:
+                self.cfg["inbox"]=waiting
+                return self.say("Confirmation non enregistrée.")
         self.navigate(4)
 
     def stats(self):
