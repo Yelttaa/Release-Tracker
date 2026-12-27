@@ -142,7 +142,7 @@ export function sheet(s,type,key,offline){
     }
     case 'connection':return ['Connexion du PC',panel(
       field('Appareil',s.demo?'PC Windows simulé':s.machine)+field('État',pcLabel(s,offline))+
-      field('Dernière connexion',s.demo&&s.pc?'Maintenant':s.seen?date(s.seen):'—')+
+      field('Dernière connexion',s.pc&&!offline?'Maintenant':s.seen?date(s.seen):'—')+
       field('Version Windows',s.demo?'Simulation':s.version)+
       field('Synchronisation',s.synced?date(s.synced):s.demo?date(s.last):'—')+
       field('Transferts actifs',String(s.jobs.filter(active).length))+

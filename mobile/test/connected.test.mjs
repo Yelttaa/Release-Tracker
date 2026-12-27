@@ -279,3 +279,16 @@ test('Les notes vides ou non interprétables ne bloquent pas les autres traducti
   assert.ok(t.state().repos[0].releases[0].original)
   assert.equal(t.state().repos[0].releases[0].translated,undefined)
 })
+
+test('Le moniteur respecte le cache conditionnel et les limitations de GitHub',async()=>{
+  const cache={}
+  await scanSource('demo/atlas',async()=>Response.json([],{headers:{ETag:'"essai"'}}),cache)
+  const data=await scanSource('demo/atlas',async(_,init)=>{
+    assert.equal(init.headers['If-None-Match'],'"essai"')
+    return new Response(null,{status:304})
+  },cache)
+  assert.equal(data,null)
+  const now=Date.now()
+  await assert.rejects(scanSource('demo/atlas',async()=>new Response(null,{status:429,headers:{'Retry-After':'3600'}}),cache))
+  assert.ok(cache.wait>=now+3600000)
+})

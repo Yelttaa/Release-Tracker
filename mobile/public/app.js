@@ -196,7 +196,7 @@ function plan(){
 async function sync(force=false){
   const seq=++sequence
   try{
-    const answer=await request('state',null,state&&!offline?etag:'')
+    const answer=await request('state',null,state&&!offline&&!force?etag:'')
     if(seq!==sequence)return false
     lastSync=Date.now();failures=0
     if(!answer.same&&(force||!state||state.prefs.sync||offline)){

@@ -2,19 +2,40 @@ import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Miniflare} from 'miniflare'
-import {randomBytes,randomUUID} from 'node:crypto'
+import {randomBytes,randomUUID,createECDH} from 'node:crypto'
+import {generateVAPIDKeys} from 'web-push'
 import {chromium} from 'playwright'
 import {hash} from '../connected.mjs'
 
 test('Worker SQLite local • fermeture par défaut et appairage concurrent à usage unique',async t=>{
   const origin='https://tracker.example.invalid'
   const token=randomBytes(32).toString('base64url')
+  const keys=generateVAPIDKeys()
+  // Le module de test intercepte toutes les sorties. Aucun accès au réseau réel.
+  const network=`
+    const fetch=async (url,options)=>{
+      const address=new URL(url)
+      if(address.host==='api.github.com'&&address.pathname==='/repos/sample/project/releases'){
+        return Response.json([{id:701,tag_name:'v1.0',body:'Test',published_at:new Date().toISOString(),assets:[]}])
+      }
+      if(address.host==='web.push.apple.com'){
+        const h=new Headers(options.headers)
+        const bytes=new Uint8Array(options.body)
+        if(options.method.toUpperCase()==='POST'&&h.get('content-encoding')==='aes128gcm'&&
+           h.has('authorization')&&bytes.length>100&&bytes.length<=4096&&!new TextDecoder().decode(bytes).includes('gh-701')){
+          return new Response(null,{status:201})
+        }
+      }
+      return new Response(null,{status:404})
+    }
+  `
   const mf=new Miniflare({workers:[{config:{
     name:'relay',compatibilityDate:'2026-03-01',compatibilityFlags:['nodejs_compat'],
-    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:readFileSync('.local/build/worker.js','utf8')}}},
+    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:network+readFileSync('.local/build/worker.js','utf8')}}},
     exports:{PrivateRelay:{type:'durable-object',storage:'sqlite'}},
     env:{RELAY:{type:'durable-object',worker:'relay',exportName:'PrivateRelay'},
-      PUBLIC_ORIGIN:{type:'text',value:origin},PC_HASH:{type:'text',value:hash(token)}}
+      VAPID_PUBLIC:{type:'text',value:keys.publicKey},VAPID_PRIVATE:{type:'text',value:keys.privateKey},
+      VAPID_SUBJECT:{type:'text',value:origin},PUBLIC_ORIGIN:{type:'text',value:origin},PC_HASH:{type:'text',value:hash(token)}}
   }}]})
   t.after(()=>mf.dispose())
   const call=(path,data,cookie='',headers={})=>mf.dispatchFetch(origin+'/api/'+path,{
@@ -37,6 +58,30 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
   assert.equal(s.repos[0].star,true)
   assert.equal(s.live,true)
   assert.equal((await call('state',null,cookie,{'if-none-match':resp.headers.get('etag')})).status,304)
+  await pc({op:'poll'})
+  assert.equal((await call('state',null,cookie,{'if-none-match':resp.headers.get('etag')})).status,304)
+  const until=async predicate=>{
+    for(let i=0;i<55;i++){
+      const state=await (await call('state',null,cookie)).json()
+      if(predicate(state))return state
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
+    assert.fail('Le relais n’a pas confirmé le résultat attendu')
+  }
+  assert.equal((await call('action',sign({kind:'check'}),cookie)).status,200)
+  const monitored=await until(s=>s.monitor==='Active')
+  assert.equal(monitored.repos[0].releases[0].id,'gh-701')
+  assert.equal(monitored.notices.length,0)
+  assert.equal((await call('action',sign({kind:'check'}),cookie)).status,429)
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  const subscription={endpoint:'https://web.push.apple.com/'+randomBytes(20).toString('base64url'),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
+  assert.equal((await call('action',sign({kind:'subscribe',value:subscription}),cookie)).status,200)
+  assert.equal((await call('action',sign({kind:'test',target:'gh-701'}),cookie)).status,200)
+  const delivered=await until(s=>s.delivery)
+  assert.equal(delivered.delivery.status,'accepted')
+  assert.equal((await (await pc({op:'status'})).json()).push,0)
   for(const kind of ['pc','pair','publish','exec']){
     assert.equal((await call('action',sign({kind}),cookie)).status,403)
   }

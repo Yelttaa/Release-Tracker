@@ -120,13 +120,24 @@ export function mergeFeed(s,r,items,now){
   for(const entry of items.slice(0,4).reverse())recordRelease(s,r,entry,now,first)
   r.scanned=true
 }
-export async function scanSource(repo,send=fetch){
+export async function scanSource(repo,send=fetch,cache={}){
   need(namePattern.test(repo))
   const res=await send('https://api.github.com/repos/'+repo+'/releases?per_page=4',{
-    headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile'},
+    headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
+      ...(cache.tag?{'If-None-Match':cache.tag}:{})},
     redirect:'error',signal:AbortSignal.timeout(9000)})
-  if(!res.ok)throw new Problem('Source indisponible',res.status)
+  if(res.status===304&&cache.tag)return null
+  if(!res.ok){
+    const limit=Number(res.headers.get('x-ratelimit-reset'))*1000
+    const delay=Number(res.headers.get('retry-after'))*1000
+    if([403,429].includes(res.status)&&(res.headers.get('x-ratelimit-remaining')==='0'||delay>0||res.status===429)){
+      cache.wait=Math.max(Date.now()+60000,limit||0,Date.now()+(delay||0))
+    }
+    throw new Problem('Source indisponible',res.status)
+  }
   const list=await res.json()
+  const tag=res.headers.get('etag')
+  cache.tag=short(tag,200)?tag:null
   need(Array.isArray(list))
   return list.filter(item=>item&&!item.draft).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))
 }
@@ -331,7 +342,10 @@ export function answer(data,req){
   const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
   if(cookie||data.exit)headers['Set-Cookie']='__Host-rt7='+(cookie||'')+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(cookie?month/1000:0)
   if(req.method==='GET'){
-    headers.ETag='"'+hash(JSON.stringify(result))+'"'
+    // Une pulsation du PC ne modifie pas l’interface tant qu’il reste en ligne.
+    // L’heure réelle reste disponible dès le changement d’état et sur une lecture complète.
+    const snapshot=result.pc?{...result,seen:0}:result
+    headers.ETag='W/"'+hash(JSON.stringify(snapshot))+'"'
     if(req.headers.get('if-none-match')===headers.ETag)return new Response(null,{status:304,headers})
   }
   return Response.json(result,{headers})

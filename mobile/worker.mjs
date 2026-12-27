@@ -38,9 +38,13 @@ export class PrivateRelay extends DurableObject{
   }
   schedule(db){
     const next=Math.max(Date.now()+250,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due)))
-    if(Number.isFinite(next))this.ctx.waitUntil(this.ctx.storage.setAlarm(next))
+    // Un lecteur fréquent ne doit jamais repousser l’alarme qui livre une notification.
+    if(!Number.isFinite(next)||this.alarmAt&&this.alarmAt<=next)return
+    this.alarmAt=next
+    this.ctx.waitUntil(this.ctx.storage.setAlarm(next).catch(()=>{this.alarmAt=0}))
   }
   async alarm(){
+    this.alarmAt=0
     // Le réseau reste en dehors de la mutation. Une réservation bornée évite deux envois concurrents.
     const batch=this.update((db,now)=>{
       advance(db,now)
@@ -72,34 +76,48 @@ export class PrivateRelay extends DurableObject{
     const repos=this.update((db,now)=>{
       advance(db,now)
       if(db.scanning>now)return
+      if(db.throttled>now){
+        db.s.monitor='Quota GitHub temporairement atteint'
+        db.s.next=Math.ceil(db.throttled/intervals)*intervals
+        return
+      }
       db.scanning=now+120000
       db.s.monitor='Contrôle en cours'
-      return db.s.repos.filter(r=>r.active)
+      return db.s.repos.filter(r=>r.active).map(r=>({id:r.id,owner:r.owner,slug:r.slug,avatar:r.avatar,tag:db.etags?.[r.id]}))
     })
     if(!repos)return
-    let failures=0,reason=''
+    let failures=0,reason='',throttled=0
     const results=[]
-    for(let i=0;i<repos.length;i+=4){
+    for(let i=0;i<repos.length&&!throttled;i+=4){
       await Promise.all(repos.slice(i,i+4).map(async r=>{
+        const cache={tag:r.tag}
         try{
-          const data=await scanSource(r.owner+'/'+r.slug)
+          const data=await scanSource(r.owner+'/'+r.slug,fetch,cache)
           const avatar=r.avatar||await ownerId(r.owner).catch(()=>null)
-          results.push({id:r.id,avatar,data})
-        }catch(e){failures++;reason=e.status?' · HTTP '+e.status:' · réseau'}
+          results.push({id:r.id,avatar,data,tag:cache.tag})
+        }catch(e){failures++;throttled=Math.max(throttled,cache.wait||0);reason=e.status?' · HTTP '+e.status:' · réseau'}
       }))
     }
     this.update((db,now)=>{
       const s=db.s
+      db.throttled=throttled
+      db.etags??={}
       for(const row of results){
         const r=s.repos.find(r=>r.active&&r.id===row.id)
         if(!r)continue
         if(row.avatar)r.avatar=row.avatar
-        else avatarId(s,r,row.data[0])
+        if(!row.data)continue
+        db.etags[r.id]=row.tag
+        if(!r.avatar)avatarId(s,r,row.data[0])
         mergeFeed(s,r,row.data,now)
       }
       s.next=(Math.floor(now/intervals)+1)*intervals
       if(!failures&&repos.length)s.last=now
       s.monitor=failures?'Sources indisponibles · '+failures+reason:repos.length?'Active':'Aucun dépôt'
+      if(throttled){
+        s.monitor='Quota GitHub temporairement atteint'
+        s.next=Math.max(s.next,Math.ceil(throttled/intervals)*intervals)
+      }
       db.scanning=0
     })
   }
