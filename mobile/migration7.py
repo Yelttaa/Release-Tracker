@@ -191,10 +191,12 @@ def audit(data, proof):
     except Exception:
         history=[]
         errors+=1
-    if "earlier" not in data and history:
+    if "earlierMarkers" not in data and history:
         previous=[row for row in history if row[1]*1000<data["start"]]
         sample=releases6(previous,dict(data,start=0))
-        data["earlier"]=report.earlier_texts(rows,previous,sample)
+        labels,markers=report.earlier_texts(rows,previous,sample)
+        if "earlier" not in data or len(labels)>=len(data["earlier"]):
+            data["earlier"],data["earlierMarkers"]=labels,markers
     alerts=releases6(history,data)
     data["history"].update(alerts)
     report.texts(data,rows,info,history,alerts)

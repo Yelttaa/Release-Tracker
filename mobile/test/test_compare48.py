@@ -53,7 +53,34 @@ class ComparisonTests(unittest.TestCase):
     def test_history_does_not_inflate_current_counts(self):
         rows=[dict(repo="demo/atlas",summaries=[dict(tag="v1",text="Correction",ready=True)])]
         hist=[("a",1,"","État\n\nCorrection"),("b",2,"","État\n\nCorrection")]
-        self.assertEqual(report.earlier_texts(rows,hist,{k:["demo/atlas","v1"] for k in "ab"}),["same"])
+        labels,markers=report.earlier_texts(rows,hist,{k:["demo/atlas","v1"] for k in "ab"})
+        self.assertEqual(labels,["same"])
+        self.assertEqual(markers,[dict(overlap=100)])
+
+    def test_numeric_and_filename_differences_are_anonymous(self):
+        same=report.markers("• Modifiez example.ini en v2.1","Modifier EXAMPLE.ini en v2.1")
+        self.assertTrue(same["files"] and same["numbers"])
+        diff=report.markers("Conserver example.ini en v2.1","Garder backup.ini en v2.3")
+        self.assertFalse(diff["files"] or diff["numbers"])
+        text=report.describe_markers([same,diff])
+        self.assertNotIn(".ini",text)
+        self.assertNotIn("v2.",text)
+        self.assertEqual(text.count("1 sur 2"),2)
+
+    def test_extract_limit_in_javascript_units_is_not_a_lost_filename(self):
+        truncated=report.markers("Conserver example.ini","📦"+"a"*1798)
+        self.assertEqual(truncated,{"limited":True})
+        self.assertNotIn("Écarts",report.describe_markers([truncated]))
+        self.assertEqual(report.markers("","Exemple"),{})
+
+    def test_history_loss_does_not_remove_measurements(self):
+        data={}
+        repo=dict(repo="demo/atlas",latest="v1",summaries=[dict(tag="v1",text="Version 2",ready=True)])
+        hist=[("a",1,"","État\n\nVersion 2")]
+        alerts={"a":["demo/atlas","v1"]}
+        report.texts(data,[repo],{},hist,alerts)
+        report.texts(data,[],{},hist,alerts)
+        self.assertEqual(data["markers"]["a"],{"numbers":True,"overlap":100})
 
     def test_report_contains_no_repositories_or_raw_messages(self):
         proof=dict(events=[],checks=[],overflow=False)

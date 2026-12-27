@@ -1,6 +1,7 @@
 """Mesures comparables V6 et V7. Le compte rendu produit ne contient que des agrégats."""
 from collections import defaultdict
 from datetime import datetime
+from difflib import SequenceMatcher
 import hashlib
 import json
 import math
@@ -96,6 +97,41 @@ def translation(a,b,clipped=False):
     return "different"
 
 
+def markers(a,b):
+    # Le relais borne l’extrait en unités UTF-16 JavaScript. Un texte à la limite
+    # ne permet pas de déduire qu'une référence de fin a disparu de la traduction.
+    if len(b.encode("utf-16-le",errors="surrogatepass"))>=3600:
+        return {"limited":True}
+    left,right=normal(a).split(),normal(b).split()
+    if not left or not right:
+        return {}
+    result={"overlap":round(100*SequenceMatcher(None,left,right,autojunk=False).ratio())}
+    patterns={"numbers":r"\d+(?:[.,]\d+)*%?",
+              "files":r"\b[\w.-]+\.(?:dll|ini|txt|json|zip|xml|cfg|exe|toml|yaml|yml|log|csv|lua|dat)\b"}
+    for key,pattern in patterns.items():
+        first,second=(sorted(re.findall(pattern,s.casefold())) for s in (a,b))
+        if first or second:
+            result[key]=first==second
+    return result
+
+
+def describe_markers(rows):
+    scores=[r["overlap"] for r in rows if "overlap" in r]
+    limited=sum(bool(r.get("limited")) for r in rows)
+    if not scores and not limited:
+        return "Aucune paire disponible pour comparer les repères techniques."
+    parts=[]
+    if scores:
+        parts.append(f"{len(scores)} paire(s) comparée(s), similarité des suites de mots de {min(scores)} à {max(scores)} %.")
+        for field,label in (("numbers","chiffres"),("files","noms de fichiers reconnus")):
+            matches=[r[field] for r in rows if field in r]
+            if matches:
+                parts.append(f"Écarts sur les {label} — {matches.count(False)} sur {len(matches)}.")
+    if limited:
+        parts.append(f"{limited} extrait(s) à la limite de lecture exclus de cette analyse.")
+    return " ".join(parts)
+
+
 def texts(data, sources, meta, history, alerts):
     latest=[]
     for r in sources:
@@ -115,9 +151,11 @@ def texts(data, sources, meta, history, alerts):
         times[key]=when*1000
         repo,tag=alerts[key]
         match=next((x for x in by_repo.get(repo,[]) if x["tag"]==tag and x["ready"]),{})
-        result=translation(text6(body),match.get("text",""))
+        a,b=text6(body),match.get("text","")
+        result=translation(a,b)
         if result!="absent" or key not in pairs:
             pairs[key]=result
+            data.setdefault("markers",{})[key]=markers(a,b)
 
 
 def earlier_texts(sources, history, alerts):
@@ -128,8 +166,9 @@ def earlier_texts(sources, history, alerts):
     for key,_,_,body in history:
         if key in alerts and tuple(alerts[key]) in items:
             k=tuple(alerts[key])
-            pairs[k]=translation(text6(body),items[k])
-    return list(pairs.values())
+            a,b=text6(body),items[k]
+            pairs[k]=translation(a,b),markers(a,b)
+    return [label for label,_ in pairs.values()],[m for _,m in pairs.values()]
 
 
 def delays(data,proof):
@@ -215,7 +254,10 @@ def report(data,proof,now):
          "## Traductions",
          "Dernières versions communes au relevé — "+wording(data.get("latestTexts",[]))+".",
          "Échantillon historique commun, exclu des compteurs de la campagne — "+wording(data.get("earlier",[]))+".",
+         describe_markers(data.get("earlierMarkers",[])),
          "Nouvelles alertes V6 et fiches V7 — "+wording(list(data.get("pairs",{}).values()))+".",
+         describe_markers(list(data.get("markers",{}).values())),
+         "La similarité porte sur les mots dans leur ordre d’apparition. Ce pourcentage ne mesure pas la qualité de la traduction. Les chiffres et les noms de fichiers reconnus sont comparés séparément sur les paires qui en contiennent.",
          "Comparaison des textes disponibles sans les icônes de présentation. Le catalogue V6 est limité à 650 caractères et peut contenir le texte original. Les alertes V6 sont comparées aux résumés V7, limités à 1 800 caractères pour ce relevé. Un écart de texte ne démontre pas une erreur de traduction. La bannière système V7 est volontairement générique.",
          "## Synchronisation",
          f"{len(probes)} rapprochement(s), dont {errors} avec un écart. Au dernier relevé, "

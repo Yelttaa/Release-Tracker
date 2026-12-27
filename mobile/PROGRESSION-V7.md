@@ -43,4 +43,6 @@ La surveillance conserve sa cadence de 30 minutes. La tâche de comparaison effe
 
 Le client V7 avec `--open` affiche automatiquement le dossier de chaque nouvelle extraction vérifiée. Le dossier est résolu localement et son empreinte est vérifiée à nouveau. L’ouverture ne s’applique jamais à un fichier extrait ni à la relecture des anciennes opérations. Le mode sans ouverture conserve ses restrictions.
 
-Les nouveaux ZIP et dossiers extraits reprennent le nom du mod et sa version. Le client conserve la casse du dépôt validé, évite l’écrasement et sait lire les anciens chemins. Les essais de cette révision couvrent 37 tests Node, 34 tests Python et deux intégrations SQLite. Le rapport chiffré de campagne et sa synthèse locale ont été vérifiés avec les deux versions en service.
+Les nouveaux ZIP et dossiers extraits reprennent le nom du mod et sa version. Le client conserve la casse du dépôt validé, évite l’écrasement et sait lire les anciens chemins. Les essais de cette révision couvrent 37 tests Node, 37 tests Python et deux intégrations SQLite. Le rapport chiffré de campagne et sa synthèse locale ont été vérifiés avec les deux versions en service.
+
+Les relevés de traduction distinguent désormais les différences de formulation et les divergences sur les chiffres ou les noms de fichiers reconnus. Ils excluent du calcul de similarité les extraits à la limite du relais et ne stockent aucun texte de notification supplémentaire.
