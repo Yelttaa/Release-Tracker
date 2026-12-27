@@ -14,6 +14,13 @@ Ce guide décrit une bascule future, après accord explicite. La recette hors pr
 
 Suspendre la bascule si une condition manque. Les commandes ci-dessous sont réservées à un poste Windows x64 et à un dossier de livraison de confiance. Conserver le même compte Windows pour DPAPI.
 
+### Essais préalables sans installation
+
+- La commande `.\.venv\Scripts\python.exe -I -B -X utf8 recette65.py` exécute la sélection de tests hors réseau. Les clés et les identifiants sont fictifs. L’API GitHub, les réponses ntfy et le changement de version sont simulés. Le client et les fichiers de test sont réels.
+- La commande `.\.venv\Scripts\python.exe -I -B -X utf8 recette_windows65.py` rejoue la commande réduite du client sur un profil temporaire. Elle ne modifie aucune inscription au démarrage. La vérification utilise une fenêtre de messages Windows invisible et un verrou distinct de celui du client installé.
+- Le contrôle GitHub Actions `Recette V6.5 hors production` est réservé à des changements ciblés de `v6`. Il vérifie le commit public exact dans une machine Windows jetable. Aucun secret de dépôt, cache de production, jeton de lecture ou planificateur n’est requis. Les droits du jeton de tâche sont désactivés avec [la déclaration de permissions GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions). Seule cette machine jetable reçoit une inscription de test dans Run, retirée avant la fin du contrôle.
+- Une entrée reconnue dans [la liste de démarrage Windows](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-startupcommand) ne prouve pas à elle seule qu’une ouverture de session a exécuté le client. Pour ce dernier contrôle, utiliser un compte de recette ou une machine virtuelle séparée et un profil fictif. Démarrer une nouvelle session, attendre sans ouvrir le client, confirmer un seul récepteur et les paramètres attendus, puis tester le retour arrière. Ne pas modifier les règles d’isolation du poste pour rendre l’entrée visible.
+
 ## 2. Sécuriser le retour avant installation
 
 1. Relever en privé la révision du moniteur, le dernier contrôle réussi, les totaux de suivi, les commandes en attente et l’état du démarrage avec Windows. Attendre la confirmation des modifications en attente.
@@ -65,7 +72,7 @@ Depuis le dossier de livraison du client validé, sans autre récepteur actif, l
 
 Le client prépare le paquet dans un répertoire temporaire, contrôle Qt et les fichiers chiffrés, puis crée le profil séparé `%LOCALAPPDATA%\ReleaseTrackerPC-V6`. Le profil précédent reste disponible. Le reçu `Activation.dat` permet de rétablir le démarrage précédent. Le démarrage désactivé reste désactivé. En cas d’interruption après préparation, relancer la même commande uniquement avec les mêmes fichiers et la même configuration. Un conflit de profil, d’empreinte ou de démarrage impose un diagnostic avant toute autre tentative.
 
-Le contrôle du démarrage compare la valeur du registre avec celle que Windows lit via son fournisseur système. Il utilise Windows PowerShell et CIM en lecture seule. Si les lectures divergent ou si la vérification est indisponible, suspendre la bascule. En cas d’échec après écriture, le client tente de rétablir l’ancienne valeur uniquement si la sienne est toujours présente ou si la suppression attendue est toujours constatée. Vérifier le résultat avec la sauvegarde avant de relancer un client.
+Le contrôle du démarrage compare la valeur du registre avec celle que Windows lit via son fournisseur système. Il utilise Windows PowerShell et WMI en lecture seule. Si les lectures divergent ou si la vérification est indisponible, suspendre la bascule. En cas d’échec après écriture, le client tente de rétablir l’ancienne valeur uniquement si la sienne est toujours présente ou si la suppression attendue est toujours constatée. Vérifier le résultat avec la sauvegarde avant de relancer un client.
 
 ## 5. Contrôles de réception
 

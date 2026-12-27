@@ -4,7 +4,7 @@
 
 ## Contrôles effectués
 
-Les 140 tests locaux ont réussi sous Windows. Les essais utilisent des identifiants fictifs, un profil temporaire et des doubles pour les services externes. Le contrôle complémentaire de la suite interdit les connexions réseau, le lancement de fichiers et les modifications des valeurs de démarrage depuis le processus de test.
+Les 149 tests locaux ont réussi sous Windows. Les essais utilisent des identifiants fictifs, un profil temporaire et des doubles pour les services externes. Le contrôle complémentaire de la suite interdit les connexions réseau, le lancement de fichiers par l’Explorateur et les modifications des valeurs de démarrage depuis le processus de test.
 
 | Domaine | Résultat et portée |
 | --- | --- |
@@ -45,9 +45,21 @@ Le CPU mesuré sur un cœur s’affiche à 0,0 % sur les deux séries. La durée
 - Le transfert réel a été vérifié, le dossier ouvert et l’archive téléchargée supprimée. Un autre ZIP livré dans l’archive a été conservé. Le banc de test a envoyé la confirmation après vérification séparée de cette distinction. Un test local couvre ce cas dans le gestionnaire automatique.
 - Le profil reste lisible et ses paramètres sont conservés après redémarrage. Le lancement automatique de la recette n’a pas été constaté. Le registre local et le fournisseur système ont donné des résultats différents. Les inscriptions temporaires ont été retirées. La V6 vérifie désormais les deux lectures et signale les divergences sans valider le réglage. Ce contrôle ne prouve pas l’exécution à la prochaine session.
 
+## Dernière recette isolée
+
+La [recette GitHub Actions du commit 08cd42d](https://github.com/Yelttaa/Release-Tracker/actions/runs/52091102581) a réussi sur Windows Server 2025. Elle récupère le commit public sans authentification. Les tests fonctionnels utilisent des identifiants aléatoires éphémères, une liste fictive et des réponses HTTP en mémoire. Aucun planificateur, état, secret ou canal de notification de production n’est utilisé. Les dépendances sont préparées avant les tests.
+
+| Contrôle | Constat |
+| --- | --- |
+| Démarrage Windows | Dans la VM GitHub uniquement, la commande temporaire a été inscrite dans Run, relue par le fournisseur Windows, reconnue une seule fois dans Win32_StartupCommand et retirée. La commande a ensuite été rejouée sur un profil fictif. Le récepteur réduit a conservé son verrou et n’a ouvert aucune fenêtre Qt. La VM n’a pas rouvert de session. |
+| Profil neuf | Quand la clé Run n’existe pas encore, son absence doit être confirmée par l’énumération de la clé parente et la lecture locale. Les erreurs d’accès et les divergences bloquent la validation. Le contrôle de registre local sur une clé temporaire indépendante a reproduit la divergence du poste de développement. Cette clé a été retirée. |
+| Mise à jour fictive | Le contrôle automatique a préparé la version de test 651 à partir de 650, conservé le paquet précédent et refusé une deuxième préparation. Les deux paquets ont subi le contrôle des imports. Une restauration locale a conservé les données témoins. Un second essai dans un Python vierge a installé Qt 6.12.1 depuis les deux paquets locaux vérifiés par empreintes. L’API et la réponse de vérification de signature étaient simulées. |
+| Traduction | La publication de référence archivée a produit dix points en français avec le modèle local, sans retouche ni envoi. Le contrôle a retrouvé les termes techniques, les avertissements et les deux actions. Les changements de version, les marqueurs manquants ou inversés et certaines pertes de négation ou d’ordre temporel entraînent un retour à la phrase source. Il reste impossible de garantir la qualité de toutes les traductions futures. |
+| Régressions | Les dossiers temporaires de tests utilisent leur chemin Windows résolu. Les protections contre les liens et jonctions restent actives. Les neuf pages Qt ont été rendues hors écran. |
+
 ## Validation encore requise
 
 1. Sur un compte Windows de recette, confirmer le lancement automatique après ouverture de session, l’icône native, son double-clic, la reconnexion, puis le retour arrière décrit dans le [guide](MIGRATION-V6.5.md). Vérifier que le démarrage antérieur reste identique.
-2. Sur un canal de recette indépendant, confirmer un cycle GitHub Actions, ntfy, iPhone et Windows avec réception effective, appuis répétés, PC arrêté puis rallumé et transfert complet. Éviter un deuxième planificateur sur les données de production.
-3. Vérifier la distribution avec une version supérieure signée et autorisée, la mise à jour depuis un poste sans Qt, puis le démarrage de la version installée à la session suivante. Mesurer la mémoire et le CPU pendant une session prolongée.
+2. À la bascule autorisée, contrôler le premier cycle réel du moniteur compatible, ntfy et le récepteur Windows, puis le deuxième contrôle à la cadence habituelle. Le test GitHub isolé ne contacte jamais le téléphone. Éviter tout deuxième planificateur sur les données de production.
+3. Lors de la première diffusion d’une véritable version supérieure, contrôler la signature GitHub du commit attribué au propriétaire et le démarrage du nouveau paquet à la session suivante. Une version fictive ne doit pas être publiée pour ce contrôle.
 4. Obtenir la validation de la bascule avant toute opération sur la branche stable ou l’installation active. Le retour arrière local ne restaure pas l’état du moniteur distant.
