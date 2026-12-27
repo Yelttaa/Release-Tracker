@@ -4,7 +4,7 @@ import {icon} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
 
 const editsKey='rt71-pending'
-let synchronizing=false
+let synchronizing=false,conflictKey='',rejected=''
 function edits(){
   try{return JSON.parse(localStorage.getItem(editsKey)||'[]')}catch{return []}
 }
@@ -14,6 +14,7 @@ function retain(changes){
 }
 async function flush(value){
   let changed=false
+  rejected=''
   for(const p of edits()){
     const row=lookup(value,p)
     if(!row){message('Modification en attente · élément indisponible');break}
@@ -21,7 +22,9 @@ async function flush(value){
     if(current!==p.value.next){
       if(current!==p.value.before){message('Conflit · touche Synchroniser pour choisir la valeur à garder');break}
       try{await request('action',{...p,stamp:Date.now(),nonce:crypto.randomUUID()})}
-      catch(e){if(e.status===401)throw e;message('Modification conservée en attente');break}
+      catch(e){if(e.status===401)throw e
+        if([400,404].includes(e.status))rejected=JSON.stringify(p)
+        message('Modification conservée en attente');break}
       changed=true
     }
     retain(edits().filter(x=>JSON.stringify(x)!==JSON.stringify(p)))
@@ -30,7 +33,10 @@ async function flush(value){
 }
 async function change(row,field,next){
   const patch={kind:'change',target:row.id||'global',value:{field,before:row[field]??null,next}}
-  if(!offline&&!edits().length)return act(patch.kind,patch.target,patch.value)
+  if(!offline&&!edits().length){
+    const ok=await act(patch.kind,patch.target,patch.value)
+    if(ok||!offline||!state)return ok
+  }
   if(!state.demo&&!state.prefs.cache){message('Active le cache local pour modifier hors ligne');return false}
   try{retain(enqueue(edits(),patch))}catch{message('Stockage local indisponible');return false}
   row[field]=next;render();message('Modification en attente de synchronisation')
@@ -41,7 +47,10 @@ async function resync(){
   const [p]=edits()
   if(!p)return message('Synchronisation terminée')
   const row=lookup(state,p)
-  if(!row)return message('Élément indisponible · modification conservée')
+  conflictKey=JSON.stringify(p)
+  if(!row||rejected===conflictKey)return modal('Modification en attente',
+    '<p>La cible a disparu ou la valeur a été refusée. Ferme cette fiche pour conserver la modification.</p>'+
+    btn('theirs','Abandonner cette modification','danger wide space'))
   const current=row[p.value.field]??null
   if(current===p.value.before)return message('Envoi en attente')
   const names={category:'Catégorie',star:'Favori',active:'Suivi',local:'Version installée',followBeta:'Préversions',installAfter:'Installation après extraction',read:'Lecture'}
@@ -189,7 +198,7 @@ function go(name){
   render(true)
   pane.scrollTop=destination
 }
-function clear(){
+function clear(keepPending=false){
   sequence++
   hide()
   state=null;renewedAt=0;stamp='';etag='';lastNotice=null;offline=false;pendingRelease=''
@@ -197,7 +206,8 @@ function clear(){
   for(const key of Object.keys(positions))delete positions[key]
   pane.scrollTop=0
   localStorage.removeItem(cacheKey)
-  localStorage.removeItem(editsKey)
+  if(!keepPending)localStorage.removeItem(editsKey)
+  conflictKey='';rejected=''
   localStorage.removeItem('rt-notice')
   localStorage.removeItem('rt-contact')
   $('#notice')?.remove()
@@ -246,7 +256,7 @@ function apply(value){
 }
 function plan(){
   const moving=state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
-  nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?1000:state?.prefs.sync?(state.demo?1700:7000):60000)
+  nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
   const seq=++sequence
@@ -322,7 +332,7 @@ async function detail(id){
   const v=releases(state).find(({p})=>p.id===id)
   $('#notice')?.remove()
   if(!v){message('Cette publication n’est plus disponible');return}
-  if(!v.p.read&&!offline)await act('read',id,true)
+  if(!v.p.read&&(!offline||state.demo||state.prefs.cache))await change(v.p,'read',true)
   if(state)show('detail',id)
 }
 function route(){
@@ -340,9 +350,14 @@ document.addEventListener('click',async ev=>{
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
   if(k==='resync')return resync()
+  if(k==='ignore'){
+    const found=releases(state).find(v=>v.p.id===id)
+    if(found&&await change(found.r,'ignore',found.r.ignore===found.p.tag?null:found.p.tag))hide()
+    return
+  }
   if(k==='mine'||k==='theirs'){
     const [p,...rest]=edits()
-    if(!p)return hide()
+    if(!p||JSON.stringify(p)!==conflictKey){hide();return resync()}
     if(k==='mine'){const row=lookup(state,p);if(!row)return;p.value.before=row[p.value.field]??null;rest.unshift(p)}
     retain(rest);hide();return resync()
   }
@@ -417,7 +432,7 @@ document.addEventListener('click',async ev=>{
   if(k==='undo'){if(await act(k,id))message('Notification restaurée');return}
   if(k==='read'||k==='toggleRead'){
     const v=releases(state).find(({p})=>p.id===id)
-    if(v&&await act('read',id,!v.p.read))hide()
+    if(v&&await change(v.p,'read',!v.p.read))hide()
     return
   }
   if(await act(k,id)){
@@ -448,7 +463,7 @@ document.addEventListener('submit',async ev=>{
     return
   }
   if(ev.target.dataset.form==='join'){
-    try{await request('join',{pin:value});await sync(true);go('home')}
+    try{await request('join',{pin:value});retain([]);await sync(true);go('home')}
     catch(err){message(err.status?err.message:'Service indisponible')}
   }else if(await act('add','',value)){filter='all';query='';go('repo')}
 })
@@ -600,7 +615,7 @@ async function start(){
       setTimeout(expire,120000)
       return
     }
-    try{await request('join',{pin})}catch{message('Association impossible · Vérifie le code')}
+    try{await request('join',{pin});retain([])}catch{message('Association impossible · Vérifie le code')}
   }
   try{await foreground()}catch(err){if(err.status===401)return}
   await sync(true)
@@ -617,7 +632,8 @@ async function start(){
 setInterval(()=>{
   tick()
   if(offline&&state&&lastSync&&Date.now()-lastSync>=86400000){
-    clear()
+    // La copie de consultation expire. Le journal reste lié à l’association courante.
+    clear(true)
     offline=true
     view.innerHTML=title('Release Tracker')+'<p class="muted">Copie locale expirée. Reconnexion en cours…</p>'
   }

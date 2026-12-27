@@ -1066,7 +1066,7 @@ def submit_batch(topic,rows,kind):
     return sent,f"{len(sent)}/{len(rows)} transmis. "+sync_now()
 
 
-def tray(stop,requests,preview=False,*,hidden=False):
+def tray(stop,requests,preview=False,*,hidden=False,unified=False):
     from ctypes import wintypes as w
     user=c.windll.user32
     shell=c.windll.shell32
@@ -1101,7 +1101,7 @@ def tray(stop,requests,preview=False,*,hidden=False):
                 options=[label, "Historique des alertes","Dossier des ZIP","Journal de connexion","Modifier la liste GitHub initiale",
                          "Quitter", last_scan,"Rouvrir le dernier ZIP","Rouvrir la dernière page","Voir les contrôles GitHub","Ajouter un dépôt…","Mes dépôts…","Synchro immédiate…"]
                 options.extend(["Ouvrir Release Tracker"+(" · Aperçu" if preview else ""),"Téléchargements","Paramètres"])
-                for i in ([14,12,11,15,2,16,6] if preview else [14,1,7,12,11,15,13,8,9,2,3,10,5,4,16,6]):
+                for i in ([14,12,11,15,2,16,6] if preview or unified else [14,1,7,12,11,15,13,8,9,2,3,10,5,4,16,6]):
                     text=options[i-1]
                     user.AppendMenuW(menu,1 if i in (1,7) or (i==8 and not last_file) or (i==9 and not last_link) else 0,i,text)
                 pos=w.POINT()
@@ -1123,7 +1123,7 @@ def tray(stop,requests,preview=False,*,hidden=False):
             return 0
         return user.DefWindowProcW(hwnd,msg,wp,lp)
     inst=c.windll.kernel32.GetModuleHandleW(None)
-    wc=WC(8,handler,0,0,inst,None,None,None,None,"ReleaseTrackerWindow6")
+    wc=WC(8,handler,0,0,inst,None,None,None,None,"ReleaseTrackerWindow71" if unified else "ReleaseTrackerWindow6")
     if not user.RegisterClassW(c.byref(wc)):raise c.WinError()
     hwnd=user.CreateWindowExW(0,wc.name,"Release Tracker",0,0,0,0,0,None,None,P(inst),None)
     if not hwnd:raise c.WinError()

@@ -94,3 +94,46 @@ test('Téléchargement depuis Windows et nouvelle copie depuis le téléphone, s
   assert.equal(t.pc('desktop').repos[0].local,'v1.0.1')
   assert.equal(t.state().jobs.length,2)
 })
+
+test('Import différé, authentifié, sans réémission ni écrasement de la saisie manuelle',()=>{
+  const t=devices()
+  const items=[{id:t.id,downloaded:'v1.0',installed:'v0.9',at:10,extracted:true,category:'Audio'}]
+  t.db.trial={end:Date.now()+900000}
+  assert.throws(()=>t.pc('desktop-seed',{items}),/Comparaison/)
+  t.db.trial.end=1
+  assert.throws(()=>t.pc('desktop-seed',{items:[{...items[0],folder:'personnel'}]}))
+  const before=t.state().notices.length
+  t.pc('desktop-seed',{items})
+  const first=t.pc('desktop')
+  assert.equal(first.repos[0].downloaded,'v1.0')
+  assert.equal(first.repos[0].local,'v0.9')
+  assert.equal(t.pc('desktop',{revision:first.revision}).unchanged,true)
+  t.mobile('change',t.id,{field:'local',before:'v0.9',next:'v0.8'})
+  t.pc('desktop-seed',{items})
+  assert.equal(t.state().repos[0].local,'v0.8')
+  assert.equal(t.state().notices.length,before)
+})
+
+test('Le jour de la reconnexion ne remplace pas celui du transfert terminé hors connexion',()=>{
+  const t=devices(),completedAt=Date.now()
+  t.win('download','gh-7')
+  const c=t.pc('poll').command
+  t.pc('poll',{ack:c.id,accepted:true})
+  t.advance(86400000)
+  const report={id:c.id,state:'done',seq:4,verified:true,extracted:true,count:1,bytes:10,speed:0,completedAt}
+  t.pc('poll',{reports:[report]})
+  t.pc('poll',{reports:[report]})
+  assert.equal(t.pc('desktop').repos[0].downloadedAt,completedAt)
+  assert.equal(t.state().repos[0].downloadedAt,completedAt)
+  assert.equal(t.state().notices.filter(n=>n.type==='transfer').length,1)
+})
+
+test('Un tag certain sans date reste disponible sans heure inventée',()=>{
+  for(const stamp of [{at:null},{at:5000,dateSource:'extraction'}]){
+    const t=devices()
+    t.pc('desktop-seed',{items:[{id:t.id,downloaded:'v1.0',extracted:true,...stamp}]})
+    assert.equal(t.state().repos[0].downloaded,'v1.0')
+    assert.equal(t.pc('desktop').repos[0].downloadedAt,stamp.at)
+    assert.equal(t.state().repos[0].dateSource,stamp.dateSource||'journal')
+  }
+})

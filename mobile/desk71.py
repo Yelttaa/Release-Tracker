@@ -11,7 +11,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 import windows
 import Receiver as rt
 from desktop65 import Window, application, scroll, compact
-from art65 import Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
+from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QComboBox
 from PySide6.QtCore import QTimer, Qt
 
@@ -56,7 +56,7 @@ def presentation(data):
         name=r["repo"]
         order=r["releases"]
         selected=next((p for p in order if p["tag"]==r["summary"].get("tag")),order[0] if order else None)
-        meta=dict(unified=r["summary"],source=r,local=r.get("local"),downloaded=r.get("downloaded"),
+        meta=dict(unified=r["summary"],source=r,days=r.get("days",{}),local=r.get("local"),downloaded=r.get("downloaded"),
                   checked=(r.get("checked") or data["last"] or 0)//1000)
         if selected:
             p=selected
@@ -80,7 +80,10 @@ class Unified(Window):
 
     def __init__(self,client,stop=None,requests=None):
         self.client=client
+        self.file_preview=client.preview
         self.environment="Démo liée" if client.preview else "V7.1"
+        self.details=None
+        self.detail_key=None
         self.transfers={}
         self.data={}
         self.last_sync=0
@@ -88,9 +91,22 @@ class Unified(Window):
         self.busy=False
         super().__init__(rt,stop or threading.Event(),requests or queue.Queue(),None,True)
         self.setWindowTitle("Release Tracker   ·   V7.1 Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
+        if not client.preview:
+            self.cfg=client.settings
+            if self.cfg.get("geometry"):
+                from PySide6.QtCore import QByteArray
+                self.restoreGeometry(QByteArray.fromHex(str(self.cfg["geometry"]).encode()))
+            self.cfg["minimize"]=True
         self.sync_timer=QTimer(self)
-        self.sync_timer.timeout.connect(self.refresh)
+        self.sync_timer.timeout.connect(self.automatic)
         self.sync_timer.start(1800 if client.preview else 9000)
+
+    def automatic(self):
+        if self.data.get("prefs",{}).get("sync",True) or self.error or getattr(self.client,"pending",None):self.refresh()
+
+    def save(self):
+        super().save()
+        if not self.client.preview:self.client.remember()
 
     def closeEvent(self,event):
         if self.client.preview:
@@ -111,21 +127,35 @@ class Unified(Window):
         self.error=data is None
         if data is None:return
         self.last_sync=time.time()
+        if not self.client.preview:
+            self.sync_timer.setInterval(10000 if self.client.idle else 4000)
         if data==self.data:return
+        old_detail=next((x for x in self.data.get("repos",[]) if x["id"]==self.detail_key),None)
         self.data=data
+        accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
+        if self.accent!=accent:
+            self.accent=accent
+            self.cfg["accent"]=accent
+            application().setStyleSheet(theme(accent))
+            self.build_side()
         self.stamp=(data.get("last") or 0)//1000
         self.rows,self.alerts,self.read=presentation(data)
         self.map_jobs()
         self.cfg.update({k:v for k,v in data.get("prefs",{}).items() if k in ("alerts","quiet","keepZip","installAfter","sync")})
         self.cfg["categories"]={r["repo"].lower():r["category"] for r in data["repos"] if r.get("category")}
-        self.cfg["aliases"]={r["repo"].lower():r["name"] for r in data["repos"]}
+        for r in data["repos"]:self.cfg.setdefault("aliases",{}).setdefault(r["repo"].lower(),r["name"])
+        if self.detail_key and self.details and self.details.isVisible():
+            updated=next((row for row in self.rows if row[3]["source"]["id"]==self.detail_key),None)
+            if updated and updated[3]["source"]!=old_detail and application().activeModalWidget()==self.details:
+                self.details.accept()
+                self.detail(updated)
         if self.page in (1,2):self.draw_table()
         elif self.page!=8 or self.settings_page==0:self.navigate(self.page)
         self.update_status()
 
     def update_status(self):
         super().update_status()
-        state="Hors ligne" if self.error else "Synchronisation" if self.busy else "Connecté" if self.last_sync else "En attente"
+        state="Conflit à résoudre" if getattr(self.client,"conflict",None) else "Hors ligne" if self.error else "Synchronisation" if self.busy else "Connecté" if self.last_sync else "En attente"
         for label,value in zip(self.connections,[state,"Connecté" if self.data.get("pc") else "Déconnecté"]):
             label.setText(value)
         if self.page==0:
@@ -137,14 +167,37 @@ class Unified(Window):
             self.transfer_count.setText(str(sum(j["state"] not in windows.END for j in self.data.get("jobs",[]))))
 
     def check_now(self):
-        self.refresh()
+        conflict=getattr(self.client,"conflict",None)
+        if not conflict:return self.refresh()
+        target=conflict["target"]
+        field=conflict["value"]["field"]
+        sources=self.data["repos"]
+        if field=="read":sources=[p for r in sources for p in r["releases"]]
+        row=self.data["prefs"] if target=="global" else next((r for r in sources if r["id"]==target),None)
+        if row is None:
+            if QMessageBox.question(self,"Modification en attente",
+                    "L’élément a disparu. Abandonner uniquement cette modification locale ?",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+                self.submit("resolve",lambda:self.client.resolve(conflict,False,None),lambda _:self.refresh())
+            return
+        box=QMessageBox(self)
+        box.setTextFormat(Qt.PlainText)
+        box.setWindowTitle("Conflit de synchronisation")
+        box.setText(f"Sur ce PC • {conflict['value']['next']}\nSur le relais • {row.get(field)}")
+        mine=box.addButton("Garder ma valeur",QMessageBox.AcceptRole)
+        remote=box.addButton("Garder le relais",QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() in (mine,remote):
+            keep=box.clickedButton()==mine
+            self.submit("resolve",lambda:self.client.resolve(conflict,keep,row.get(field)),lambda _:self.refresh())
 
     def send(self,*changes):
         if not changes:return
         def send_batch():
             for params in changes:self.client.change(**params)
         def done(_):
-            self.say("Modification synchronisée")
+            self.say("Conflit · clique sur Synchroniser" if getattr(self.client,"conflict",None) else "Modification synchronisée")
             self.refresh()
         self.submit("unified-edit",send_batch,done)
 
@@ -165,7 +218,9 @@ class Unified(Window):
     def queue_rows(self,rows):
         changes=[]
         for row in rows:
-            p=next((p for p in row[3]["source"]["releases"] if p["tag"]==row[3].get("tag")),None)
+            source=next((r for r in self.data["repos"] if r["repo"].lower()==row[0].lower()),None)
+            if not source or not source["active"]:continue
+            p=next((p for p in source["releases"] if p["tag"]==row[3].get("tag")),None)
             if p and p.get("file") and not self.job(p):changes.append(action("download",p["id"]))
         if changes:self.send(*changes)
         else:self.say("Aucune nouvelle archive compatible. Consulte la fiche pour ouvrir un dossier existant.")
@@ -180,10 +235,19 @@ class Unified(Window):
         r=row[3]["source"]
         box,v=self.dialog(self.alias(row[0]),670)
         self.details=box
+        self.detail_key=r["id"]
+        box.finished.connect(lambda *args:self.forget(box))
+        if not self.client.preview and not r.get("approved"):
+            def allow():
+                if QMessageBox.question(box,"Autorisation locale","Autoriser les téléchargements de ce dépôt sur ce PC ?")==QMessageBox.Yes:
+                    self.client.authorize(r["repo"])
+                    box.accept()
+            v.addWidget(button("Autoriser ce dépôt sur le PC",allow,"shield"))
         v.addWidget(text(r["summary"]["status"],14,self.accent,True))
+        stamp={"extraction":"Dernière extraction","relay":"Confirmation du transfert"}.get(r.get("dateSource"),"Dernier téléchargement")
         for title,val in (("Installée",r.get("local")),("Téléchargée",r.get("downloaded")),
                           ("Dernière stable",r["summary"].get("stable")),("Dernière préversion",r["summary"].get("beta")),
-                          ("Dernier téléchargement",timestamp(r.get("downloadedAt")))):
+                          (stamp,timestamp(r.get("downloadedAt")))):
             w,h=line(True)
             h.addWidget(text(title,13,DIM),1)
             h.addWidget(text(val or "—",14,INK,True))
@@ -245,6 +309,9 @@ class Unified(Window):
         items.addStretch()
         box.open()
 
+    def forget(self,box):
+        if self.details is box:self.details=self.detail_key=None
+
     def notes(self,p):
         message=QMessageBox(self)
         message.setTextFormat(Qt.PlainText)
@@ -268,8 +335,22 @@ class Unified(Window):
     def open_event(self,event):
         for r in self.data.get("repos",[]):
             for p in r["releases"]:
-                if p["id"]==event[0]:
-                    self.send(patch(p,"read",True))
+                if p["id"]!=event[0]:continue
+                if not p.get("read"):self.send(patch(p,"read",True))
+                box,v=self.dialog(self.alias(r["repo"])+" · "+p["tag"],600)
+                label=text(p.get("notes") or "Aucune note de publication.")
+                label.setWordWrap(True)
+                area=scroll(label)
+                area.setMinimumHeight(190)
+                v.addWidget(area)
+                bar,h=line(True)
+                h.addWidget(button("Publication GitHub",lambda:self.open_url(event[-1]),"open","quiet"))
+                h.addStretch()
+                if p.get("file") and not self.job(p):
+                    h.addWidget(button("Télécharger le ZIP",lambda:self.send(action("download",p["id"])),"down","main"))
+                v.addWidget(bar)
+                box.open()
+                return
         super().open_event(event)
 
     def map_jobs(self):
@@ -293,6 +374,11 @@ class Unified(Window):
                     received=j.get("bytes",int(total*j.get("percent",0)/100)),expanded=100,unpacked=int(j.get("extraction",0)))
         self.cfg["transfers"]=history
         self.past=dict(history)
+        if not self.client.preview:
+            for url,item in history:
+                j=self.client.agent.jobs.get(item[7])
+                if j and j.get("proof") and j["state"]=="done":
+                    self.past[url]=item[:7]+[str(self.client.agent.folder(j)),j["proof"],j["count"]]
 
     def jobs(self):
         return self.transfers
@@ -300,13 +386,38 @@ class Unified(Window):
     def transfer_action(self,url,kind):
         if url in self.transfers:self.send(action(kind,self.transfers[url]["id"]))
 
+    def associate_copy(self,name,directory,version):
+        super().associate_copy(name,directory,version)
+        r=next((r for r in self.data["repos"] if r["repo"].lower()==name.lower()),None)
+        if r and version not in ("","Inconnue","Non détectée"):
+            self.send(patch(r,"local",version))
+
+    def folder(self,row,installation):
+        if not installation:
+            return self.say("Les extractions Unified restent dans le dossier dédié au client Windows.")
+        super().folder(row,True)
+        folder=self.cfg.get("installations",{}).get(row[0].lower())
+        if folder and not self.client.preview:
+            from prepare71 import installed_version
+            source=row[3]["source"]
+            v=installed_version(folder,None,{p["tag"] for p in source["releases"]})
+            if v:
+                if QMessageBox.question(self,"Version locale",f"Version détectée • {v}. La synchroniser ?")==QMessageBox.Yes:
+                    self.send(patch(source,"local",v))
+            else:self.detail(row)
+
     def destination(self,key):
+        if not self.client.preview and (any(str(key)==record[3] for record in self.cfg.get("snapshots",[]))
+                or str(key) in self.cfg.get("installations",{}).values()):
+            folder=windows.archive.safe_path(windows.Path(key))
+            if folder.is_dir():windows.os.startfile(str(folder))
+            return
         if any(j["id"]==key and j.get("extracted") for j in self.data["jobs"]):
             self.send(action("folder",key))
 
     def preferences(self):
         if self.settings_page!=0:
-            return super().preferences()
+            return self.windows_settings()
         body,area=line(False,11,(2,2,10,10))
         self.canvas.addWidget(scroll(body),1)
         area.addWidget(text("Préférences communes",18,INK,True))
@@ -328,3 +439,70 @@ class Unified(Window):
             area.addWidget(card)
         area.addWidget(button("Autres paramètres de Windows",lambda:self.settings(1),"settings"))
         area.addStretch()
+
+    def windows_settings(self):
+        body,area=line(False,12,(2,2,10,10))
+        self.canvas.addWidget(scroll(body),1)
+        area.addWidget(button("Préférences communes",lambda:self.settings(0),"left","quiet"))
+        prefs=self.data.get("prefs",{})
+        card=Card()
+        card.col.addWidget(text("Apparence sur les deux appareils",16,INK,True))
+        bar,h=line(True)
+        for key,label in (("menthe","Menthe"),("bleu","Bleu"),("lilas","Lilas")):
+            h.addWidget(button(label,lambda k=key:self.send(patch(prefs,"color",k)),
+                               None,"active" if key==prefs.get("color","menthe") else ""))
+        card.col.addWidget(bar)
+        area.addWidget(card)
+        card=Card()
+        card.col.addWidget(text("Mode silencieux · heure de Paris",16,INK,True))
+        bar,h=line(True)
+        for key,label in (("start","Début"),("end","Fin")):
+            def edit(k=key,title=label):
+                answer,ok=QInputDialog.getText(self,title,"Heure au format HH:mm",text=prefs.get(k,""))
+                if ok:self.send(patch(prefs,k,answer))
+            h.addWidget(button(label+" · "+prefs.get(key,"—"),edit,"clock"))
+        card.col.addWidget(bar)
+        area.addWidget(card)
+        card=Card()
+        card.col.addWidget(text("Données de Windows",16,INK,True))
+        card.col.addWidget(text("Les chemins et les identifiants restent sur ce PC.",13,DIM))
+        bar,h=line(True)
+        for val,label in ((True,"Exporter les préférences"),(False,"Importer les préférences")):
+            b=button(label,lambda v=val:self.transfer_preferences(v),"repos")
+            b.setEnabled(not self.client.preview)
+            h.addWidget(b)
+        card.col.addWidget(bar)
+        area.addWidget(card)
+        area.addWidget(text("Dernière synchronisation · "+timestamp(self.last_sync*1000),13,DIM))
+        area.addStretch()
+
+    def transfer_preferences(self,export):
+        if self.client.preview:return
+        from PySide6.QtWidgets import QFileDialog
+        import model65 as model
+        try:
+            if export:
+                path,_=QFileDialog.getSaveFileName(self,"Préférences locales","","JSON (*.json)")
+                if path:
+                    with windows.Path(path).open("x",encoding="utf-8") as f:json.dump(model.portable(self.cfg),f)
+                    self.say("Préférences locales exportées sans identifiants.")
+            else:
+                path,_=QFileDialog.getOpenFileName(self,"Préférences locales","","JSON (*.json)")
+                if not path:return
+                with windows.Path(path).open("rb") as f:data=json.loads(f.read(4097))
+                self.cfg.update(model.validate(data,rt))
+                self.save()
+                self.say("Préférences locales restaurées. Les réglages communs restent synchronisés.")
+        except (ValueError,OSError,KeyError,TypeError):
+            self.say("Vérifie le format et choisis un fichier de destination inexistant.")
+
+    def export_history(self):
+        if self.client.preview:return self.say("Historique fictif · export désactivé.")
+        from PySide6.QtWidgets import QFileDialog
+        if QMessageBox.question(self,"Exporter l’historique","Créer une copie locale protégée par Windows ?")!=QMessageBox.Yes:return
+        path,_=QFileDialog.getSaveFileName(self,"Historique privé","","Sauvegarde chiffrée (*.dpapi)")
+        if not path:return
+        try:
+            with windows.Path(path).open("xb") as f:f.write(windows.protect(json.dumps(self.filtered_events).encode()))
+            self.say("Historique protégé enregistré.")
+        except OSError:self.say("Échec de l’export. Choisis un nouveau fichier.")

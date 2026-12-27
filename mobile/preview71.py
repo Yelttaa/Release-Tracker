@@ -4,6 +4,8 @@ import sys
 import importlib
 import traceback
 import os
+import ctypes as c
+from ctypes import wintypes as w
 
 HERE=Path(__file__).resolve().parent
 os.chdir(HERE)
@@ -17,6 +19,12 @@ def run():
     client=desk71.Demo()
     screen=next((s for s in app.screens() if s!=app.primaryScreen()),app.primaryScreen())
     rect=screen.availableGeometry()
+    def bounds(widget):
+        area=w.RECT()
+        if widget and sys.platform=="win32" and c.windll.user32.GetWindowRect(w.HWND(int(widget.winId())),c.byref(area)):
+            return area.left,area.top,area.right-area.left,area.bottom-area.top
+        return None
+
     def signature():
         return tuple(path.stat().st_mtime_ns for path in
             (HERE/"desk71.py",HERE.parent/"desktop65.py",HERE.parent/"model65.py",HERE.parent/"art65.py"))
@@ -32,13 +40,20 @@ def run():
             if win:
                 for name in ("model65","art65","desktop65","desk71"):
                     importlib.reload(sys.modules[name])
+            frame=bounds(win)
             new=desk71.Unified(client)
             if win:
-                new.setGeometry(win.geometry())
+                new.resize(win.size())
+                new.move(win.frameGeometry().topLeft())
                 new.navigate(win.page)
             else:
                 new.setGeometry(QRect(rect.left()+30,rect.top()+64,max(900,rect.width()-555),min(rect.height()-128,900)))
             new.show()
+            if sys.platform=="win32":
+                if not frame and rect.width()>=2000:
+                    frame=(rect.left()+34,rect.top()+142,rect.width()-600,min(910,rect.height()-170))
+                if frame:
+                    c.windll.user32.SetWindowPos(w.HWND(int(new.winId())),None,*frame,0x14)
             new.refresh()
             if win:
                 win.sync_timer.stop();win.shutdown();win.deleteLater()

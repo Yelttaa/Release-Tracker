@@ -1,0 +1,199 @@
+"""Client Windows V7.1. Une boucle de commandes, une icône et une fenêtre différée."""
+import ctypes
+import json
+import queue
+import sqlite3
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.error import HTTPError
+
+import windows
+import Receiver as rt
+
+
+def read_private(path,default=None):
+    if not windows.archive.safe_path(path).exists():return default
+    return json.loads(windows.protect(path.read_bytes(),True))
+
+
+def save_private(path,value):
+    temp=windows.archive.safe_path(path.with_suffix(".tmp"))
+    windows.archive.safe_path(path)
+    blob=windows.protect(json.dumps(value).encode())
+    with temp.open("wb") as stream:
+        stream.write(blob)
+        stream.flush()
+        windows.os.fsync(stream.fileno())
+    temp.replace(path)
+
+
+class Client:
+    preview=False
+
+    def __init__(self,agent,wake):
+        self.agent,self.wake=agent,wake
+        self.api=agent.api
+        self.path=agent.root/"pending71.dpapi"
+        self.lock=threading.RLock()
+        self.pending=read_private(self.path,[])
+        self.settings=read_private(agent.root/"settings71.dpapi",{})
+        self.conflict=None
+        self.idle=True
+        self.previous={}
+
+    def remember(self):
+        save_private(self.agent.root/"settings71.dpapi",self.settings)
+
+    def store(self,changes):
+        save_private(self.path,changes)
+        self.pending=changes
+
+    def flush(self):
+        self.conflict=None
+        while self.pending:
+            edit=self.pending[0]
+            try:
+                self.api.send(op="desktop-action",**edit)
+            except HTTPError as error:
+                error.close()
+                if error.code not in (400,409,404):raise
+                self.conflict=edit
+                return
+            self.store(self.pending[1:])
+
+    def change(self,**params):
+        with self.lock:
+            if params["kind"]!="change":
+                self.api.send(op="desktop-action",**params)
+                self.wake.set()
+                return
+            # Journaliser avant l’envoi. Un rejeu du même champ ne produit aucun effet secondaire.
+            value=params["value"]
+            changes=[]
+            for old in self.pending:
+                if old["target"]==params["target"] and old["value"]["field"]==value["field"]:
+                    value["before"]=old["value"]["before"]
+                else:changes.append(old)
+            if value["before"]!=value["next"]:changes.append(params)
+            self.store(changes)
+            self.flush()
+
+    def resolve(self,edit,keep,current):
+        with self.lock:
+            windows.require(self.pending and self.pending[0]==edit)
+            changes=self.pending[1:]
+            if keep:changes.insert(0,dict(edit,value=dict(edit["value"],before=current)))
+            self.store(changes)
+            self.flush()
+
+    def authorize(self,name):
+        name=windows.validate_repo(name.lower())
+        with self.agent.lock:
+            entries=dict(self.agent.approved)
+            entries.setdefault(name,{"repo":name,"star":False})
+            windows.require(len(entries)<=20)
+            save_private(self.agent.root/"approved71.dpapi",list(entries.values()))
+            self.agent.approved=entries
+            self.agent.sync_at=0
+        self.wake.set()
+
+    def load(self):
+        with self.lock:
+            if self.pending:self.flush()
+            snap=self.api.send(op="desktop",revision=self.previous.get("revision"))
+            if snap.get("unchanged"):return self.previous
+            self.previous=snap
+            self.idle=not (snap["commands"] or any(j["state"] not in windows.END for j in snap["jobs"]))
+            # Archive et chemin restent exclusivement sur le PC.
+            return snap
+
+
+def work(agent,stop,wake,client):
+    delay=2
+    while not stop.is_set():
+        try:
+            if client.pending and not client.conflict:
+                with client.lock:client.flush()
+            pause=agent.poll()
+            rt.online.set()
+            delay=2
+        except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):
+            rt.online.clear()
+            pause=delay
+            delay=min(60,delay*2)
+        wake.wait(pause)
+        wake.clear()
+
+
+def startup_args():
+    return [str(Path(sys.executable).with_name("pythonw.exe")),"-B",str(Path(__file__).resolve()),"--background"]
+
+
+def register():
+    import winreg
+    import subprocess
+    value=subprocess.list2cmdline(startup_args())
+    windows.require(len(value)<=260)
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,rt.RUN,0,winreg.KEY_READ|winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key,"ReleaseTrackerUnified71",0,winreg.REG_SZ,value)
+        windows.require(winreg.QueryValueEx(key,"ReleaseTrackerUnified71")[0]==value)
+
+
+def loop(agent,background):
+    import desk71
+    stop,wake=threading.Event(),threading.Event()
+    client=Client(agent,wake)
+    requests=queue.Queue()
+    def tray():
+        try:rt.tray(stop,requests,unified=True)
+        except Exception:requests.put(0)
+    def listen():
+        while not stop.is_set():
+            if rt.instance.requested(400):requests.put(0)
+    rt.label="V7.1 Unified"
+    for target in (tray,listen,lambda:work(agent,stop,wake,client)):
+        threading.Thread(target=target,daemon=True).start()
+    if not background:requests.put(0)
+    while requests.empty() and not stop.wait(.2):pass
+    if not stop.is_set():
+        app=desk71.application()
+        win=desk71.Unified(client,stop,requests)
+        win.reveal()
+        app.exec()
+    stop.set()
+    wake.set()
+
+
+def run():
+    import msvcrt
+    link=read_private(windows.ROOT/"profile71.dpapi")
+    root=windows.archive.safe_path(Path(link["root"])) if link else windows.ROOT
+    identity=read_private(root/"identity.bin")
+    campaign=read_private(root/"comparison.dpapi")
+    windows.require(identity and (not campaign or (link and link["plan"]==campaign["plan"] and campaign["end"]<=time.time()*1000)))
+    allowed=read_private(root/"approved71.dpapi")
+    windows.require(allowed and len(allowed)<=20)
+    api=windows.Transport(identity["origin"],identity["credential"])
+    args=sys.argv[1:]
+    windows.require(args in [[],["--background"],["--register"]])
+    if args==["--register"]:
+        api.send(op="desktop")
+        return register()
+    background=args==["--background"]
+    rt.instance=rt.Instance(False,scope="ReleaseTrackerPC.71",show=not background)
+    try:
+        if not rt.instance.primary:return
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReleaseTracker.Unified.71")
+        with windows.archive.safe_path(root/"client.lock").open("a+b") as lock:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            agent=windows.Agent(root,api,allowed,can_open=True)
+            loop(agent,background)
+    finally:rt.instance.close()
+
+
+if __name__=="__main__":
+    try:run()
+    except Exception as error:sys.exit("Client Unified indisponible · "+type(error).__name__)

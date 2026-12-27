@@ -1,4 +1,5 @@
-import {downloaded,desktop,desktopStar} from './desktop.mjs'
+import {downloaded,desktop,seed} from './desktop.mjs'
+import {preview} from './public/versions.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
@@ -136,10 +137,15 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   const original=String(data.body||'').trim().slice(0,5000)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
     notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
+  const muted=preview(p)&&r.followBeta===false
+  if(muted)p.read=true
   r.releases.unshift(p)
   r.tag=tag
-  r.releases=r.releases.filter((v,i)=>i<4||s.jobs.some(j=>j.release===v.id)||s.commands.some(c=>c.target===v.id)||s.reminders.some(m=>m.release===v.id))
-  if(!silent){
+  const stable=r.releases.find(v=>!preview(v)),beta=r.releases.find(preview)
+  r.releases=r.releases.filter((v,i)=>i<4||v===stable||v===beta||s.jobs.some(j=>j.release===v.id)||s.commands.some(c=>c.target===v.id)||s.reminders.some(m=>m.release===v.id))
+  const today=new Date(now).toISOString().slice(0,10)
+  if(!silent&&r.days?.[today])r.days[today][2]++
+  if(!silent&&!muted){
     activity(s,r.name+' '+tag+' disponible','box',now)
     alert(s,rid,'Nouvelle publication · '+r.name+' '+tag,now)
   }
@@ -198,6 +204,8 @@ function report(s,x,now){
     verified:x.verified===true,extracted:x.state==='done',removed:x.state==='done'&&x.removed===true,
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
   if(j.extracted){
+    // Une coupure après extraction peut différer la réception du rapport.
+    if(Number.isSafeInteger(x.completedAt)&&x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
     downloaded(s,j,true)
     activity(s,'Extraction terminée · '+find(s,j.release,false).r.name,'check',now)
     alert(s,j.release,'Téléchargement et extraction terminés',now,'transfer')
@@ -264,8 +272,12 @@ export function route(db,{path,body:b,session,auth},env,now){
     agentAuth(auth,env)
     replay(db,b,now)
     if(['adopt','evidence','restore'].includes(b.op))return comparison(db,b,now,addSource)
-    if(b.op==='desktop')return desktop(s)
-    if(b.op==='desktop-star')return desktopStar(s,b)
+    if(b.op==='desktop-seed')return seed(db,b.items,now)
+    if(b.op==='desktop'){
+      const view=desktop(s)
+      const revision=hash(JSON.stringify(view))
+      return b.revision===revision?{unchanged:true}:{...view,revision}
+    }
     if(b.op==='desktop-action'){
       need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
       if(b.kind==='add')need(s.repos.length<20)

@@ -30,7 +30,14 @@ export class PrivateRelay extends DurableObject{
     const now=Date.now()
     const prior=this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0]?.body
     const db=prior?JSON.parse(prior):initial(now)
+    const migrate=prior&&!db.downloadHistoryV1
     const result=fn(db,now)
+    if(migrate&&db.downloadHistoryV1){
+      // Conserver les données antérieures sans copier les accès ou les commandes rejouables.
+      const {repos,jobs,activity,prefs,notices,last,next}=JSON.parse(prior).s
+      this.sql.exec('INSERT OR IGNORE INTO profile(id,body) VALUES(2,?)',
+        JSON.stringify({repos,jobs,activity,prefs,notices,last,next}))
+    }
     collect(db,now)
     const body=JSON.stringify(db)
     need(new TextEncoder().encode(body).length<1650000,'Profil plein',507)
@@ -115,6 +122,16 @@ export class PrivateRelay extends DurableObject{
       updateAccess(db,this.env,now,expires)
       if(scheduled)recordCheck(db,scheduled,throttled?'quota':failures?'error':repos.length?'ok':'empty',s.pc)
       db.etags??={}
+      for(const repo of repos){
+        const r=s.repos.find(r=>r.id===repo.id)
+        if(!r)continue
+        const day=new Date(now).toISOString().slice(0,10)
+        r.days??={}
+        for(const d of Object.keys(r.days))if(d<new Date(now-29*86400000).toISOString().slice(0,10))delete r.days[d]
+        const sample=r.days[day]??=[0,0,0]
+        sample[0]++
+        if(!results.some(row=>row.id===r.id))sample[1]++
+      }
       for(const row of results){
         const r=s.repos.find(r=>r.active&&r.id===row.id)
         if(!r)continue

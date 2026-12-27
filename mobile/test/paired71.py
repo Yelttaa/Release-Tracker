@@ -1,0 +1,52 @@
+"""Deuxième interface du test local, sans fenêtre affichée ni accès au profil de production."""
+from pathlib import Path
+import json
+import sys
+import os
+import time
+import re
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+os.environ["QT_QPA_PLATFORM"]="offscreen"
+import desk71
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt
+
+port=int(sys.argv[1])
+client=desk71.Demo.__new__(desk71.Demo)
+client.origin="http://127.0.0.1:"+str(port)
+client.cookie=sys.stdin.readline().strip()
+assert re.fullmatch(r"[\w-]{43}",client.cookie)
+app=desk71.application()
+win=desk71.Unified(client)
+win.setAttribute(Qt.WA_DontShowOnScreen,True)
+win.resize(1270,810)
+win.show()
+win.sync_timer.stop()
+win.timer.stop()
+win.received(client.load())
+assert win.data["counts"]["stars"]==13
+assert win.data["counts"]["installed"]==12
+assert win.data["counts"]["updates"]==len(win.updates())
+win.navigate(1)
+QTest.qWait(240)
+i=next(i for i,row in enumerate(win.visible) if row[3]["source"]["id"]=="r0")
+win.detail(win.visible[i])
+QTest.qWait(150)
+win.details.grab().save(".local/qt71-detail.png")
+win.details.reject()
+star=win.tree.cellWidget(i,0).findChild(QPushButton)
+star.click()
+for _ in range(40):
+    win.tick()
+    QTest.qWait(60)
+    if not win.pending:break
+assert client.load()["counts"]["stars"]==14
+win.received(client.load())
+for page in range(9):
+    win.navigate(page)
+    QTest.qWait(240)
+    win.grab().save(f".local/qt71-{page}.png")
+win.shutdown()
+print("Qt et mobile • lecture du favori, compteurs, modification inverse et dix rendus vérifiés")

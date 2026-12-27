@@ -427,12 +427,12 @@ test('La vue Windows est réservée au client, les favoris sont partagés et les
   const snap=t.pc({op:'desktop'})
   const target=snap.repos[0].id
   for(const field of ['subscription','cookie','digest','endpoint','devices','device','asset','original'])assert.ok(!JSON.stringify(snap).includes('"'+field+'"'))
-  const change={op:'desktop-star',target,expected:false,value:true}
+  const change={op:'desktop-action',kind:'change',target,value:{field:'star',before:false,next:true}}
   assert.throws(()=>t.call('pc',change))
   t.pc(change)
   t.pc(change)
   assert.equal(t.state().repos[0].star,true)
   t.act('star',target,false)
   assert.equal(t.pc({op:'desktop'}).repos[0].star,false)
-  assert.throws(()=>t.pc({...change,expected:true,value:true}))
+  assert.throws(()=>t.pc({...change,value:{field:'star',before:true,next:true}}))
 })

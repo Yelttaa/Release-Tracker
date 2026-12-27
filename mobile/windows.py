@@ -165,7 +165,14 @@ class Agent:
         index = job.get("copy", 1)
         require(type(index) is int and 1 <= index <= 1000)
         suffix = "" if index == 1 else f" ({index})"
-        # Laisser de la place aux éléments internes de l’archive et au suffixe .zip.
+        if job.get("naming")==71:
+            # Préserver le tag, même si le nom du dépôt doit être abrégé.
+            if tag.endswith("."):tag+="_"
+            limit=140-len(tag)-len(suffix)-3
+            if len(name)>limit:name=name[:limit-11]+"-"+hashlib.sha256(name.encode()).hexdigest()[:10]
+            if archive.DEVICE.fullmatch(name):name="RT-"+name[:limit-3]
+            return archive.component(f"{name} - {tag}{suffix}")
+        # Ancienne convention pour les dossiers créés avant la V7.1.
         def compact(value):
             if len(value) > 54:
                 value = value[:42] + "-" + hashlib.sha256(value.encode()).hexdigest()[:10]
@@ -182,12 +189,12 @@ class Agent:
         pending = {self.title(j).casefold() for j in self.jobs.values()
                    if j.get("layout") == 2 and j["state"] != "cancelled" and j["id"] != job["id"]}
         for number in range(1,1001):
-            attempt = dict(job, layout=2, copy=number)
+            attempt = dict(job, layout=2, naming=71, copy=number)
             folder = self.folder(attempt)
             if folder.name.casefold() in pending or folder.exists():
                 continue
             if not (folder.parent / (folder.name + ".zip")).exists():
-                job.update(layout=2, copy=number)
+                job.update(layout=2, naming=71, copy=number)
                 return
         raise ValueError("Aucun nom disponible")
 
@@ -378,11 +385,13 @@ class Agent:
         full = time.monotonic() >= self.sync_at
         fields = {}
         if full:
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.0 (client autonome)", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.1 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
-                for name, item in self.approved.items()])
+                for name, item in self.approved.copy().items()])
         with self.lock:
-            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started", "partial", "identity", "layout", "copy", "display_name", "extractedPath", "completedAt")}
+            # Le rapport reste publicable même si une future version ajoute des données locales.
+            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt")
+            reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]}
                        for key in list(self.dirty)[:24]]
         if self.ack:
             fields.update(ack=self.ack[0], accepted=self.ack[1])
@@ -422,7 +431,7 @@ class Agent:
         if self.ack:
             return .25
         if self.dirty or any(j["state"] in {"running", "checking", "extracting"} for j in self.jobs.values()):
-            return 1
+            return 3
         if self.translations:
             return 5
         return 12 if any(j["state"] == "paused" for j in self.jobs.values()) else 30

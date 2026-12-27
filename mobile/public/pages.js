@@ -1,4 +1,4 @@
-import {versions,compare} from './versions.js'
+import {versions,compare,counts} from './versions.js'
 import {icon,avatar} from './art.js'
 import {escape as e,btn,clock,short,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
 
@@ -104,7 +104,7 @@ export function settings(s){
     (s.demo?group('Démonstration locale',panel(s.repos.some(r=>r.releases.some(v=>v.id==='sample250'))?
       linkRow('Voir la publication simulée','sample','box'):linkRow('Simuler une publication','publish','box'))):'')+
     btn('logout',icon('power',19)+'Se déconnecter','danger wide')+
-    '<p class="foot">V7 Mobile · '+(s.demo?'Démonstration locale':'Relais privé')+'</p>'
+    '<p class="foot">V7.1 Unified · '+(s.demo?'Démonstration locale':'Relais privé')+'</p>'
 }
 function publication(s,key,offline){
   const found=releases(s).find(v=>v.p.id===key)
@@ -123,7 +123,7 @@ function publication(s,key,offline){
     action('download',p.id,'download',queue?'Mettre le ZIP en attente':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
-    ${r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
+    ${r.extracted!==false&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
     <div class="notes">${notes||(p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
     ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
     ${p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
@@ -182,7 +182,7 @@ export function sheet(s,type,key,offline){
         .filter(([yes])=>yes).map(([,label])=>'<span>'+label+'</span>').join('')
       return ['Dépôt','<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(r.owner)+'</span></span></div>'+
         panel(field('État',v.status)+field('Installée',r.local)+field('Téléchargée sur PC',r.downloaded)+
-          field('Dernière stable',v.stable)+field('Dernière préversion',v.beta)+field('Dernier téléchargement',r.downloadedAt?date(r.downloadedAt):'—'))+
+          field('Dernière stable',v.stable)+field('Dernière préversion',v.beta)+field(r.dateSource==='extraction'?'Dernière extraction':r.dateSource==='relay'?'Confirmation du transfert':'Dernier téléchargement',r.downloadedAt?date(r.downloadedAt):'—'))+
         (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):'')+
         action('editVersion',r.id,'box','Modifier la version installée','row')+
         (r.active&&r.releases.length?group('Versions',panel(r.releases.map(p=>releaseRow({r,p})+'<div class="tags71">'+badges(p)+'</div>').join(''))):'')+
@@ -195,7 +195,9 @@ export function sheet(s,type,key,offline){
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']
     case 'history':return ['Activité récente',activity(s,40)]
     case 'devices':return ['Appareils',panel((s.demo?toggle('PC Windows simulé','pc',s.pc,'','pc'):'')+(s.devices||[]).map((d,i)=>'<div class="row">'+icon('phone')+'<span class="grow">'+(d.self?'Cet appareil':'Appareil '+(i+1))+'</span>'+btn('revoke','Révoquer','red','',d.id)+'</div>').join(''))+(s.demo?'<p class="muted space">Désactive le PC pour tester la file hors ligne. Les commandes sont simulées.</p>'+btn('pair','Associer un navigateur local','primary wide space'):'<p class="muted space">Utilise le QR temporaire du client Windows pour associer un autre appareil.</p>')]
-    case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+
+    case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+field('Prochain contrôle',s.next?date(s.next):'—')+
+      field('Publications',String(counts(s).releases))+field('Téléchargements',String(counts(s).downloads))+
+      field('Versions installées',String(counts(s).installed))+field('Mises à jour',String(counts(s).updates))+
       (s.demo?'':field('Planification',s.lastCron?date(s.lastCron):'En attente')+
         (s.associationUntil?field('Sans réouverture, accès jusqu’au',date(s.associationUntil)):'')+
         field('Lecture GitHub',s.githubConfigured?'Jeton dédié':'Accès public')+

@@ -9,8 +9,9 @@ await mkdir('.local',{recursive:true})
 async function run(engine,width,height,full=false){
   const srv=local({hot:false}).listen(0,'127.0.0.1')
   await once(srv,'listening')
-  const browser=await engine.launch(engine===chromium?{channel:'chrome'}:{})
+  let browser
   try{
+    browser=await engine.launch(engine===chromium?{channel:'chrome'}:{})
     const origin='http://127.0.0.1:'+srv.address().port
     const page=await browser.newPage({viewport:{width,height},isMobile:true,hasTouch:true,deviceScaleFactor:1})
     page.setDefaultTimeout(4500)
@@ -181,7 +182,9 @@ async function run(engine,width,height,full=false){
     }
     assert.deepEqual(errors,[])
     console.log(engine.name(),width,height,full?'parcours interactif validé':'navigation et fiches validées')
-  }finally{await browser.close();srv.close()}
+  }finally{
+    try{await browser?.close()}finally{srv.close();srv.closeAllConnections()}
+  }
 }
 // Le test modifie sa propre copie de l’interface et ne touche jamais à l’aperçu.
 async function reload(){

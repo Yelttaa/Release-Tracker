@@ -1326,7 +1326,7 @@ class Window(QMainWindow):
             self.say("Options appliquées aux prochains transferts.")
 
     def folder(self,row,installation):
-        if self.demo:return self.say("Les dossiers personnels restent inaccessibles dans l’aperçu.")
+        if getattr(self,"file_preview",self.demo):return self.say("Les dossiers personnels restent inaccessibles dans l’aperçu.")
         path=QFileDialog.getExistingDirectory(self,"Associer un dossier")
         if not path:return
         if installation:
@@ -1780,7 +1780,7 @@ class Window(QMainWindow):
         info.col.addWidget(note)
         v.addWidget(info)
         records=self.cfg.get("snapshots",[])
-        if self.demo and not records:
+        if getattr(self,"file_preview",self.demo) and not records:
             records=[[r[0],r[3].get("local","—"),int(time.time())-86400*(i+1),"",""]
                      for i,r in enumerate(self.rows[:2])]
         previous=self.cfg.get("backups",{})
@@ -1807,7 +1807,7 @@ class Window(QMainWindow):
         key=name.lower()
         tag=m.get("tag")
         source=self.cfg.get("installations",{}).get(key)
-        if self.demo:return self.plan(row,None,[["version.json","Conflit"],["ressources/notice.txt","Identique"],["guide.txt","Nouveau"]])
+        if getattr(self,"file_preview",self.demo):return self.plan(row,None,[["version.json","Conflit"],["ressources/notice.txt","Identique"],["guide.txt","Nouveau"]])
         if not source:return self.folder(row,True)
         def usable(entry):
             return len(entry)>=4 and (entry[2] or (len(entry)>8 and entry[7] and entry[8]))
@@ -1839,12 +1839,12 @@ class Window(QMainWindow):
         v.addWidget(tree)
         consent=QCheckBox("Je valide la sauvegarde et la création d’une copie séparée.")
         v.addWidget(consent)
-        apply=button("Créer les copies" if not self.demo else "Simuler la préparation",dlg.accept,"box","main")
+        apply=button("Créer les copies" if not getattr(self,"file_preview",self.demo) else "Simuler la préparation",dlg.accept,"box","main")
         apply.setEnabled(False)
         consent.toggled.connect(apply.setEnabled)
         v.addWidget(apply)
         if not dlg.exec():return
-        if self.demo:return self.say("Simulation terminée • aucun accès au disque")
+        if getattr(self,"file_preview",self.demo):return self.say("Simulation terminée • aucun accès au disque")
         name,_,_,meta=row
         def ready(result):
             backup,stage=result
@@ -1866,7 +1866,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def restore(self,record):
-        if self.demo:return self.say("Restauration simulée • aucune modification du disque.")
+        if getattr(self,"file_preview",self.demo):return self.say("Restauration simulée • aucune modification du disque.")
         name,version,_,backup,_=record
         if QMessageBox.question(self,"Restauration","Créer une nouvelle copie de cette sauvegarde et lui associer le suivi ?",
                                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return

@@ -259,6 +259,43 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(self.agent.folder(job).name, "atlas - v1 (2)")
         self.assertEqual(partial.stat().st_size,19)
 
+    def test_exact_tag_repeat_path_and_archive_policy(self):
+        self.cmd.update(tag="v2.3.4-beta1",keepZip=True)
+        a=self.start()
+        self.assertTrue(a["completedAt"]>0)
+        self.assertEqual(Path(a["extractedPath"]).name,"atlas - v2.3.4-beta1")
+        self.assertTrue(Path(a["extractedPath"]+".zip").exists())
+        self.cmd.update(id=str(uuid.uuid4()),keepZip=False)
+        with self.assertRaises(ValueError):self.agent.accept(self.cmd)
+        self.cmd["repeat"]=True
+        b=self.start()
+        self.assertEqual(Path(b["extractedPath"]).name,"atlas - v2.3.4-beta1 (2)")
+        self.assertTrue(self.agent.valid_folder(a))
+        self.assertTrue(self.agent.valid_folder(b))
+        self.assertTrue(b["removed"])
+
+    def test_private_folder_never_in_reports(self):
+        self.start()
+        self.agent.sync_at=time.monotonic()+60
+        sent={}
+        def send(**params):
+            sent.update(params)
+            return {}
+        self.api.send=send
+        self.agent.poll()
+        self.assertNotIn("extractedPath",sent["reports"][0])
+        self.assertIn("completedAt",sent["reports"][0])
+        self.assertNotIn("proof",sent["reports"][0])
+        self.assertNotIn("command",sent["reports"][0])
+        self.assertNotIn(str(self.root),str(sent))
+
+    def test_long_pre_release_keeps_its_exact_suffix(self):
+        tag="v12.34.56-"+"preview."*9+"rc.4"
+        cmd=dict(self.cmd,repo="demo/"+"x"*92,tag=tag)
+        name=self.agent.title(dict(command=cmd,naming=71))
+        self.assertTrue(name.endswith(" - "+tag))
+        self.assertLessEqual(len(name),140)
+
     def assert_failed(self):
         job = self.start()
         self.assertEqual(job["state"], "error")

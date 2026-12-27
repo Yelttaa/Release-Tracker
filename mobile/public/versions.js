@@ -32,7 +32,7 @@ export function versions(r){
   const update=!!(r.active&&tag&&tag!==r.ignore&&difference===1)
   const status=!r.active?'Hors suivi':update?'Mise à jour disponible':
     r.local&&difference===0?(candidate&&preview(candidate)?'À jour (préversion)':'À jour (stable)'):
-    r.local?'Installée':r.downloaded?(r.downloadedAt?'Extraite':'Téléchargée'):
+    r.local?'Installée':r.downloaded?(r.extracted!==false&&r.downloadedAt?'Extraite':'Téléchargée'):
     !tag&&beta?'Préversion disponible':tag?'Disponible':'Version inconnue'
   return {stable:stable?.tag,beta:beta?.tag,tag,update,status}
 }

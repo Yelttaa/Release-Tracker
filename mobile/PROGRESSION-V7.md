@@ -52,3 +52,13 @@ Les relevés de traduction distinguent désormais les différences de formulatio
 Dossier de développement isolé sur `v7-unified`, issu de `v7-mobile` et des correctifs Windows 6.5.1. La comparaison de 48 heures reste dans le dossier V7 Mobile. Aucun basculement du relais ou du démarrage Windows. Le client Qt et la PWA de démonstration utilisent le même catalogue local. Les comptes, les chemins locaux et les jetons ne figurent pas dans les captures.
 
 Le relais authentifié distingue les transferts terminés des installations. Les versions comparées, les favoris, la lecture, les catégories et les préférences sont partagés. Une nouvelle copie doit être explicitement demandée. Comparer les versions stables en priorité, avec choix des préversions par dépôt. Une extraction seule ne constitue pas une installation. Les deux aperçus ont été contrôlés en thème sombre. Tests réalisés sur des données fictives, dont les parcours Chrome, WebKit, les gestes et le rechargement. Poursuivre les essais de migration en lecture seule et la validation du client en arrière-plan avant de proposer un déploiement.
+
+### V7.1 · validation locale de la reprise
+
+Les deux aperçus restent liés au serveur de démonstration local. Le parcours combiné modifie un favori sur un écran puis sur l’autre, saisit une catégorie et une version, coupe le réseau, fait expirer le cache de consultation et vérifie la modification après reconnexion et réouverture. Le journal des modifications est séparé du cache. Une nouvelle association, une révocation ou une déconnexion explicite efface ce journal.
+
+Les transferts horodatés gardent la date de réussite même si le rapport parvient plus tard au relais. Un dossier d’extraction historique fournit uniquement une date d’extraction. Le client transmet une liste fermée de champs. Les chemins et les preuves locales sont exclus. Un import incomplet ou concurrent ne doit pas écraser un choix récent.
+
+Les contrôles ont réussi sur 52 tests Python V7, 48 tests JavaScript et deux intégrations SQLite locales. Les 152 tests Windows existants ont réussi avant les derniers ajustements du module Unified. La suite Qt et mobile couplée a été rejouée hors écran. La validation privée en lecture seule a produit une sauvegarde DPAPI vérifiée et un rapprochement local. Aucune valeur personnelle n’est reportée ici.
+
+Pour la suite, consulter [le guide de validation, de migration et de retour arrière](UNIFIED.md). Ne pas lancer la migration avant le bilan de comparaison et l’autorisation. Le Worker Unified a seulement été compilé localement. Le contrôle final sur un appareil iOS associé, les mesures du relais réel et un redémarrage Windows autorisé restent à faire après déploiement.

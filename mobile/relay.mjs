@@ -31,6 +31,14 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       const now=clock()
       const seen=new Set(s.notices.filter(n=>!n.deferred).map(n=>n.id))
       tick(s,now)
+      // Le catalogue de démonstration inclut un transfert déjà terminé.
+      for(const j of s.jobs){
+        if(!j.verified||!j.extracted||j.state!=='done')continue
+        const r=s.repos.find(r=>r.releases.some(p=>p.id===j.release))
+        if(!r||j.at<=(r.downloadedAt||0))continue
+        Object.assign(r,{downloadedAt:j.at,downloadedRelease:j.release,
+          downloaded:r.releases.find(p=>p.id===j.release).tag,extracted:true})
+      }
       const value=fn(s,now)
       if(notify){
         for(const n of s.notices){
@@ -79,7 +87,18 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
         return login(s,now)
       }
       need(dev,'Association nécessaire',401)
-      if(route==='/api/desktop')return desktop(s)
+      if(route==='/api/desktop'){
+        const snapshot=desktop(s)
+        // Sept journées simulées, avec les publications réellement présentes dans la démo.
+        for(const r of snapshot.repos){
+          r.days={}
+          for(let offset=0;offset<7;offset++){
+            const day=new Date(now-offset*86400000).toISOString().slice(0,10)
+            r.days[day]=[1,0,r.releases.filter(p=>new Date(p.at).toISOString().startsWith(day)).length]
+          }
+        }
+        return snapshot
+      }
       if(route==='/api/state'){
         const devices=all('SELECT id FROM devices WHERE expires>?',now).map(d=>({id:d.id,self:d.id===dev.id}))
         return {...s,devices,notices:s.notices.filter(n=>!n.deferred),demo:true}
