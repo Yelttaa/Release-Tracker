@@ -7,10 +7,28 @@ import {generateVAPIDKeys} from 'web-push'
 import {chromium} from 'playwright'
 import {hash} from '../connected.mjs'
 
-test('Worker SQLite local • fermeture par défaut et appairage concurrent à usage unique',async t=>{
+async function isolatedWorker(t,network,bindings={}){
   const origin='https://tracker.example.invalid'
   const token=randomBytes(32).toString('base64url')
   const keys=generateVAPIDKeys()
+  const mf=new Miniflare({workers:[{config:{
+    name:'relay',compatibilityDate:'2026-03-01',compatibilityFlags:['nodejs_compat'],
+    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:network+readFileSync('.local/build/worker.js','utf8')}}},
+    exports:{PrivateRelay:{type:'durable-object',storage:'sqlite'}},
+    env:{...bindings,RELAY:{type:'durable-object',worker:'relay',exportName:'PrivateRelay'},
+      VAPID_PUBLIC:{type:'text',value:keys.publicKey},VAPID_PRIVATE:{type:'text',value:keys.privateKey},
+      VAPID_SUBJECT:{type:'text',value:origin},PUBLIC_ORIGIN:{type:'text',value:origin},PC_HASH:{type:'text',value:hash(token)}}
+  }}]})
+  t.after(()=>mf.dispose())
+  const call=(path,data,cookie='',headers={})=>mf.dispatchFetch(origin+'/api/'+path,{
+    method:data?'POST':'GET',headers:{'content-type':'application/json','x-rt-client':'mobile',origin,cookie,...headers},
+    body:data?JSON.stringify(data):undefined})
+  const sign=(fields)=>({...fields,stamp:Date.now(),nonce:randomUUID()})
+  const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
+  return {mf,origin,call,sign,pc}
+}
+
+test('Worker SQLite local • fermeture par défaut et appairage concurrent à usage unique',async t=>{
   // Le module de test intercepte toutes les sorties. Aucun accès au réseau réel.
   const network=`
     const fetch=async (url,options)=>{
@@ -32,20 +50,7 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
       return new Response(null,{status:404})
     }
   `
-  const mf=new Miniflare({workers:[{config:{
-    name:'relay',compatibilityDate:'2026-03-01',compatibilityFlags:['nodejs_compat'],
-    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:network+readFileSync('.local/build/worker.js','utf8')}}},
-    exports:{PrivateRelay:{type:'durable-object',storage:'sqlite'}},
-    env:{RELAY:{type:'durable-object',worker:'relay',exportName:'PrivateRelay'},
-      VAPID_PUBLIC:{type:'text',value:keys.publicKey},VAPID_PRIVATE:{type:'text',value:keys.privateKey},
-      VAPID_SUBJECT:{type:'text',value:origin},PUBLIC_ORIGIN:{type:'text',value:origin},PC_HASH:{type:'text',value:hash(token)}}
-  }}]})
-  t.after(()=>mf.dispose())
-  const call=(path,data,cookie='',headers={})=>mf.dispatchFetch(origin+'/api/'+path,{
-    method:data?'POST':'GET',headers:{'content-type':'application/json','x-rt-client':'mobile',origin,cookie,...headers},
-    body:data?JSON.stringify(data):undefined})
-  const sign=(fields)=>({...fields,stamp:Date.now(),nonce:randomUUID()})
-  const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
+  const {mf,origin,call,sign,pc}=await isolatedWorker(t,network)
   assert.equal((await call('start',{})).status,401)
   assert.equal((await call('pc',sign({op:'pair'}))).status,403)
   const {pin}=await (await pc({op:'pair'})).json()
@@ -149,4 +154,71 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
     assert.equal(await page.evaluate(()=>localStorage.getItem('rt-demo')),null)
     assert.deepEqual(errors,[])
   }finally{await browser.close()}
+})
+
+test('Déclencheur autonome • première lecture, nouveauté, livraison unique et réponse inchangée sans agent Windows',async t=>{
+  const access=randomBytes(32).toString('hex')
+  const expiry=Date.now()+365*86400000
+  const network=`
+    const fetch=async (url,options)=>{
+      const req=new Request(url,options)
+      const h=req.headers
+      if(req.redirect!=='manual')throw new Error('Redirection refusée')
+      if(url==='https://api.github.com/repos/sample/project/releases?per_page=4'){
+        if(h.get('authorization')!=='Bearer ${access}')return new Response(null,{status:401})
+        const prev=h.get('if-none-match')
+        const headers={'github-authentication-token-expiration':'${new Date(expiry).toISOString()}'}
+        if(prev==='"v2"')return new Response(null,{status:304,headers})
+        if(prev&&prev!=='"v1"')return new Response(null,{status:400})
+        const entry=id=>({id,tag_name:'v'+id,body:'Exemple',assets:[],
+          published_at:new Date(Date.now()-(3-id)*60000).toISOString()})
+        headers.etag=prev?'"v2"':'"v1"'
+        return Response.json(prev?[entry(2),entry(1)]:[entry(1)],{headers})
+      }
+      if(h.get('authorization')==='Bearer ${access}')throw new Error('Identifiant hors de GitHub')
+      if(url.startsWith('https://web.push.apple.com/')&&req.method==='POST'&&h.get('content-encoding')==='aes128gcm')
+        return new Response(null,{status:201})
+      return new Response(null,{status:404})
+    }
+  `
+  const {mf,pc,call,sign}=await isolatedWorker(t,network,{V7_PUBLIC_GITHUB_READ:{type:'text',value:access}})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=(kind,value)=>call('action',sign({kind,value}),cookie)
+  assert.equal((await mobile('add','https://github.com/sample/project')).status,200)
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  assert.equal((await mobile('subscribe',{endpoint:'https://web.push.apple.com/'+randomUUID(),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}})).status,200)
+  const worker=await mf.getWorker('relay')
+  const start=Math.floor(Date.now()/1800000)*1800000
+  const cron=async i=>{
+    const run=await worker.scheduled({scheduledTime:new Date(start+i*1800000),cron:'*/30 * * * *'})
+    assert.equal(run.outcome,'ok')
+    return (await call('state',null,cookie)).json()
+  }
+  const first=await cron(0)
+  assert.equal(first.repos[0].releases.length,1)
+  assert.equal(first.notices.length,0)
+  assert.equal(first.expiryConfirmed,true)
+  assert.equal(first.expires,Math.floor(expiry/1000)*1000)
+  assert.equal((await cron(0)).repos[0].releases.length,1)
+  const second=await cron(1)
+  assert.deepEqual(second.repos[0].releases.map(p=>p.tag),['v2','v1'])
+  assert.equal(second.notices.length,1)
+  assert.equal(second.notices[0].release,'gh-2')
+  const third=await cron(2)
+  assert.equal(third.notices.length,1)
+  assert.ok(!JSON.stringify(third).includes(access))
+  let status
+  for(let i=0;i<50;i++){
+    status=await (await pc({op:'status'})).json()
+    if(status.pushStatus[0]?.status==='accepted')break
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  assert.equal(status.pushStatus[0]?.status,'accepted')
+  assert.equal(status.pushStatus[0]?.type,'release')
+  assert.equal(status.push,0)
+  assert.equal(status.seen,0)
+  assert.deepEqual(status.checks,[2,1,0].map(i=>({at:start+i*1800000,result:'ok',online:false})))
 })

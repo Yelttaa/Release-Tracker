@@ -149,6 +149,30 @@ class WindowsTests(unittest.TestCase):
                 self.agent.accept(cmd)
         self.assertEqual(self.agent.jobs, {})
 
+    def test_confirmed_folder_must_match_local_source_and_release(self):
+        job = self.start()
+        self.assertEqual(job["state"], "done")
+        cmd = dict(self.cmd, id=str(uuid.uuid4()), kind="folder", target=job["id"])
+        self.agent.can_open = True
+        self.agent.approved["demo/autre"] = {"repo": "demo/autre"}
+        with patch.object(windows.os, "startfile", create=True) as launch:
+            for changed in (dict(cmd, repo="demo/autre"), dict(cmd, release="gh-999")):
+                with self.assertRaises(ValueError):
+                    self.agent.accept(changed)
+            launch.assert_not_called()
+            self.assertTrue(self.agent.accept(cmd))
+            self.assertTrue(self.agent.accept(cmd))
+            launch.assert_called_once_with(str(self.agent.folder(job)))
+
+    def test_changed_folder_is_never_opened(self):
+        job = self.start()
+        self.agent.can_open = True
+        (self.agent.folder(job) / "ajout.txt").write_text("après vérification", encoding="utf-8")
+        with patch.object(windows.os, "startfile", create=True) as launch:
+            with self.assertRaises(ValueError):
+                self.agent.accept(dict(self.cmd, id=str(uuid.uuid4()), kind="folder", target=job["id"]))
+            launch.assert_not_called()
+
     def assert_failed(self):
         job = self.start()
         self.assertEqual(job["state"], "error")

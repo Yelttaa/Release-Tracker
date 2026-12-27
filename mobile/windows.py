@@ -187,12 +187,15 @@ class Agent:
             self.jobs[ident] = job
             self.dirty.add(ident)
             return True
+        if op != "open":
+            # Une commande de suivi doit désigner exactement le transfert autorisé sur ce PC.
+            j = self.jobs[c["target"]]
+            require(j["command"]["repo"] == c["repo"] and j["command"]["release"] == c.get("release"))
         if op in ("open", "folder"):
             require(self.can_open)
             if op == "folder":
-                job = self.jobs[c["target"]]
-                require(job["state"] == "done" and self.valid_folder(job))
-                destination = str(self.folder(job))
+                require(j["state"] == "done" and self.valid_folder(j))
+                destination = str(self.folder(j))
             else:
                 destination = self.api.resolve(c)
             # Ne jamais rejouer un lancement après une interruption.
@@ -202,8 +205,6 @@ class Agent:
             with self.db:
                 self.db.execute("UPDATE operations SET accepted=1 WHERE id=?", (ident,))
             return True
-        j = self.jobs[c["target"]]
-        require(j["command"]["repo"] == c["repo"])
         if op == "retry":
             require(j["state"] == "error" and not self.folder(j).exists())
             self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, count=0)

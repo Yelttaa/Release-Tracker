@@ -325,3 +325,47 @@ test('Le secret facultatif reste réservé aux lectures GitHub et ne modifie pas
   assert.throws(()=>t.act('check'),/Quota GitHub/)
   assert.equal(t.db().s.checked,0)
 })
+
+test('Expiration ou révocation de la session connectée • aucun ordre ni envoi tardif',()=>{
+  for(const revoke of [true,false]){
+    const t=lab()
+    t.pc({sources:[{repo:'demo/atlas'}]})
+    t.release()
+    t.advance(28*86400000-30000)
+    const key=createECDH('prime256v1')
+    key.generateKeys()
+    const vapid=webPush.generateVAPIDKeys()
+    Object.assign(t.env,{VAPID_PUBLIC:vapid.publicKey,VAPID_PRIVATE:vapid.privateKey,VAPID_SUBJECT:'https://example.invalid'})
+    t.act('subscribe','',{endpoint:'https://web.push.apple.com/'+secret(),keys:{
+      auth:randomBytes(16).toString('base64url'),p256dh:key.getPublicKey().toString('base64url')}})
+    t.act('download','gh-101')
+    t.act('test','gh-101')
+    const now=t.db().devices[0].until-30000
+    collect(t.db(),now)
+    assert.equal(t.db().out.length,1)
+    assert.equal(t.db().s.commands.length,1)
+    if(revoke)t.act('revoke',t.state().devices[0].id)
+    else t.advance(30000)
+    collect(t.db(),now+30000)
+    assert.equal(t.db().out.length,0)
+    assert.equal(t.pc().command,null)
+    assert.throws(()=>t.state(),e=>e.status===401)
+  }
+})
+
+test('Un accusé réémis après une coupure ne répète ni le transfert ni sa confirmation',()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  t.act('download','gh-101')
+  const {command:c}=t.pc()
+  const report={id:c.id,state:'done',seq:7,bytes:c.total,speed:0,verified:true,extracted:true,removed:true,count:1}
+  const packet={ack:c.id,accepted:true,reports:[report]}
+  t.pc(packet)
+  t.advance(80000)
+  t.pc(packet)
+  assert.equal(t.state().jobs.length,1)
+  assert.equal(t.state().jobs[0].state,'done')
+  assert.equal(t.state().notices.filter(n=>n.type==='transfer').length,1)
+  assert.throws(()=>t.act('download',c.release),e=>e.status===409)
+})

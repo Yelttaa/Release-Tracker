@@ -79,7 +79,7 @@ Le champ `local` est une indication manuelle facultative. Aucune lecture des ins
 python -B windows.py run --open
 ```
 
-Sans `--open`, l’agent refuse les actions d’ouverture. Avec ce paramètre, seuls la page GitHub vérifiée et le dossier extrait contrôlé peuvent être ouverts sur demande. Ajouter `--keep` pour conserver les ZIP. Le processus reste dans le terminal et ne crée aucune entrée de démarrage. Un verrou empêche une deuxième instance sur le même profil. Dans un second terminal placé dans `mobile`, après installation de l’icône sur l’iPhone, lancer la commande suivante.
+Sans `--open`, l’agent refuse les actions d’ouverture. Avec ce paramètre, seuls la page GitHub vérifiée et le dossier extrait contrôlé peuvent être ouverts sur demande. Ajouter `--keep` pour conserver les ZIP. Le processus reste dans le terminal et ne crée aucune entrée de démarrage. Toute commande relative à un transfert doit correspondre au dépôt et à la publication enregistrés localement. Un dossier dont l’empreinte a changé depuis l’extraction ne peut plus être ouvert à distance. Un verrou empêche une deuxième instance sur le même profil. Dans un second terminal placé dans `mobile`, après installation de l’icône sur l’iPhone, lancer la commande suivante.
 
 ```powershell
 python -B windows.py pair
@@ -109,10 +109,25 @@ Edge affiche le QR local temporaire. Ne pas le partager. Sa valeur est placée d
 
 Le journal de reprise est dans [PROGRESSION-V7.md](PROGRESSION-V7.md). Les captures de recette sont locales et contiennent exclusivement des données fictives.
 
-## Quota GitHub et lecture facultative dédiée
+## Lecture GitHub et renouvellement
 
-Le relais fonctionne par défaut sans identifiant GitHub. Les appels publics ont une [limite de 60 requêtes par heure et par adresse IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Sur un hébergement partagé, cette limite peut être atteinte même si le profil surveille peu de dépôts. Le message sur l’accueil indique une nouvelle tentative automatique au créneau autorisé. Les fiches déjà présentes restent consultables. Aucun changement de fréquence et aucune relance forcée ne sont nécessaires.
+Le relais accepte une identité distincte, limitée à la lecture des dépôts publics. En son absence il utilise l’accès anonyme. Les appels publics ont une [limite de 60 requêtes par heure et par adresse IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Sur un hébergement partagé, cette limite peut être atteinte même si le profil surveille peu de dépôts. Le message sur l’accueil indique une nouvelle tentative automatique au créneau autorisé. Les fiches déjà présentes restent consultables. Aucun changement de fréquence et aucune relance forcée ne sont nécessaires.
 
-Si le quota reste épuisé pendant plusieurs contrôles et **uniquement sur décision du propriétaire**, le relais accepte un secret facultatif `V7_PUBLIC_GITHUB_READ`. Sur GitHub, utiliser un jeton à durée limitée, indépendant de la production, en choisissant la lecture seule des dépôts publics. L’API [Lister les publications](https://docs.github.com/en/rest/releases/releases#list-releases) ne nécessite aucun accès en écriture. Ne pas donner accès à un dépôt privé, aux workflows ou à l’administration. Ne pas réutiliser le jeton du poste, de l’outil Git ou de l’automatisation stable.
+Le secret de la recette se nomme `V7_PUBLIC_GITHUB_READ`. Sur GitHub, utiliser un jeton à durée limitée, indépendant de la production, en choisissant la lecture seule des dépôts publics. L’API [Lister les publications](https://docs.github.com/en/rest/releases/releases#list-releases) ne nécessite aucun accès en écriture. Ne pas donner accès à un dépôt privé, aux workflows ou à l’administration. Ne pas réutiliser le jeton du poste, de l’outil Git ou de l’automatisation stable.
 
 Dans le compte Cloudflare de test, sélectionner le Worker de recette, puis ajouter une variable de **type Secret** sous ce nom selon le [guide des secrets Workers](https://developers.cloudflare.com/workers/configuration/secrets/). Saisir la valeur directement dans le formulaire sécurisé. Ne jamais la placer dans un message, le terminal en clair, un fichier suivi, le code de la PWA ou une URL. Enregistrer et attendre le contrôle normal. Si ce secret est retiré, le relais revient aux lectures publiques. Le client ne le reçoit jamais. Cette option ne doit pas servir à ignorer un délai de reprise imposé par GitHub.
+
+### Renouveler sans interrompre les contrôles
+
+1. Dans GitHub, créer un jeton à granularité fine pour son compte personnel, limité à **Public repositories (read-only)**, sans ajouter de droit. Choisir une durée finie. Consulter le [guide officiel](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens). Ne copier aucune valeur dans une conversation.
+2. Sur le même Worker de test, remplacer uniquement `V7_PUBLIC_GITHUB_READ` via le formulaire Cloudflare ou l’invite interactive masquée de Wrangler. Ne passer aucune valeur dans les arguments d’une commande, un fichier ou une variable du frontend. Ne pas modifier les secrets de l’agent ni la paire VAPID.
+3. Vérifier **Réglages → Diagnostic** après le prochain contrôle. Quand GitHub renvoie l’en-tête d’expiration, son horodatage prévaut sur toute indication de secours. Vérifier la nouvelle date et la réussite du contrôle avant de révoquer l’ancien jeton dédié. Les contrôles se déclenchent aux minutes 00 et 30, indépendamment de Windows. La fin de la lecture réseau peut survenir quelques secondes plus tard.
+4. Si l’échéance est inconnue, vérifier la date directement chez GitHub. La variable facultative `V7_GITHUB_EXPIRES_AT` au format ISO UTC peut servir de date indicative à actualiser à chaque rotation. Un rejet du jeton ne doit jamais provoquer un emprunt des accès de production.
+
+Le relais évalue les seuils de 30 jours, 7 jours et 1 jour avant l’expiration, ainsi que l’expiration elle-même. Une seule alerte est créée par seuil pour la même identité. Une reprise tardive signale le seuil le plus proche. Un remplacement écarte les rappels différés de l’ancienne identité. L’activité est conservée dans le profil privé et Web Push respecte les préférences et la plage de silence. La notification ouvre les réglages. La livraison nécessite un appareil encore associé, une permission et un abonnement valides. Une session expire au bout de 28 jours et peut alors nécessiter un nouveau QR.
+
+### Interpréter le diagnostic
+
+Le dernier passage planifié et la dernière lecture complète réussie sont distincts. Seul l’agent authentifié peut lire les résultats agrégés des 48 derniers créneaux, sans nom de dépôt. Chaque entrée précise si le client V7 répondait. Un contrôle réussi hors connexion de l’agent vérifie l’autonomie du relais. Aucune commande ne peut s’exécuter sur Windows tant que son agent est arrêté.
+
+Le test à distance déclenché par le client Windows est limité à une publication stable déjà connue, munie d’une archive et autorisée par le PC. Il requiert une seule association abonnée et ne déclenche aucun téléchargement. Le téléphone initie explicitement la commande depuis la fiche. L’acceptation d’un envoi par Apple ne prouve ni l’affichage de la bannière ni son ouverture.
