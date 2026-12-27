@@ -38,7 +38,7 @@ function message(text){
 function notice(n){
   $('#notice')?.remove()
   clearTimeout(noticeTimer)
-  $('#phone').insertAdjacentHTML('beforeend',btn('detail','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
+  $('#phone').insertAdjacentHTML('beforeend',btn(n.type?.startsWith('expiry-')?'diag':'detail','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
   $('.notice').id='notice'
   noticeTimer=setTimeout(()=>$('#notice')?.remove(),6800)
 }
@@ -285,6 +285,7 @@ document.addEventListener('click',async ev=>{
   if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
+  if(k==='diag')$('#notice')?.remove()
   if(k==='go')return go(id)
   if(k==='updates'||k==='tracked'){query='';filter=k==='updates'?'updates':'all';positions.repo=0;return go('repo')}
   if(k==='filter'){filter=id;return render()}

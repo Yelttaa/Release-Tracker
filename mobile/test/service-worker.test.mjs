@@ -52,3 +52,13 @@ test('Un identifiant mal formé ouvre seulement la boîte interne. Les données 
     sw.events.fetch({request:{url:'https://tracker.example.invalid'+path,method:'GET'},respondWith(){assert.fail('Mise en cache de la réponse privée')}})
   }
 })
+
+test('Les alertes de renouvellement affichent le seuil et ouvrent les réglages',async()=>{
+  for(const days of [30,7,1]){
+    const sw=service()
+    await sw.push({release:null,type:'expiry-'+days,unread:0})
+    assert.ok(sw.notifications[0].body.includes('J−'+days))
+    await sw.click()
+    assert.deepEqual(sw.targets,['https://tracker.example.invalid/#settings'])
+  }
+})

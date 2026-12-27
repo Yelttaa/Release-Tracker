@@ -1,6 +1,7 @@
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
+import {expiryDate} from './token-watch.mjs'
 import {buildPushPayload} from '@block65/webcrypto-web-push'
 
 export const hash=v=>createHash('sha256').update(v).digest('hex')
@@ -129,11 +130,15 @@ export async function scanSource(repo,send=fetch,cache={},credential){
       ...(cache.tag?{'If-None-Match':cache.tag}:{}),
       ...(credential?{Authorization:'Bearer '+credential}:{})},
     redirect:'manual',signal:AbortSignal.timeout(9000)})
+  if(credential&&(res.ok||res.status===304)){
+    cache.expires=expiryDate(res.headers.get('github-authentication-token-expiration'))
+  }
   if(res.status===304&&cache.tag)return null
   if(!res.ok){
     const limit=Number(res.headers.get('x-ratelimit-reset'))*1000
     const delay=Number(res.headers.get('retry-after'))*1000
     if([403,429].includes(res.status)&&(res.headers.get('x-ratelimit-remaining')==='0'||delay>0||res.status===429)){
+      if(delay>0)cache.retryAfter=Date.now()+delay
       cache.wait=Math.max(Date.now()+60000,limit||0,Date.now()+(delay||0))
     }
     throw new Problem('Source indisponible',res.status)
@@ -223,7 +228,22 @@ export function route(db,{path,body:b,session,auth},env,now){
       return {devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
         online:s.pc,seen:s.seen,queue:s.commands.length,transfers:s.jobs.length,push:db.out.length,
         tracked:s.repos.filter(r=>r.active).length,stars:s.repos.filter(r=>r.active&&r.star).length,
-        monitor:s.monitor,last:s.last,next:s.next}
+        monitor:s.monitor,last:s.last,next:s.next,githubConfigured:!!env.V7_PUBLIC_GITHUB_READ,
+        expires:s.expires,expiryConfirmed:s.expiryConfirmed,checks:db.checks||[],lastCron:s.lastCron,
+        pushStatus:db.devices.map(d=>d.delivery).filter(Boolean).map(({status,type,at})=>({status,type,at})),
+        jobs:s.jobs.slice(0,4).map(({state,percent,verified,extracted,removed,count})=>({state,percent,verified,extracted,removed,count}))}
+    }
+    if(b.op==='test-push'){
+      const devices=db.devices.filter(d=>d.subscription)
+      need(devices.length===1,'Un seul appareil abonné est nécessaire',409)
+      const dev=devices[0]
+      const entry=find(s,b.release)
+      need(entry&&entry.r.approved&&entry.p.file&&!entry.p.beta&&!entry.p.dismissed,'Publication stable indisponible',409)
+      need(!dev.testAt||now-dev.testAt>=60000,'Test récent',429)
+      need(s.prefs.alerts,'Notifications désactivées')
+      dev.testAt=now
+      alert(s,entry.p.id,'Test de notification · '+entry.r.name,now,'test',dev.id)
+      return {deferred:s.notices[0].deferred}
     }
     if(b.op==='pair'){
       const pin=token()
@@ -370,7 +390,7 @@ export async function dispatchPush(db,env,now,send=fetch){
   if(dev?.subscription){
     try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),type:item.type},send)}catch{}
   }
-  if(dev)dev.delivery={at:now,status:status>=200&&status<300?'accepted':
+  if(dev)dev.delivery={at:now,type:item.type,status:status>=200&&status<300?'accepted':
     [404,410].includes(status)?'expired':item.tries>=3?'failed':'retry'}
   if(dev&&(status===410||status===404))delete dev.subscription
   if(status>=200&&status<300||status===410||status===404||++item.tries>=4){

@@ -1,6 +1,7 @@
 import {DurableObject} from 'cloudflare:workers'
 import {initial,route,advance,decode,collect,answer,failure,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
 import {need} from './domain.mjs'
+import {recordCheck,updateAccess} from './token-watch.mjs'
 
 const intervals=1800000
 const headers={'User-Agent':'Release-Tracker-Mobile'}
@@ -72,11 +73,17 @@ export class PrivateRelay extends DurableObject{
       if(next?.delivery&&['failed','expired'].includes(next.delivery.status)&&batch.s.activity[0]?.icon==='warning')db.s.activity=[batch.s.activity[0],...db.s.activity].slice(0,60)
     })
   }
-  async scan(){
+  async scan(scheduled=0){
     const repos=this.update((db,now)=>{
       advance(db,now)
-      if(db.scanning>now)return
+      updateAccess(db,this.env,now)
+      if(scheduled&&db.checks?.some(c=>c.at===scheduled))return
+      if(db.scanning>now){
+        if(scheduled)recordCheck(db,scheduled,'busy',db.s.pc)
+        return
+      }
       if(db.throttled>now){
+        if(scheduled)recordCheck(db,scheduled,'quota',db.s.pc)
         db.s.monitor='Quota GitHub temporairement atteint'
         db.s.next=Math.ceil(db.throttled/intervals)*intervals
         return
@@ -86,21 +93,25 @@ export class PrivateRelay extends DurableObject{
       return db.s.repos.filter(r=>r.active).map(r=>({id:r.id,owner:r.owner,slug:r.slug,avatar:r.avatar,tag:db.etags?.[r.id]}))
     })
     if(!repos)return
-    let failures=0,reason='',throttled=0
+    let failures=0,reason='',throttled=0,retryAfter=0,expires=0
     const results=[]
     for(let i=0;i<repos.length&&!throttled;i+=4){
       await Promise.all(repos.slice(i,i+4).map(async r=>{
         const cache={tag:r.tag}
         try{
           const data=await scanSource(r.owner+'/'+r.slug,fetch,cache,this.env.V7_PUBLIC_GITHUB_READ)
+          if(cache.expires)expires=cache.expires
           const avatar=r.avatar||await ownerId(r.owner).catch(()=>null)
           results.push({id:r.id,avatar,data,tag:cache.tag})
-        }catch(e){failures++;throttled=Math.max(throttled,cache.wait||0);reason=e.status?' · HTTP '+e.status:' · réseau'}
+        }catch(e){failures++;retryAfter=Math.max(retryAfter,cache.retryAfter||0);throttled=Math.max(throttled,cache.wait||0);reason=e.status?' · HTTP '+e.status:' · réseau'}
       }))
     }
     this.update((db,now)=>{
       const s=db.s
       db.throttled=throttled
+      db.retryAfter=retryAfter
+      updateAccess(db,this.env,now,expires)
+      if(scheduled)recordCheck(db,scheduled,throttled?'quota':failures?'error':repos.length?'ok':'empty',s.pc)
       db.etags??={}
       for(const row of results){
         const r=s.repos.find(r=>r.active&&r.id===row.id)
@@ -124,7 +135,10 @@ export class PrivateRelay extends DurableObject{
   async fetch(req){
     try{
       const data=await decode(req,this.env.PUBLIC_ORIGIN)
-      const result=this.update((db,now)=>route(db,data,this.env,now))
+      const result=this.update((db,now)=>{
+        updateAccess(db,this.env,now)
+        return route(db,data,this.env,now)
+      })
       if(result.scan)this.ctx.waitUntil(this.scan())
       return result.avatar?await photo(result.avatar):answer(result,req)
     }catch(error){return failure(error)}
@@ -144,6 +158,6 @@ export default {
     }catch(error){return failure(error)}
   },
   async scheduled(_event,env,ctx){
-    if(env.PC_HASH&&env.PUBLIC_ORIGIN)ctx.waitUntil(relay(env).scan())
+    if(env.PC_HASH&&env.PUBLIC_ORIGIN)ctx.waitUntil(relay(env).scan(_event.scheduledTime||Date.now()))
   }
 }
