@@ -5,7 +5,7 @@ import time
 from urllib.error import HTTPError, URLError
 
 
-def receive(api, url, reference, total, path, tick, progress, remember):
+def receive(api, url, reference, total, path, tick, progress, remember, throttle=None):
     # Le descripteur reste ouvert pendant les reprises. Ne jamais rouvrir ni tronquer un fichier tiers.
     received = 0
     with path.open("xb") as file:
@@ -29,6 +29,7 @@ def receive(api, url, reference, total, path, tick, progress, remember):
                             raise IncompleteRead(b"")
                         if received + len(block) > total:
                             raise ValueError("Archive trop grande")
+                        if throttle:throttle(len(block))
                         file.write(block)
                         received += len(block)
                         elapsed = time.monotonic()-since

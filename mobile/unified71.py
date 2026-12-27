@@ -73,15 +73,22 @@ class Client:
                 self.api.send(op="desktop-action",**params)
                 self.wake.set()
                 return
-            # Journaliser avant l’envoi. Un rejeu du même champ ne produit aucun effet secondaire.
-            value=params["value"]
-            changes=[]
-            for old in self.pending:
-                if old["target"]==params["target"] and old["value"]["field"]==value["field"]:
-                    value["before"]=old["value"]["before"]
-                else:changes.append(old)
-            if value["before"]!=value["next"]:changes.append(params)
+            self.batch([params])
+
+    def batch(self,edits):
+        # Un seul journal durable avant la première requête, même pour toute la liste.
+        with self.lock:
+            changes=list(self.pending)
+            for params in edits:
+                windows.require(params["kind"]=="change")
+                value=dict(params["value"])
+                for prior in changes.copy():
+                    if prior["target"]==params["target"] and prior["value"]["field"]==value["field"]:
+                        value["before"]=prior["value"]["before"]
+                        changes.remove(prior)
+                if value["before"]!=value["next"]:changes.append(dict(params,value=value))
             self.store(changes)
+            self.wake.set()
             self.flush()
 
     def resolve(self,edit,keep,current):
@@ -107,7 +114,7 @@ class Client:
                 except (ValueError,OSError):
                     tag,result=None,"indisponible"
             # La clé de comparaison protège aussi les changements intervenus pendant la lecture du disque.
-            if tag or r.get("verifiedTag"):
+            if tag!=r.get("verifiedTag"):
                 self.api.send(op="desktop-files",target=r["id"],before=r.get("local"),
                               previous=r.get("verifiedAt"),tag=tag)
             return tag,result
@@ -132,7 +139,7 @@ class Client:
 
     def load(self):
         with self.lock:
-            if self.pending:self.flush()
+            if self.pending and not self.conflict:self.flush()
             snap=self.api.send(op="desktop",revision=self.previous.get("revision"))
             if snap.get("unchanged"):return self.previous
             self.previous=snap
@@ -150,6 +157,7 @@ def work(agent,stop,wake,client):
             client.recheck.set()
     reviewer=None
     retry_at=0
+    next_review=time.monotonic()+1800
     while not stop.is_set():
         try:
             if client.pending and not client.conflict:
@@ -160,6 +168,9 @@ def work(agent,stop,wake,client):
             if last!=completed:
                 client.recheck.set()
                 last=completed
+            if time.monotonic()>=next_review:
+                next_review=time.monotonic()+1800
+                client.recheck.set()
             if (client.recheck.is_set() and time.monotonic()>=retry_at and
                     (not reviewer or not reviewer.is_alive())):
                 client.recheck.clear()
@@ -234,7 +245,7 @@ def run():
     root=windows.archive.safe_path(Path(link["root"])) if link else windows.ROOT
     identity=read_private(root/"identity.bin")
     campaign=read_private(root/"comparison.dpapi")
-    windows.require(identity and (not campaign or (link and link["plan"]==campaign["plan"] and campaign["end"]<=time.time()*1000)))
+    windows.require(identity and (not campaign or (link and link["plan"]==campaign["plan"] and (campaign["end"]<=time.time()*1000 or link.get("finished")))))
     allowed=read_private(root/"approved71.dpapi")
     windows.require(allowed and len(allowed)<=20)
     api=windows.Transport(identity["origin"],identity["credential"])

@@ -86,7 +86,7 @@ export function collect(db,now){
     &&s.notices.some(n=>(x.notice?n.id===x.notice:n.release===x.release)&&!n.deferred)).slice(-64)
 }
 function addSource(s,repo){
-  need(namePattern.test(repo)&&s.repos.length<20,'Source invalide')
+  need(namePattern.test(repo)&&s.repos.length<80&&s.repos.filter(r=>r.active).length<20,'Source invalide')
   const [owner,slug]=repo.split('/')
   const r={owner,slug,art:'mountain',name:slug,id:id(),active:true,star:false,local:null,tag:null,releases:[]}
   s.repos.push(r)
@@ -210,6 +210,10 @@ function report(s,x,now){
     extraction:Number.isFinite(x.extraction)?Math.max(0,Math.min(x.extraction,100)):0,
     verified:x.verified===true,extracted:x.state==='done'&&!j.zipOnly,removed:x.state==='done'&&x.removed===true,
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
+  if(j.state==='error'&&s.prefs.notifyFailure){
+    activity(s,'Échec du transfert · '+find(s,j.release,false).r.name,'warning',now)
+    alert(s,j.release,'Transfert interrompu',now,'failure')
+  }
   if(j.state==='done'){
     // Une coupure après extraction peut différer la réception du rapport.
     if(Number.isSafeInteger(x.completedAt)&&x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
@@ -292,7 +296,10 @@ export function route(db,{path,body:b,session,auth},env,now){
     agentAuth(auth,env)
     replay(db,b,now)
     if(['adopt','evidence','restore','finish'].includes(b.op))return comparison(db,b,now,addSource)
-    if(b.op==='desktop-seed')return seed(db,b.items,now,b.declare)
+    if(b.op==='desktop-seed'){
+      if(b.legacy)need(b.revision===hash(JSON.stringify(desktop(s))),'Catalogue modifié',409)
+      return seed(db,b.items,now,b.declare,b.legacy)
+    }
     if(b.op==='desktop-files')return files(s,b,now)
     if(b.op==='desktop'){
       const view=desktop(s)
@@ -302,7 +309,7 @@ export function route(db,{path,body:b,session,auth},env,now){
     if(b.op==='desktop-action'){
       if(b.kind==='check')return requestCheck(db,now)
       need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
-      if(b.kind==='add')need(s.repos.length<20)
+      if(b.kind==='add')need(s.repos.filter(r=>r.active).length<20)
       const message=act(s,b,'pc',now)
       if(b.kind==='add')s.repos[0].approved=false
       return {message}
@@ -396,7 +403,7 @@ export function route(db,{path,body:b,session,auth},env,now){
     case 'check':
       return requestCheck(db,now)
     case 'add':{
-      need(s.repos.length<20,'Limite de 20 dépôts')
+      need(s.repos.filter(r=>r.active).length<20,'Limite de 20 dépôts actifs')
       const message=act(s,b,dev.id,now)
       s.repos[0].approved=false
       return {message}

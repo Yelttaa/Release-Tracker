@@ -11,6 +11,12 @@ export function activity(s,text,icon,at){
   s.activity.unshift({text,icon,at})
   s.activity.length=Math.min(60,s.activity.length)
 }
+export const hours=v=>Array.isArray(v)&&v.length===2&&v.every(h=>Number.isSafeInteger(h)&&h>=0&&h<=23)
+function postponed(s,r,now){
+  if(quiet(s.prefs,now))return true
+  const v=r?.silentHours
+  return hours(v)&&v[0]!==v[1]&&quiet({quiet:true,start:String(v[0]).padStart(2,'0')+':00',end:String(v[1]).padStart(2,'0')+':00'},now)
+}
 export function quiet(p,now){
   if(!p.quiet)return false
   const t=new Date(now).toLocaleTimeString('fr-FR',{timeZone:'Europe/Paris',hour:'2-digit',minute:'2-digit'})
@@ -23,8 +29,8 @@ export function find(s,key,active=true){
 export function alert(s,release,text,now,type="release",recipient){
   if(!s.prefs.alerts)return
   const source=find(s,release,false)?.r
-  if(type==='release'&&source?.mute||['transfer','zip'].includes(type)&&source?.transferAlert===false)return
-  const deferred=quiet(s.prefs,now)
+  if(type==='release'&&source?.mute||['transfer','zip'].includes(type)&&(source?.transferAlert??s.prefs.confirmTransfer)===false)return
+  const deferred=postponed(s,source,now)
   s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient})
   s.notices=s.notices.slice(0,40)
 }
@@ -124,7 +130,7 @@ export function tick(s,now){
     alert(s,item.p.id,'Rappel de publication',now,'reminder')
   }
   s.reminders=s.reminders.filter(v=>v.due>now)
-  if(!quiet(s.prefs,now))for(const item of s.notices)if(item.deferred){item.deferred=false;item.at=now}
+  if(!quiet(s.prefs,now))for(const item of s.notices)if(item.deferred&&!postponed(s,find(s,item.release,false)?.r,now)){item.deferred=false;item.at=now}
   if(s.live){
     const waiting=s.commands.filter(c=>c.expires>now)
     if(waiting.length<s.commands.length)activity(s,'Commande expirée sans confirmation du PC','clock',now)
@@ -153,16 +159,18 @@ export function ingest(s,record,now){
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
-    const allowed=['star','active','category','followBeta','installAfter','zipOnly','local','read','ignore','mute','transferAlert','translate']
-    const preference=['alerts','quiet','sync','installAfter','keepZip','zipOnly','color','start','end'].includes(field)&&target==='global'
+    const allowed=['star','active','category','followBeta','installAfter','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
+    const preference=['alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
     need(r,'Élément introuvable',404)
-    if((r[field]??null)===next)return
-    need((r[field]??null)===before,'Conflit de synchronisation. Choisis la version à conserver.',409)
+    const equal=v=>field==='silentHours'?JSON.stringify(r[field]??null)===JSON.stringify(v):(r[field]??null)===v
+    if(equal(next))return
+    need(equal(before),'Conflit de synchronisation. Choisis la version à conserver.',409)
     if(preference)return act(s,{kind:'pref',target:field,value:next},device,now)
     if(field==='active')return act(s,{kind:'follow',target,value:next},device,now)
-    if(field==='local'){
+    if(field==='silentHours')need(next===null||hours(next))
+    else if(field==='local'){
       need(next===null||typeof next==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}$/.test(next))
       r.localOrigin='manual'
     }else if(field==='category')need(typeof next==='string'&&/^[\p{L}\p{M}\d _+.-]{0,40}$/u.test(next))
@@ -239,6 +247,7 @@ export function act(s,{kind,target,value},device,now){
     need(r&&typeof value==='boolean')
     if(kind==='star')r.star=value
     else {
+      if(s.live&&value&&!r.active)need(s.repos.filter(x=>x.active).length<20,'Limite de 20 dépôts actifs')
       r.active=value
       if(!value){
         const ids=r.releases.map(p=>p.id)
@@ -288,7 +297,7 @@ export function act(s,{kind,target,value},device,now){
     return 'Rappel programmé dans 24 heures'
   }
   if(kind==='pref'){
-    const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly'].includes(target)?typeof value==='boolean':
+    const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure'].includes(target)?typeof value==='boolean':
       target==='color'?['menthe','bleu','lilas'].includes(value):
       ['start','end'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)

@@ -106,7 +106,7 @@ def downloads(win,row):
 
 
 def options(win,row,archive=False):
-    from PySide6.QtWidgets import QCheckBox
+    from PySide6.QtWidgets import QCheckBox,QSpinBox
     from desk71 import patch
     name=row[0].lower()
     r=row[3]["source"]
@@ -122,22 +122,129 @@ def options(win,row,archive=False):
         keep=option("Conserver le ZIP après extraction",policy.get("keepZip",win.data["prefs"].get("keepZip",False)))
         keep.setDisabled(default.isChecked())
         default.toggled.connect(keep.setDisabled)
-        opening=option("Ouvrir le dossier après vérification",policy.get("open",True))
+        opening=option("Ouvrir le dossier après vérification",policy.get("open",win.cfg.get("open_folder",True)))
+        previous=option("Garder les anciennes versions ici",policy.get("keepVersions",win.cfg.get("keep_versions",True)))
     else:
         alerts=option("Recevoir les alertes de publication",not r.get("mute"))
-        confirm=option("Confirmer les transferts sur l’iPhone",r.get("transferAlert") is not False)
+        confirm=option("Confirmer les transferts sur l’iPhone",r.get("transferAlert",win.data["prefs"].get("confirmTransfer",True)) is not False)
         translate=option("Traduire les notes de publication",r.get("translate") is not False)
+        from art65 import text
+        hbar,h=line(True)
+        h.addWidget(text("Silence à Paris"))
+        hours=[]
+        for n in r.get("silentHours") or [0,0]:
+            hour=QSpinBox()
+            hour.setRange(0,23)
+            hour.setValue(n)
+            hour.setSuffix(" h")
+            hours.append(hour)
+            h.addWidget(hour)
+        v.addWidget(hbar)
+        v.addWidget(text("Deux heures identiques désactivent cette plage.",12))
     v.addWidget(button("Enregistrer",box.accept,"check","main"))
     if not box.exec():return
     if archive:
-        state={"open":opening.isChecked()}
+        state={"open":opening.isChecked(),"keepVersions":previous.isChecked()}
         if not default.isChecked():state["keepZip"]=keep.isChecked()
         win.cfg.setdefault("archive71",{})[name]=state
         win.save()
         win.say("Options enregistrées. Le mode ZIP seul conserve toujours l’archive vérifiée.")
     else:
         changes=[]
-        for field,value,initial in (("mute",not alerts.isChecked(),False),("transferAlert",confirm.isChecked(),True),
+        schedule=[h.value() for h in hours]
+        if schedule[0]==schedule[1]:schedule=None
+        if schedule!=r.get("silentHours"):changes.append(patch(r,"silentHours",schedule))
+        for field,value,initial in (("mute",not alerts.isChecked(),False),("transferAlert",confirm.isChecked(),win.data["prefs"].get("confirmTransfer",True)),
                                     ("translate",translate.isChecked(),True)):
             if r.get(field,initial)!=value:changes.append(patch(r,field,value))
         win.send(*changes)
+
+
+def review_all(win):
+    """Révision en lot, sans recherche sur le disque ni déclaration implicite."""
+    from art65 import text,Card,INK,DIM
+    from desktop65 import scroll,compact
+    from desk71 import patch
+    from PySide6.QtWidgets import QComboBox
+    box,v=win.dialog("Confirmer les installations",920)
+    box.resize(920,min(730,win.height()))
+    fields=[]
+    paths={}
+    bar,h=line(True)
+    status=text("",13,DIM)
+    h.addWidget(status,1)
+    def suggest():
+        for r,field in fields:
+            if not r.get("local") and r.get("downloaded") and not field.currentText().strip():
+                field.setCurrentText(r["downloaded"])
+    h.addWidget(button("Proposer les versions téléchargées",suggest,"down"))
+    v.addWidget(bar)
+    v.addWidget(text("Les versions saisies restent déclarées jusqu’à la comparaison des fichiers. Les dossiers restent sur ce PC.",12,DIM))
+    body,items=line(False,8,(2,2,10,10))
+    v.addWidget(scroll(body),1)
+    def choose(key,link):
+        raw=QFileDialog.getExistingDirectory(box,"Dossier contenant les fichiers installés","",
+                QFileDialog.ShowDirsOnly|QFileDialog.DontResolveSymlinks)
+        if not raw:return
+        try:
+            path=installation71.directory(Path(raw),win.client.agent.root)
+        except (OSError,ValueError):
+            return status.setText("Dossier incompatible ou lien. Choisis un dossier local.")
+        paths[key]=str(path)
+        link.setText(compact(path.name,20))
+        link.setToolTip(str(path))
+    for row in sorted([x for x in win.rows if x[2]],key=lambda x:win.alias(x[0]).casefold()):
+        name=row[0].lower()
+        r=row[3]["source"]
+        card=Card(pad=11)
+        bar,h=line(True,12)
+        info,col=line(False,4)
+        col.addWidget(text(compact(win.alias(row[0]),26),14,INK,True))
+        col.addWidget(text("Téléchargée · "+(r.get("downloaded") or "—"),12,DIM))
+        h.addWidget(info,1)
+        folder=win.cfg.get("installations",{}).get(name)
+        link=button(compact(Path(folder).name,20) if folder else "Associer",lambda:None,"folder")
+        link.setFixedWidth(200)
+        link.clicked.connect(lambda checked=False,k=name,b=link:choose(k,b))
+        link.setDisabled(win.client.preview)
+        link.setToolTip(folder or ("Aperçu sans accès au disque" if win.client.preview else "Choisir un dossier local"))
+        h.addWidget(link)
+        value=QComboBox()
+        value.setEditable(True)
+        value.lineEdit().setMaxLength(90)
+        value.lineEdit().setPlaceholderText("Non renseignée")
+        value.setFixedWidth(184)
+        value.addItems(list(dict.fromkeys([r.get("local") or "","",r.get("downloaded") or ""]+
+                                         [p["tag"] for p in r["releases"]])))
+        h.addWidget(value)
+        evidence=text(r["summary"]["installation"],12,DIM)
+        evidence.setFixedWidth(164)
+        h.addWidget(evidence)
+        card.col.addWidget(bar)
+        items.addWidget(card)
+        fields.append((r,value))
+    status.setText(str(len(fields))+" dépôts suivis")
+    bar,h=line(True)
+    h.addWidget(button("Annuler",box.reject))
+    h.addStretch()
+    def apply():
+        edits=[]
+        for r,field in fields:
+            tag=field.currentText().strip() or None
+            if tag==r.get("local"):continue
+            if tag and not installation71.TAG.fullmatch(tag):
+                field.setFocus()
+                return status.setText("Version incorrecte · "+compact(r["name"],24))
+            edits.append(patch(r,"local",tag))
+        if paths:
+            win.cfg.setdefault("installations",{}).update(paths)
+            win.save()
+            win.client.recheck.set()
+            win.client.wake.set()
+        box.accept()
+        if edits:win.send(*edits)
+        elif paths:win.say("Comparaison des fichiers demandée.")
+    h.addWidget(button("Confirmer les versions",apply,"check","main"))
+    v.addWidget(bar)
+    box.open()
+    return box

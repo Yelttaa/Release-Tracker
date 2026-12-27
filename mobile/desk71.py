@@ -200,8 +200,17 @@ class Unified(Dashboard,Window):
     def send(self,*changes):
         if not changes:return
         def send_batch():
-            for params in changes:self.client.change(**params)
+            if hasattr(self.client,"batch") and all(c["kind"]=="change" for c in changes):
+                try:self.client.batch(changes)
+                except OSError:
+                    if not self.client.pending:raise
+                    return False
+            else:
+                for params in changes:self.client.change(**params)
         def done(_):
+            if _ is False:
+                self.error=True
+                return self.say("Modifications enregistrées sur ce PC. Reprise à la reconnexion.")
             self.say("Conflit · clique sur Synchroniser" if getattr(self.client,"conflict",None) else "Modification synchronisée")
             self.refresh()
         self.submit("unified-edit",send_batch,done)
@@ -364,6 +373,9 @@ class Unified(Dashboard,Window):
     def repositories(self):
         super().repositories()
         self.tree.horizontalHeaderItem(2).setText("Sur le PC")
+        if self.page==1:
+            from inspect_ui71 import review_all
+            self.search.parentWidget().layout().addWidget(button("Installations",lambda:review_all(self),"folder"))
 
     def again(self,p):
         if QMessageBox.question(self,"Nouvelle copie","Télécharger une autre copie en préservant le dossier existant ?")==QMessageBox.Yes:

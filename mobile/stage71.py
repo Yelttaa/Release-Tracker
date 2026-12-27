@@ -35,9 +35,14 @@ def stage(base):
     import msvcrt
     base=windows.archive.safe_path(base.resolve())
     trial=read_private(base/"comparison.dpapi")
-    require(trial and trial["active"] and trial["end"]<=time.time()*1000)
+    require(trial and trial["active"])
     identity=read_private(base/"identity.bin")
     api=windows.Transport(identity["origin"],identity["credential"])
+    proof=api.send(op="evidence")
+    require(proof["plan"]==trial["plan"] and (proof.get("finished") or (not proof["closed"] and proof["end"]<=time.time()*1000)))
+    from migration7 import live_catalog
+    from profile71 import preserve,current_sources,legacy_payload
+    refs,meta=live_catalog()
     with windows.archive.safe_path(base/"client.lock").open("r+b") as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         backup=windows.HERE/".local"/"backups"
@@ -45,22 +50,21 @@ def stage(base):
         inspect(base,backup,validated=found)
         snap=api.send(op="desktop")
         require(not snap["commands"] and all(j["state"] in windows.END for j in snap["jobs"]))
-        require({r["repo"].lower():r["star"] for r in snap["repos"] if r["active"]}==
-                {r["repo"]:r["star"] for r in trial["sources"]})
+        sources=current_sources(snap,refs)
+        profile=read_private(legacy.root/"Desktop.dat")
+        preserve(base,profile,meta)
+        payload=legacy_payload(profile,snap,meta)
+        # Tous les ajouts doivent aussi avoir été confirmés dans le catalogue V6 authentifié.
+        for r in snap["repos"]:
+            if r["active"]:r["approved"]=r["repo"].lower() in refs
         items=seed_items(snap,found)
-        require(len(items)==len(trial["sources"]))
-        require(api.send(op="desktop-seed",items=items,declare=declaration(trial["plan"]))["ok"])
-        save_private(base/"approved71.dpapi",trial["sources"])
-        settings=base/"settings71.dpapi"
-        if not settings.exists():
-            profile=read_private(legacy.root/"Desktop.dat")["preferences"]
-            from installation71 import legacy_sources
-            state={k:profile[k] for k in ("geometry","accent","collapsed","installations",
-                "installed","folders","snapshots","aliases") if k in profile}
-            state["references71"]=legacy_sources(read_private(legacy.root/"Desktop.dat"))
-            save_private(settings,state)
+        require(len(items)==len(sources))
+        ack=api.send(op="desktop-seed",items=items,declare=declaration(trial["plan"]),
+                     legacy=payload,revision=snap["revision"])
+        require(ack.get("imported71") is True)
+        save_private(base/"approved71.dpapi",sources)
         windows.ROOT.mkdir(exist_ok=True,parents=True)
-        save_private(windows.ROOT/"profile71.dpapi",{"root":str(base),"plan":trial["plan"]})
+        save_private(windows.ROOT/"profile71.dpapi",{"root":str(base),"plan":trial["plan"],"finished":proof.get("finished")})
 
 
 if __name__=="__main__":

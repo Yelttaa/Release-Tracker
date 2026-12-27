@@ -118,7 +118,7 @@ def test():
         try:
             for i in range(5):
                 pc.poll()
-                if pc.thread:pc.thread.join(10)
+                for task in pc.workers.values():task.join(10)
                 if repo().get("downloaded"):break
             current=repo()
             require(current["downloaded"]=="v1.2.0" and current["local"]=="v1.2.0")

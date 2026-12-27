@@ -234,3 +234,32 @@ test('Tableaux de bord, chronologie, vérification manuelle et statistiques UTC 
   assert.equal(t.win('check').scan,true)
   assert.throws(()=>t.mobile('check'),{status:429})
 })
+
+test('Reprise contrôlée des règles et des historiques sans notification rétroactive',()=>{
+  const t=devices(),before=t.pc('desktop')
+  const legacy={prefs:{zipOnly:true,keepZip:true},rules:[{id:t.id,zipOnly:false,silentHours:[22,6]}],
+    transfers:[{source:t.id,tag:'v1',total:22,at:Date.now(),path:'ne jamais copier'}]}
+  const seed=revision=>t.pc('desktop-seed',{revision,legacy,items:[{id:t.id}]})
+  assert.throws(()=>seed('old'),{status:409})
+  assert.ok(seed(before.revision).imported71)
+  assert.ok(seed(t.pc('desktop').revision).imported71)
+  assert.equal(t.state().notices.length,0)
+  assert.equal(t.state().transfers71.length,1)
+  assert.ok(!JSON.stringify(t.state()).includes('ne jamais copier'))
+  assert.equal(t.state().prefs.zipOnly,true)
+  assert.equal(t.pc('desktop').repos[0].zipOnly,false)
+  assert.deepEqual(t.pc('desktop').repos[0].silentHours,[22,6])
+  t.mobile('change',t.id,{field:'silentHours',before:[22,6],next:null})
+  assert.equal(t.pc('desktop').repos[0].silentHours,null)
+})
+test('Retirer du suivi libère la place et conserve les données',()=>{
+  const t=devices()
+  for(let i=1;i<20;i++)t.mobile('add','','https://github.com/demo/r'+i)
+  const r=t.state().repos[0]
+  assert.throws(()=>t.mobile('add','','https://github.com/demo/bis'))
+  t.mobile('follow',r.id,false)
+  t.mobile('add','','https://github.com/demo/bis')
+  assert.equal(t.pc('desktop').counts.tracked,20)
+  assert.equal(t.state().repos.find(v=>v.id===r.id).active,false)
+  assert.throws(()=>t.mobile('follow',r.id,true))
+})

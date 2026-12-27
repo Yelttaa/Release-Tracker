@@ -136,7 +136,9 @@ class Agent:
         self.db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, accepted INT, job TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, star INT, active INT)")
         self.lock = threading.RLock()
-        self.thread = None
+        self.workers = {}
+        self.bandwidth_lock=threading.Lock()
+        self.next_block=0
         self.jobs, self.ack, self.sync_at = {}, None, 0
         self.translations = {}
         self.dirty = set()
@@ -193,6 +195,7 @@ class Agent:
         require(ORDER.fullmatch(job["id"]))
         if job.get("layout") == 2:
             base=self.download_root(job["location71"]) if job.get("location71") else self.root / "files"
+            if job.get("archived71"):base=base/"_Archives"
             return archive.safe_path(base / self.title(job))
         return archive.safe_path(self.root / "files" / job["id"] / "contenu")
 
@@ -332,7 +335,8 @@ class Agent:
         def remember(target):
             self.update(j, partial=target.name, identity=archive.stamp(target)[:2])
 
-        received = receive(self.api, url, reference, c["total"], path, tick, record, remember)
+        received = receive(self.api, url, reference, c["total"], path, tick, record, remember,
+                           lambda size:self.throttle(size,tick))
         while True:
             tick()
             with self.lock:
@@ -379,11 +383,46 @@ class Agent:
                 pass
         self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False,
                     completedAt=int(time.time()*1000), extractedPath=str(folder))
+        if not policy.get("keepVersions",self.settings.get("keep_versions",True)):
+            self.archive_previous(j)
         self.open_result(j,policy)
+
+    def throttle(self,size,tick):
+        limit=self.settings.get("bandwidth",0)
+        if not limit:return
+        with self.bandwidth_lock:
+            self.next_block=max(time.monotonic(),self.next_block)+size/(limit*1048576)
+            deadline=self.next_block
+        while True:
+            tick()
+            delay=deadline-time.monotonic()
+            if delay<=0:return
+            time.sleep(min(.1,delay))
+
+    def archive_previous(self,current):
+        # Déplacer uniquement les sorties intactes appartenant à ce profil, jamais un dossier associé.
+        for j in list(self.jobs.copy().values()):
+            if (j is current or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
+                    or j.get("layout")!=2 or j["command"]["repo"]!=current["command"]["repo"]
+                    or j["command"]["tag"]==current["command"]["tag"]
+                    or j.get("completedAt",0)>=current["completedAt"]):continue
+            try:
+                src=self.folder(j)
+                if src.parent!=self.folder(current).parent or not self.valid_folder(j):continue
+                if any(Path(p).is_relative_to(src) or src.is_relative_to(Path(p)) for p in self.settings.get("installations",{}).values()):continue
+                dest=self.folder(dict(j,archived71=True))
+                dest.parent.mkdir(exist_ok=True)
+                archive.safe_path(dest)
+                with self.lock:
+                    if dest.exists() or j.get("archived71") or not src.is_dir():continue
+                    src.rename(dest)
+                    self.update(j,archived71=True,extractedPath=str(dest))
+            except (ValueError,OSError,KeyError):
+                continue
 
     def open_result(self,j,policy):
         # Effet unique à la fin du transfert, jamais lors de la relecture du journal.
-        if self.can_open and policy.get("open",True):
+        if self.can_open and policy.get("open",self.settings.get("open_folder",True)):
             try:
                 self.show_completed(j)
             except (OSError, ValueError, NotImplementedError, AttributeError):
@@ -449,12 +488,15 @@ class Agent:
                 self.ack = (cmd["id"], accepted)
                 if accepted and cmd["kind"] == "download":
                     self.dirty.add(cmd["id"])
-            if not self.thread or not self.thread.is_alive():
-                j = next((v for v in self.jobs.values() if v["state"] == "queued"), None)
-                if j:
-                    self.update(j, state="running", started=True)
-                    self.thread = threading.Thread(target=self.run_job, args=(j,), daemon=True)
-                    self.thread.start()
+            self.workers={k:t for k,t in self.workers.items() if t.is_alive()}
+            limit=max(1,min(4,int(self.settings.get("parallel",2))))
+            for j in self.jobs.values():
+                if len(self.workers)>=limit:break
+                if j["state"]!="queued" or j["id"] in self.workers:continue
+                self.update(j,state="running",started=True)
+                task=threading.Thread(target=self.run_job,args=(j,),daemon=True)
+                self.workers[j["id"]]=task
+                task.start()
         if full:
             self.refresh_profile(result["sources"])
             self.sync_at = time.monotonic() + (5 if self.translations else 120)

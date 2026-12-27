@@ -99,7 +99,7 @@ export function settings(s){
   return title('Réglages')+
     group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+on('quiet','Mode silencieux','moon')+
       (p.quiet?time('start','Début · Paris')+time('end','Fin · Paris'):'')+linkRow('Tester une notification','test','activity')))+
-    group('Téléchargements',panel(on('zipOnly','Télécharger uniquement le ZIP','download')+on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box')))+
+    group('Téléchargements',panel(on('zipOnly','Télécharger uniquement le ZIP','download')+on('notifyFailure','Prévenir en cas d’échec','bell')+on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+
     (s.demo?group('Démonstration locale',panel(s.repos.some(r=>r.releases.some(v=>v.id==='sample250'))?
@@ -195,7 +195,7 @@ export function sheet(s,type,key,offline){
           action('editCategory',r.id,'repo','Catégorie · '+e(r.category||'Aucune'),'row')+
           toggle('Suivre les préversions','followBeta',!!r.followBeta,r.id,'activity')+
           toggle('Alertes de publication','sourceMute',!r.mute,r.id,'bell')+
-          toggle('Confirmer les transferts','sourceAlert',r.transferAlert!==false,r.id,'check')+
+          toggle('Confirmer les transferts','sourceAlert',(r.transferAlert??s.prefs.confirmTransfer)!==false,r.id,'check')+
           toggle('Traduire les notes','sourceTranslate',r.translate!==false,r.id,'repo')+
           action('sourceZip',r.id,'download','ZIP seul · '+(r.zipOnly==null?'Global · '+(s.prefs.zipOnly?'oui':'non'):r.zipOnly?'Oui':'Non'),'row')+
           action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))+

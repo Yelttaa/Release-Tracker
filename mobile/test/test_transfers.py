@@ -102,6 +102,33 @@ class WindowsTests(unittest.TestCase):
         self.cmd["total"]=len(self.api.data)
         self.assertEqual(self.start()["state"],"error")
 
+    def test_move_only_older_verified_output(self):
+        self.agent.settings["keep_versions"]=False
+        first=self.start()
+        self.agent.update(first,completedAt=1)
+        self.cmd=dict(self.cmd,release="gh-2",tag="v2",id=str(uuid.uuid4()))
+        second=self.start()
+        self.assertTrue(self.agent.valid_folder(second))
+        self.assertEqual(self.agent.folder(second).name,"atlas - v2")
+        self.assertEqual(self.agent.folder(first).parent.name,"_Archives")
+        self.assertTrue(self.agent.valid_folder(first))
+        self.assertTrue(self.create().valid_folder(first))
+
+    def test_associated_or_changed_folder_stays(self):
+        self.agent.settings["keep_versions"]=False
+        first=self.start()
+        self.agent.update(first,completedAt=1)
+        path=self.agent.folder(first)
+        self.agent.settings["installations"]={"demo/atlas":str(path)}
+        self.cmd=dict(self.cmd,release="gh-2",tag="v2",id=str(uuid.uuid4()))
+        self.start()
+        self.assertTrue(path.is_dir())
+        self.agent.settings["installations"].clear()
+        (path/"ajout.txt").write_text("personnel")
+        self.cmd=dict(self.cmd,release="gh-3",tag="v3",id=str(uuid.uuid4()))
+        self.start()
+        self.assertTrue((path/"ajout.txt").exists())
+
     def test_disconnect_resume_verified_boundary(self):
         self.api.failure = "break"
         job = self.start()

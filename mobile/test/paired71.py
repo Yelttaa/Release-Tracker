@@ -29,8 +29,15 @@ win.received(client.load())
 assert win.data["counts"]["stars"]==13
 assert win.data["counts"]["installed"]==12
 assert win.data["counts"]["updates"]==len(win.updates())
+for k,widget in win.figures.items():assert widget.text()==str(win.data["counts"][k])
 win.navigate(1)
 QTest.qWait(240)
+from inspect_ui71 import review_all
+bulk=review_all(win)
+QTest.qWait(130)
+assert len(bulk.findChildren(desk71.QComboBox))==win.data["counts"]["tracked"]
+bulk.grab().save(".local/qt71-associations.png")
+bulk.reject()
 i=next(i for i,row in enumerate(win.visible) if row[3]["source"]["id"]=="r0")
 win.detail(win.visible[i])
 QTest.qWait(150)

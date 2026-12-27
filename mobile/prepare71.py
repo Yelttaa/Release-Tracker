@@ -65,6 +65,10 @@ def recover(catalogue,profile,jobs):
         for job in jobs:
             c=job["command"]
             if c["repo"]!=name or job["state"]!="done":continue
+            if job.get("verified") and c.get("zipOnly") and job.get("archiveHash") and job.get("bytes")==c.get("total") and TAG.fullmatch(c["tag"]):
+                options.append((job.get("completedAt") or 0,c["tag"],False,"mobile"))
+                tags.add(c["tag"])
+                continue
             if not (job.get("verified") and job.get("extracted") and job.get("count") and
                     job.get("proof") and job.get("bytes")==c.get("total") and TAG.fullmatch(c["tag"])):continue
             options.append((job.get("completedAt") or job.get("extractionAt",0),c["tag"],True,"mobile"))
@@ -96,6 +100,7 @@ def recover(catalogue,profile,jobs):
 def extraction_dates(base,jobs):
     reader=windows.Agent.__new__(windows.Agent)
     reader.root=base
+    reader.settings={}
     for job in jobs:
         if job.get("completedAt") or job["state"]!="done":continue
         try:
@@ -152,9 +157,9 @@ def inspect(base,output,*,validated=None):
     origin=windows.trusted_origin(ident["origin"])
     api=windows.Transport(origin,ident["credential"])
     proof=api.send(op="evidence",summaries=True)
-    require(comparison["active"] and not proof["closed"] and comparison["plan"]==proof["plan"])
+    require(comparison["active"] and (not proof["closed"] or proof.get("finished")) and comparison["plan"]==proof["plan"])
     active=[r for r in proof["sources"] if r["active"]]
-    require({r["repo"]:r["star"] for r in active}=={r["repo"]:r["star"] for r in comparison["sources"]})
+    require(len(active)==len({r["repo"] for r in active}) and len(active)<=20)
     jobs,db=db_snapshot(base)
     require(all(j["state"] in windows.END for j in jobs))
     extraction_dates(base,jobs)
