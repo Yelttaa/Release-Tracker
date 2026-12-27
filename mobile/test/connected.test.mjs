@@ -72,6 +72,7 @@ test('Notifications supprimées puis restaurées et envoi Web Push chiffré sans
   await dispatchPush(db,t.env,Date.now()+10,async(url,request)=>{
     assert.equal(url,sub.endpoint)
     assert.equal(request.method.toUpperCase(),'POST')
+    assert.equal(request.redirect,'manual')
     assert.ok(!Buffer.from(request.body).includes('gh-102'))
     assert.equal(new Headers(request.headers).get('content-encoding'),'aes128gcm')
     count++
@@ -141,7 +142,7 @@ test('Publication simultanée de deux versions, amorçage silencieux et synchron
   let n=2
   const send=async(url,request)=>{
     assert.equal(url,'https://api.github.com/repos/demo/atlas/releases?per_page=4')
-    assert.equal(request.redirect,'error')
+    assert.equal(request.redirect,'manual')
     return Response.json(list.slice(0,n))
   }
   mergeFeed(s,r,await scanSource('demo/atlas',send),now)
@@ -294,4 +295,14 @@ test('Le moniteur respecte le cache conditionnel et les limitations de GitHub',a
   const now=Date.now()
   await assert.rejects(scanSource('demo/atlas',async()=>new Response(null,{status:429,headers:{'Retry-After':'3600'}}),cache))
   assert.ok(cache.wait>=now+3600000)
+})
+
+test('Le relais refuse une redirection GitHub sans interroger la nouvelle destination',async()=>{
+  let calls=0
+  await assert.rejects(scanSource('demo/atlas',async(url,init)=>{
+    assert.equal(init.redirect,'manual')
+    calls++
+    return Response.redirect('https://example.invalid/',302)
+  }),e=>e.status===302)
+  assert.equal(calls,1)
 })

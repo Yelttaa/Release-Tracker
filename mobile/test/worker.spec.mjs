@@ -14,7 +14,10 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
   // Le module de test intercepte toutes les sorties. Aucun accès au réseau réel.
   const network=`
     const fetch=async (url,options)=>{
-      const address=new URL(url)
+      // Faire valider les options par workerd avant de simuler la réponse du service distant.
+      const outgoing=new Request(url,options)
+      if(outgoing.redirect!=='manual')throw new Error('Redirection interdite')
+      const address=new URL(outgoing.url)
       if(address.host==='api.github.com'&&address.pathname==='/repos/sample/project/releases'){
         return Response.json([{id:701,tag_name:'v1.0',body:'Test',published_at:new Date().toISOString(),assets:[]}])
       }

@@ -42,7 +42,7 @@ export async function transmit(sub,env,notification,send=fetch){
   const {release,unread,type}=notification
   const payload=await buildPushPayload({data:JSON.stringify({release,unread,type}),options:{ttl:3600}},
     subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
-  return (await send(subscription.endpoint,{...payload,redirect:'error',signal:AbortSignal.timeout(8000)})).status
+  return (await send(subscription.endpoint,{...payload,redirect:'manual',signal:AbortSignal.timeout(8000)})).status
 }
 export function collect(db,now){
   const {s}=db
@@ -125,7 +125,7 @@ export async function scanSource(repo,send=fetch,cache={}){
   const res=await send('https://api.github.com/repos/'+repo+'/releases?per_page=4',{
     headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
       ...(cache.tag?{'If-None-Match':cache.tag}:{})},
-    redirect:'error',signal:AbortSignal.timeout(9000)})
+    redirect:'manual',signal:AbortSignal.timeout(9000)})
   if(res.status===304&&cache.tag)return null
   if(!res.ok){
     const limit=Number(res.headers.get('x-ratelimit-reset'))*1000

@@ -23,9 +23,9 @@ Branche exclusive `v7-mobile`. Le profil V7, son agent Windows et son relais de 
 
 ## Recette complète
 
-La commande `npm.cmd run verify` passe les 25 tests Node, les 14 tests Python et l’intégration du Worker SQLite. Les parcours tactiles Chrome et WebKit, les quatre géométries d’iPhone installé, le chargement à froid après une coupure, le clavier et le rechargement à chaud ont été contrôlés. Voir [le guide](DEPLOIEMENT.md) et la galerie locale `.local/GALERIE-V7.html` de 19 captures fictives.
+La commande `npm.cmd run verify` passe les 26 tests Node, les 14 tests Python et l’intégration du Worker SQLite. Les parcours tactiles Chrome et WebKit, les quatre géométries d’iPhone installé, le chargement à froid après une coupure, le clavier et le rechargement à chaud ont été contrôlés. Voir [le guide](DEPLOIEMENT.md) et la galerie locale `.local/GALERIE-V7.html` de 19 captures fictives.
 
-L’API de test refuse l’accès anonyme aux données, aux avatars et aux commandes. Les fichiers publics de la recette ont été comparés au code local. Vérifier de nouveau après tout déploiement. Le contrôle automatique distant à la prochaine demi-heure reste à observer.
+L’API de test refuse l’accès anonyme aux données, aux avatars et aux commandes. Les fichiers publics de la recette ont été comparés au code local. Vérifier de nouveau après tout déploiement. Le déclencheur s’est exécuté à la demi-heure mais le moteur du Worker refusait le mode de redirection des appels GitHub et Web Push. Reproduction dans workerd et correction en mode manuel avec rejet des redirections. Le test d’intégration construit maintenant chaque requête sortante dans le moteur avant de simuler la réponse. Contrôle distant à refaire après déploiement.
 
 ## À valider physiquement au retour
 
