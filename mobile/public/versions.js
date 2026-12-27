@@ -45,7 +45,35 @@ export function versions(r){
 export function counts(s){
   const a=s.repos.filter(r=>r.active)
   return {tracked:a.length,stars:a.filter(r=>r.star).length,installed:a.filter(r=>r.local).length,
-    updates:a.filter(r=>versions(r).update).length,downloads:s.jobs.filter(j=>j.state==='done').length,
+    updates:a.filter(r=>versions(r).update).length,downloads:s.jobs.filter(j=>j.state==='done').length+(s.transfers71||[]).length,
+    failed:a.filter(r=>r.failed).length,active:s.jobs.filter(j=>!['error','done','cancelled'].includes(j.state)).length,
     pending:s.commands.filter(c=>c.kind==='download').length+s.jobs.filter(j=>j.state==='queued').length,
     releases:a.reduce((n,r)=>n+r.releases.length,0)}
+}
+
+// Les jours de contrôle sont bornés en UTC. Une absence de mesures reste inconnue.
+export function statistics(s,days,now=Date.now()){
+  const start=new Date(now-(days-1)*86400000).toISOString().slice(0,10)
+  let attempts=0,errors=0
+  const top=[]
+  for(const r of s.repos.filter(r=>r.active)){
+    let n=0,measured=false
+    for(const [date,v] of Object.entries(r.days||{})){
+      if(date<start)continue
+      attempts+=v[0];errors+=v[1];n+=v[2];measured=true
+    }
+    if(measured)top.push([n,r.name])
+  }
+  top.sort((a,b)=>b[0]-a[0]||a[1].localeCompare(b[1],'fr'))
+  const from=Date.parse(start+'T00:00:00Z')
+  const done=[...(s.transfers71||[]),...s.jobs.filter(j=>j.state==='done')]
+    .filter(j=>(j.completedAt||j.at)>=from)
+  const size=j=>j.total||Math.round((s.repos.flatMap(r=>r.releases).find(p=>p.id===j.release)?.size||0)*1048576)
+  return {success:attempts?(100*(attempts-errors)/attempts).toFixed(2).replace('.',',')+' %':'—',
+    top:top.slice(0,5),downloads:done.length,bytes:done.reduce((sum,j)=>sum+size(j),0)}
+}
+export function timeline(s){
+  const imported=(s.transfers71||[]).map(j=>({at:j.at,icon:'download',source:j.source,
+    text:'Téléchargement Windows · '+(s.repos.find(r=>r.id===j.source)?.name||'Archive')+' '+j.tag}))
+  return [...s.activity,...imported].sort((a,b)=>b.at-a.at)
 }

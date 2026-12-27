@@ -10,8 +10,8 @@ export function comparison(db,b,now,add){
   const s=db.s
   const w=db.trial
   if(b.op==='evidence'){
-    const selected=b.summaries===true&&w&&!w.closed
-    return {start:w?.start,end:w?.end,closed:!!w?.closed,plan:w?.plan,
+    const selected=b.summaries===true&&w&&(!w.closed||w.finished)
+    return {start:w?.start,end:w?.end,closed:!!w?.closed,finished:w?.finished,plan:w?.plan,
       counts:{notices:s.notices.length,commands:s.commands.length,transfers:s.jobs.length,push:db.out.length},
       events:w?.events||[],checks:w?.checks||[],overflow:!!w?.overflow,
       sources:s.repos.map(r=>({repo:name(r),active:r.active,star:r.star,approved:r.approved,
@@ -22,8 +22,17 @@ export function comparison(db,b,now,add){
         translated:r.releases.filter(p=>p.translated).length}))}
   }
   need(typeof b.plan==='string'&&/^[a-f0-9-]{36}$/.test(b.plan))
+  if(b.op==='finish'){
+    need(w?.plan===b.plan&&(!w.closed||w.finished),'Comparaison inconnue',409)
+    if(!w.finished){
+      w.plannedEnd=w.end
+      w.end=Math.min(now,w.end)
+      w.finished=w.closed=now
+    }
+    return {closed:true,finished:w.finished,end:w.end}
+  }
   if(b.op==='adopt'&&w?.plan===b.plan&&!w.closed)return {start:w.start,end:w.end}
-  if(b.op==='restore'&&w?.plan===b.plan&&w.closed)return {closed:true}
+  if(b.op==='restore'&&w?.plan===b.plan&&w.closed&&!w.finished)return {closed:true}
   need(!running(db,now),'Opération en cours',409)
   if(b.op==='restore'){
     need(w?.plan===b.plan&&!w.closed,'Comparaison inconnue',409)

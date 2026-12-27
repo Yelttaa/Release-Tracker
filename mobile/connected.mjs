@@ -191,6 +191,12 @@ export async function scanSource(repo,send=fetch,cache={},credential){
 export function avatarId(s,r,data){
   if(data?.author?.id&&data.author.login?.toLowerCase()===r.owner.toLowerCase())r.avatar=data.author.id
 }
+function requestCheck(db,now){
+  need(!(db.throttled>now),'Quota GitHub atteint · Reprise au prochain contrôle autorisé',429)
+  need(now-(db.s.checked||0)>=1800000,'Contrôle déjà demandé dans les 30 dernières minutes',429)
+  db.s.checked=now
+  return {scan:true,message:'Vérification demandée'}
+}
 function report(s,x,now){
   const j=s.jobs.find(j=>j.id===x.id)
   need(j,'Transfert inconnu',409)
@@ -237,7 +243,16 @@ function exchange(s,b,now){
     need(Array.isArray(b.reports)&&b.reports.length<=32)
     for(const x of b.reports)if(s.jobs.some(j=>j.id===x.id))report(s,x,now)
   }
-  s.jobs=s.jobs.filter((j,i)=>i<40||!['done','cancelled'].includes(j.state))
+  // Conserver les volumes antérieurs à la fenêtre de détail, sans conserver d’URL.
+  s.jobs=s.jobs.filter((j,i)=>{
+    if(i<40||!['done','cancelled'].includes(j.state))return true
+    if(j.state==='done'){
+      const source=find(s,j.release,false)
+      if(source)(s.transfers71??=[]).push({source:source.r.id,tag:source.p.tag,total:j.total,at:j.completedAt||j.at})
+    }
+    return false
+  })
+  if(s.transfers71?.length>500)s.transfers71=s.transfers71.sort((a,b)=>b.at-a.at).slice(0,500)
   while(s.commands.length&&!can(s,s.commands[0].kind,s.commands[0].target,s.commands[0].repeat))s.commands.shift()
   const c=s.commands[0]
   let command=null
@@ -276,7 +291,7 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/pc'){
     agentAuth(auth,env)
     replay(db,b,now)
-    if(['adopt','evidence','restore'].includes(b.op))return comparison(db,b,now,addSource)
+    if(['adopt','evidence','restore','finish'].includes(b.op))return comparison(db,b,now,addSource)
     if(b.op==='desktop-seed')return seed(db,b.items,now,b.declare)
     if(b.op==='desktop-files')return files(s,b,now)
     if(b.op==='desktop'){
@@ -285,6 +300,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       return b.revision===revision?{unchanged:true}:{...view,revision}
     }
     if(b.op==='desktop-action'){
+      if(b.kind==='check')return requestCheck(db,now)
       need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
       if(b.kind==='add')need(s.repos.length<20)
       const message=act(s,b,'pc',now)
@@ -378,10 +394,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       delete dev.delivery
       return {message:'Notifications désactivées'}
     case 'check':
-      need(!(db.throttled>now),'Quota GitHub atteint · Reprise au prochain contrôle autorisé',429)
-      need(now-s.checked>=1800000,'Contrôle déjà demandé dans les 30 dernières minutes',429)
-      s.checked=now
-      return {scan:true,message:'Vérification demandée'}
+      return requestCheck(db,now)
     case 'add':{
       need(s.repos.length<20,'Limite de 20 dépôts')
       const message=act(s,b,dev.id,now)

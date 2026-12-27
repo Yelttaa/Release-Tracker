@@ -56,7 +56,7 @@ def presentation(data):
         name=r["repo"]
         order=r["releases"]
         selected=next((p for p in order if p["tag"]==r["summary"].get("tag")),order[0] if order else None)
-        meta=dict(unified=r["summary"],source=r,days=r.get("days",{}),local=r.get("local"),downloaded=r.get("downloaded"),
+        meta=dict(unified=r["summary"],source=r,failed=r.get("failed",False),days=r.get("days",{}),local=r.get("local"),downloaded=r.get("downloaded"),
                   checked=(r.get("checked") or data["last"] or 0)//1000)
         if selected:
             p=selected
@@ -75,7 +75,10 @@ def presentation(data):
     return rows,sorted(alerts,key=lambda a:a[1],reverse=True),read
 
 
-class Unified(Window):
+from dashboard71 import Dashboard
+
+
+class Unified(Dashboard,Window):
     unified=True
 
     def __init__(self,client,stop=None,requests=None):
@@ -162,8 +165,10 @@ class Unified(Window):
             s=max(0,int((self.data.get("next") or 0)/1000-time.time()))
             self.clock.setText(f"{s//60} min {s%60:02d} s" if self.data else "—")
             n=self.data.get("counts",{})
+            self.transfer_count.setText(str(n.get("active","—")))
+            if self.error:self.clock.setText("Hors ligne")
             self.scan.setText(f"{n.get('installed',0)} installées   ·   {n.get('pending',0)} en attente\n"+
-                ("Synchronisé à "+time.strftime("%H:%M:%S",time.localtime(self.last_sync)) if self.last_sync else state))
+                (state if self.error or not self.last_sync else self.data.get("monitor") or "Synchronisé à "+time.strftime("%H:%M:%S",time.localtime(self.last_sync))))
             self.transfer_count.setText(str(sum(j["state"] not in windows.END for j in self.data.get("jobs",[]))))
 
     def check_now(self):

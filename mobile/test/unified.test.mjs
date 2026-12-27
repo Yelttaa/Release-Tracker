@@ -215,3 +215,22 @@ test('ZIP seul vérifié, réglage figé à la prise en charge et aucun marquage
   t.mobile('folder',c.id)
   assert.equal(t.pc('poll').command.target,c.id)
 })
+
+test('Tableaux de bord, chronologie, vérification manuelle et statistiques UTC identiques',async()=>{
+  const {statistics,timeline}=await import('../public/versions.js')
+  const t=devices()
+  const day=new Date().toISOString().slice(0,10)
+  t.db.s.repos[0].days={[day]:[4,1,2]}
+  t.db.s.repos[0].failed=true
+  t.db.s.transfers71=[{source:t.id,at:Date.now(),tag:'v1',total:400}]
+  const pc=t.pc('desktop'),phone=t.state()
+  assert.deepEqual(pc.counts,counts(phone))
+  assert.equal(pc.counts.failed,1)
+  assert.deepEqual(pc.activity,timeline(phone))
+  for(const days of [7,30])assert.deepEqual(pc.statistics[days],statistics(phone,days))
+  assert.equal(pc.statistics[7].success,'75,00 %')
+  assert.equal(pc.statistics[7].bytes,400)
+  assert.equal(pc.recent[0].tag,phone.repos[0].releases[0].tag)
+  assert.equal(t.win('check').scan,true)
+  assert.throws(()=>t.mobile('check'),{status:429})
+})

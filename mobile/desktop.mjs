@@ -1,7 +1,7 @@
 // Projection privée du même catalogue pour les deux interfaces.
 // Une extraction vérifiée prouve le téléchargement, jamais l’installation.
 import {find,need} from './domain.mjs'
-import {versions,counts} from './public/versions.js'
+import {versions,counts,statistics,timeline} from './public/versions.js'
 
 export function downloaded(s,j,automatic=false){
   if(j.state!=='done'||!j.verified||(!j.zipOnly&&(!j.extracted||!j.count))||!j.total||j.bytes!==j.total)return
@@ -19,8 +19,10 @@ export function downloaded(s,j,automatic=false){
 export function desktop(s){
   // Pas d’identité mobile, de cookie, de clé Web Push, d’identité de commande ni d’URL de fichier.
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
+    activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
+    recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
     commands:s.commands.map(({target,kind})=>({target,kind})),
-    repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,
+    repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       summary:versions(r),mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
       releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,file:p.file,size:p.size,

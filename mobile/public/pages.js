@@ -1,4 +1,4 @@
-import {versions,compare,counts,installation} from './versions.js'
+import {versions,compare,counts,installation,statistics} from './versions.js'
 import {icon,avatar} from './art.js'
 import {escape as e,btn,clock,short,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
 
@@ -202,7 +202,11 @@ export function sheet(s,type,key,offline){
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']
-    case 'history':return ['Activité récente',activity(s,40)]
+    case 'history':return ['Historique et statistiques',[7,30].map(days=>{
+      const v=statistics(s,days)
+      return group(days+' jours · UTC',panel(field('Contrôles réussis',v.success)+field('Téléchargements',String(v.downloads))+
+        field('Volume transféré',amount(v.bytes/1048576))+v.top.map(([n,name])=>field(e(name),String(n)+' publ.')).join('')))
+    }).join('')+group('Activité récente',activity(s,200))]
     case 'devices':return ['Appareils',panel((s.demo?toggle('PC Windows simulé','pc',s.pc,'','pc'):'')+(s.devices||[]).map((d,i)=>'<div class="row">'+icon('phone')+'<span class="grow">'+(d.self?'Cet appareil':'Appareil '+(i+1))+'</span>'+btn('revoke','Révoquer','red','',d.id)+'</div>').join(''))+(s.demo?'<p class="muted space">Désactive le PC pour tester la file hors ligne. Les commandes sont simulées.</p>'+btn('pair','Associer un navigateur local','primary wide space'):'<p class="muted space">Utilise le QR temporaire du client Windows pour associer un autre appareil.</p>')]
     case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+field('Prochain contrôle',s.next?date(s.next):'—')+
       field('Publications',String(counts(s).releases))+field('Téléchargements',String(counts(s).downloads))+

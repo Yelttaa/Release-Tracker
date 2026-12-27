@@ -131,7 +131,8 @@ export class PrivateRelay extends DurableObject{
         for(const d of Object.keys(r.days))if(d<new Date(now-29*86400000).toISOString().slice(0,10))delete r.days[d]
         const sample=r.days[day]??=[0,0,0]
         sample[0]++
-        if(!results.some(row=>row.id===r.id))sample[1]++
+        r.failed=!results.some(row=>row.id===r.id)
+        if(r.failed)sample[1]++
       }
       for(const row of results){
         const r=s.repos.find(r=>r.active&&r.id===row.id)
@@ -159,7 +160,7 @@ export class PrivateRelay extends DurableObject{
       const result=this.update((db,now)=>{
         updateAccess(db,this.env,now)
         if(this.env.LAB71==='isolated'){
-          need(!['adopt','restore'].includes(data.body?.op)&&!['add','check'].includes(data.body?.kind),
+          need(!['adopt','restore','finish'].includes(data.body?.op)&&!['add','check'].includes(data.body?.kind),
             'Recette isolée · catalogue fictif uniquement',403)
         }
         return route(db,data,this.env,now)
