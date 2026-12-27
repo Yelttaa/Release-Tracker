@@ -61,8 +61,10 @@ exit 1
                    RT_RUN_KEY=self.rt.RUN,RT_RUN_NAME=self.rt.NAME,
                    RT_RUN_ABSENT=str(int(value is None)),RT_RUN_VALUE=value or "")
         try:
-            result=subprocess.run([str(shell),"-NoProfile","-NonInteractive","-Command",probe],
-                env=env,cwd=system,timeout=8,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
+            # Cold CIM initialization can take longer than eight seconds on a
+            # fresh Windows image. Keep the upper bound and fail closed.
+            result=subprocess.run([str(shell),"-NoLogo","-NoProfile","-NonInteractive","-Command",probe],
+                env=env,cwd=system,timeout=30,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
                 stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise OSError("Vérification du démarrage trop longue") from None

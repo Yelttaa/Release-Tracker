@@ -60,8 +60,9 @@ class StartupChecks(unittest.TestCase):
 
     def test_provider_timeout_never_reports_success(self):
         with patch.dict(os.environ,{"SystemRoot":"Windows","UNRELATED":"ignored"}), \
-             patch.object(subprocess,"run",side_effect=subprocess.TimeoutExpired("probe",8)) as run:
+             patch.object(subprocess,"run",side_effect=subprocess.TimeoutExpired("probe",30)) as run:
             with self.assertRaises(OSError):self.registry.read()
+        self.assertEqual(run.call_args.kwargs["timeout"],30)
         self.assertNotIn("UNRELATED",run.call_args.kwargs["env"])
         self.assertNotIn(self.local.value,str(run.call_args.args))
         self.assertEqual(run.call_args.kwargs["stdout"],subprocess.DEVNULL)
