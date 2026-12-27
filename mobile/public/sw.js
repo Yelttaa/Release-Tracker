@@ -1,5 +1,5 @@
-const cache='tracker-shell-v4'
-const assets=['/','/style.css','/app.js','/art.js','/ui.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
+const cache='tracker-shell-v5'
+const assets=['/','/style.css','/app.js','/art.js','/ui.js','/versions.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
   await shell.addAll(assets)

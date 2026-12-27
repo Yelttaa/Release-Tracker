@@ -1,3 +1,4 @@
+import {downloaded,desktop,desktopStar} from './desktop.mjs'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
@@ -112,7 +113,7 @@ function syncSources(s,items,now){
       mergeFeed(s,r,entries,now)
       if(r.releases.length&&!s.last)s.monitor='Import initial du PC'
     }
-    if(Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
+    if(!r.localOrigin&&Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
     if(Array.isArray(item.translations))for(const t of item.translations.slice(0,4)){
       const p=r.releases.find(v=>v.id===t.id)
       if(!p||!Array.isArray(t.notes))continue
@@ -197,6 +198,7 @@ function report(s,x,now){
     verified:x.verified===true,extracted:x.state==='done',removed:x.state==='done'&&x.removed===true,
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
   if(j.extracted){
+    downloaded(s,j,true)
     activity(s,'Extraction terminée · '+find(s,j.release,false).r.name,'check',now)
     alert(s,j.release,'Téléchargement et extraction terminés',now,'transfer')
   }
@@ -227,7 +229,7 @@ function exchange(s,b,now){
     for(const x of b.reports)if(s.jobs.some(j=>j.id===x.id))report(s,x,now)
   }
   s.jobs=s.jobs.filter((j,i)=>i<40||!['done','cancelled'].includes(j.state))
-  while(s.commands.length&&!can(s,s.commands[0].kind,s.commands[0].target))s.commands.shift()
+  while(s.commands.length&&!can(s,s.commands[0].kind,s.commands[0].target,s.commands[0].repeat))s.commands.shift()
   const c=s.commands[0]
   let command=null
   if(c){
@@ -237,7 +239,7 @@ function exchange(s,b,now){
       const {r,p}=source
       c.sent=true
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
-        release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576)}
+        release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576),repeat:!!c.repeat,keepZip:!!s.prefs.keepZip}
     }
   }
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
@@ -246,7 +248,12 @@ function exchange(s,b,now){
 export function advance(db,now){
   const {s}=db
   db.devices=db.devices.filter(d=>d.until>now)
-  s.commands=s.commands.filter(c=>db.devices.some(d=>d.id===c.device))
+  s.commands=s.commands.filter(c=>c.device==='pc'||db.devices.some(d=>d.id===c.device))
+  // Reprendre une seule fois les extractions antérieures, sans réémettre leurs alertes.
+  if(!db.downloadHistoryV1){
+    for(const job of s.jobs)downloaded(s,job)
+    db.downloadHistoryV1=true
+  }
   s.pc=s.seen?now-s.seen<75000:null
   tick(s,now)
 }
@@ -257,6 +264,15 @@ export function route(db,{path,body:b,session,auth},env,now){
     agentAuth(auth,env)
     replay(db,b,now)
     if(['adopt','evidence','restore'].includes(b.op))return comparison(db,b,now,addSource)
+    if(b.op==='desktop')return desktop(s)
+    if(b.op==='desktop-star')return desktopStar(s,b)
+    if(b.op==='desktop-action'){
+      need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
+      if(b.kind==='add')need(s.repos.length<20)
+      const message=act(s,b,'pc',now)
+      if(b.kind==='add')s.repos[0].approved=false
+      return {message}
+    }
     if(b.op==='status'){
       return {devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
         online:s.pc,seen:s.seen,queue:s.commands.length,transfers:s.jobs.length,push:db.out.length,

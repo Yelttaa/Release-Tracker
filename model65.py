@@ -73,6 +73,10 @@ def status(rt,row,running=()):
     if not active:return "Hors suivi","gray"
     if m.get("failed"):return "Inaccessible","red"
     if name.lower() in running:return "Téléchargement","blue"
+    if "unified" in m:
+        u=m["unified"]
+        status=u["status"]
+        return status,"orange" if u["update"] else "green" if m.get("local") else "blue" if m.get("downloaded") else "gray"
     if rt.renamed_source(name,m):return "Déplacé","orange"
     value=rt.compare_versions(m.get("local"),m.get("tag"))
     if value=="Mise à jour disponible":return "Mise à jour","orange"
@@ -83,6 +87,7 @@ def status(rt,row,running=()):
 
 def identified(rt,row):
     m=row[3]
+    if "unified" in m:return m["unified"]["update"]
     return (row[2] and not m.get("failed") and not rt.renamed_source(row[0],m)
             and m.get("tag")!=m.get("rule",{}).get("ignore")
             and rt.compare_versions(m.get("local"),m.get("tag"))=="Mise à jour disponible")

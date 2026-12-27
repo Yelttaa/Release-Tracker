@@ -369,3 +369,70 @@ test('Un accusé réémis après une coupure ne répète ni le transfert ni sa c
   assert.equal(t.state().notices.filter(n=>n.type==='transfer').length,1)
   assert.throws(()=>t.act('download',c.release),e=>e.status===409)
 })
+
+test('Le ZIP n’est renseigné qu’après validation de l’extraction et reste distinct du logiciel installé', async()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  t.act('download','gh-101')
+  const {command:c}=t.pc()
+  const x={id:c.id,state:'extracting',seq:1,bytes:40,speed:0,verified:true}
+  t.pc({ack:c.id,accepted:true,reports:[x]})
+  assert.equal(t.state().repos[0].downloaded,undefined)
+  const done={...x,state:'done',seq:2,count:1,extracted:true}
+  t.pc({reports:[done]})
+  const r=t.state().repos[0]
+  assert.equal(r.local,null)
+  assert.equal(r.downloaded,'v101')
+  const {repoList,sheet}=await import('../public/pages.js')
+  const {hasUpdate}=await import('../public/ui.js')
+  const view=repoList(t.state(),'all','')
+  assert.match(view,/Téléchargée · v101/)
+  assert.doesNotMatch(view,/Non détectée/)
+  assert.match(sheet(t.state(),'repoInfo',r.id,false)[1],/Téléchargée sur PC/)
+  assert.equal(hasUpdate(r),false)
+  t.release(64,102)
+  assert.equal(hasUpdate(t.state().repos[0]),true)
+  t.pc({sources:[{repo:'demo/atlas',local:'101'}]})
+  const current=t.state().repos[0]
+  assert.equal(current.local,'101')
+  assert.equal(current.downloaded,'v101')
+  assert.match(sheet(t.state(),'repoInfo',r.id,false)[1],/Installée/)
+  assert.equal(hasUpdate({...current,tag:'v101',releases:current.releases.slice(1)}),false)
+})
+
+test('Reprise de l’historique par date, sans notification ni perte à la purge des anciens transferts',()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  t.release(40,102)
+  const db=t.db(),s=db.s
+  delete db.downloadHistoryV1
+  const job={state:'done',at:10,verified:true,extracted:true,count:1,total:40,bytes:40,release:'gh-101'}
+  s.jobs=[{...job,release:'gh-102',at:13,verified:false},{...job,release:'gh-102',at:12,extracted:false},
+    {...job,at:11},{...job,release:'gh-102',at:9}]
+  const n=s.notices.length
+  assert.equal(t.state().repos[0].downloaded,'v101')
+  t.db().s.jobs=[]
+  assert.equal(t.state().repos[0].downloaded,'v101')
+  assert.equal(t.state().notices.length,n)
+})
+
+test('La vue Windows est réservée au client, les favoris sont partagés et les sessions restent privées',()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  assert.throws(()=>t.call('pc',{op:'desktop'}))
+  assert.throws(()=>t.act('desktop-star','x',true))
+  const snap=t.pc({op:'desktop'})
+  const target=snap.repos[0].id
+  for(const field of ['subscription','cookie','digest','endpoint','devices','device','asset','original'])assert.ok(!JSON.stringify(snap).includes('"'+field+'"'))
+  const change={op:'desktop-star',target,expected:false,value:true}
+  assert.throws(()=>t.call('pc',change))
+  t.pc(change)
+  t.pc(change)
+  assert.equal(t.state().repos[0].star,true)
+  t.act('star',target,false)
+  assert.equal(t.pc({op:'desktop'}).repos[0].star,false)
+  assert.throws(()=>t.pc({...change,expected:true,value:true}))
+})

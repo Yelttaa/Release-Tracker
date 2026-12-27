@@ -8,7 +8,9 @@ export function ago(at) {
   return m<1?'À l’instant':m<60?'Il y a '+m+' min':m<1440?'Il y a '+Math.floor(m/60)+' h':short(at)
 }
 export const duration=secs=>[Math.floor(secs/60),Math.floor(secs%60)].map(n=>String(n).padStart(2,'0')).join(':')
-export const hasUpdate=r=>r.active&&r.local&&r.tag&&r.local!==r.tag&&r.ignore!==r.tag
+import {versions,counts} from './versions.js'
+export const reference=r=>r.local||r.downloaded
+export const hasUpdate=r=>versions(r).update
 export const releases=s=>s.repos.filter(r=>r.active).flatMap(r=>r.releases.map(p=>({p,r}))).sort((a,b)=>b.p.at-a.p.at)
 export const unread=s=>releases(s).filter(({p})=>!p.read&&!p.dismissed).length
 export const group=(title,body,more='')=>`<section><div class="section-title"><h2>${title}</h2>${more}</div>${body}</section>`
@@ -31,10 +33,11 @@ export const pcLabel=(s,offline)=>offline||s.pc==null?'État inconnu':s.pc?'PC c
 export const pcButton=(s,offline)=>btn('connection','<i></i>'+pcLabel(s,offline),'status'+(!s.pc||offline?' away':''))
 export const urlFor=(r,p)=>'https://github.com/'+encodeURIComponent(r.owner)+'/'+encodeURIComponent(r.slug)+(p?'/releases/tag/'+encodeURIComponent(p.tag):'')
 export function home(s,offline){
-  const n=s.repos.filter(hasUpdate).length
+  const totals=counts(s)
+  const n=totals.updates
   const tracked=s.repos.filter(r=>r.active).length
-  const compared=s.repos.some(r=>r.active&&r.local&&r.tag)
-  const status=!tracked?'Aucun dépôt':!compared?'Versions à vérifier':s.repos.some(r=>r.active&&(!r.local||!r.tag))?'Suivi partiel':'Tout est à jour'
+  const compared=s.repos.some(r=>r.active&&reference(r)&&r.tag)
+  const status=!tracked?'Aucun dépôt':!compared?'Versions à vérifier':s.repos.some(r=>r.active&&(!reference(r)||!r.tag))?'Suivi partiel':s.repos.some(r=>r.active&&!r.local)?'Versions suivies':'Tout est à jour'
   const delayed=/^(Quota GitHub|Sources indisponibles)/.test(s.monitor||'')
   const last=s.last?new Date(s.last).toDateString()===new Date().toDateString()?'Vérifié à '+clock(s.last):'Vérifié le '+short(s.last):'Aucun contrôle réussi'
   const head=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker',pcButton(s,offline))
@@ -44,7 +47,9 @@ export function home(s,offline){
   ${btn('check',icon('refresh',19)+'Vérifier maintenant','primary wide')}
   <div class="timing"><span>${icon('check',14)} ${last}</span><span>${icon('clock',14)} <span id="next"></span></span></div>
   </article>${delayed&&!offline?'<p class="monitor" role="status">'+icon('clock',16)+'<span>'+escape(s.monitor)+'. Nouvelle tentative automatique.</span></p>':''}${!s.pc&&s.seen?'<p class="muted last-seen">Dernière connexion le '+short(s.seen)+' à '+clock(s.seen)+'</p>':''}`
-  return head+hero+group('Dernières publications',releases(s).length?panel(releases(s).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
+  const stats='<div class="summary71">'+[['Installées',totals.installed],['En attente',totals.pending],['Téléchargées',totals.downloads]].map(([label,count])=>'<div><b>'+count+'</b>'+label+'</div>').join('')+'</div>'+
+    btn('resync',icon('refresh',15)+'<span id="sync-label">'+(offline?'Hors ligne · Réessayer':'Synchroniser')+'</span>','text sync71')
+  return head+hero+stats+group('Dernières publications',releases(s).length?panel(releases(s).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
     group('Activité récente',activity(s,3),small('history','Voir tout'))+
-    '<p class="foot">V7 Mobile · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
+    '<p class="foot">V7.1 Unified · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
 }

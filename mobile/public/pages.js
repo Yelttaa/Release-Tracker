@@ -1,3 +1,4 @@
+import {versions,compare} from './versions.js'
 import {icon,avatar} from './art.js'
 import {escape as e,btn,clock,short,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
 
@@ -10,12 +11,17 @@ const amount=n=>n.toLocaleString('fr-FR',{maximumFractionDigits:1})+' Mo'
 const date=t=>short(t)+' à '+clock(t)
 const active=j=>!['done','cancelled','error'].includes(j.state)
 const states={error:'Échec',queued:'En attente',running:'Téléchargement',checking:'Vérification',extracting:'Extraction en cours',paused:'En pause',done:'Extraction terminée',cancelled:'Annulé'}
+function versionLine(r){
+  if(!r.active)return 'Suivi suspendu'
+  const value=r.local?'Installée · '+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non détectée'
+  return value+(hasUpdate(r)?' → <b>'+e(versions(r).tag)+'</b>':!r.local&&!r.downloaded&&r.tag?' · '+e(r.tag):'')
+}
 export function repoList(s,filter,query){
   const list=s.repos.filter(r=>(filter==='off'?!r.active:filter==='updates'?hasUpdate(r):
     filter==='fav'?r.star&&r.active:r.active)&&
-    (r.name+' '+r.owner+'/'+r.slug).toLowerCase().includes(query.trim().toLowerCase()))
+    (r.name+' '+r.owner+'/'+r.slug+' '+(r.category||'')).toLowerCase().includes(query.trim().toLowerCase()))
   return list.length?panel(list.map(r=>`<div class="row source">${btn('repoInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+(hasUpdate(r)?' <i class="unread"></i>':'')+'</strong><span class="sub">'+
-    (r.active?e(r.local||'Non détectée')+(hasUpdate(r)?' → <b>'+e(r.tag)+'</b>':!r.local&&r.tag?' · '+e(r.tag):''):'Suivi suspendu')+'</span></span>','profile','',r.id)}
+    versionLine(r)+'</span></span>','profile','',r.id)}
     ${btn('star',icon('star',21,r.star),'round '+(r.star?'gold':''),r.star?'Retirer des favoris':'Ajouter aux favoris',r.id)}</div>`).join('')):empty('Aucun dépôt à afficher','repo')
 }
 export function repos(s,f,q){
@@ -92,6 +98,7 @@ export function settings(s){
   return title('Réglages')+
     group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+on('quiet','Mode silencieux','moon')+
       (p.quiet?time('start','Début · Paris')+time('end','Fin · Paris'):'')+linkRow('Tester une notification','test','activity')))+
+    group('Téléchargements',panel(on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+
     (s.demo?group('Démonstration locale',panel(s.repos.some(r=>r.releases.some(v=>v.id==='sample250'))?
@@ -116,11 +123,14 @@ function publication(s,key,offline){
     action('download',p.id,'download',queue?'Mettre le ZIP en attente':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
+    ${r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
     <div class="notes">${notes||(p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
     ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
     ${p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
     ${r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
+    ${archive?.state==='done'?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
+    ${p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
     <a class="row" href="${urlFor(r,p)}" rel="noopener noreferrer" target="_blank">${icon('link',18)} Publication GitHub</a>
     ${panel(action('copy',p.id,'copy','Copier le lien','row')+action('share',p.id,'share','Partager la publication','row')+
       (ignored?'':action('remind',p.id,'clock',reminder?'Rappel le '+date(reminder.due):'Rappel dans 24 h','row'))+action('ignore',p.id,'mute',ignored?'Réactiver la version':'Ignorer cette version','row')+action('read',p.id,'bell',p.read?'Marquer comme non lue':'Marquer comme lue','row')+(!p.dismissed?action('dismiss',p.id,'trash','Supprimer la notification','row red') : ''))}`
@@ -153,12 +163,33 @@ export function sheet(s,type,key,offline){
       if(!r)return
       return [r.name,panel(action('repoInfo',key,'repo','Voir la fiche','row')+action('repoCopy',key,'copy','Copier le lien GitHub','row')+action('star',key,'star',r.star?'Retirer des favoris':'Ajouter aux favoris','row'))]
     }
+    case 'editVersion':
+    case 'editCategory':{
+      const r=s.repos.find(r=>r.id===key)
+      if(!r)return
+      const version=type==='editVersion'
+      return [version?'Version installée':'Catégorie','<form data-form="'+type+'" data-id="'+e(key)+'">'+
+        '<label>'+(version?'Version exacte · vide pour effacer':'Catégorie commune')+'<input autocomplete="off" name="value" maxlength="'+(version?90:40)+'" value="'+e(version?r.local:r.category)+'"></label>'+
+        '<button class="primary wide space">Enregistrer</button></form>'+
+        (version?group('Choisir une publication',panel(r.releases.map(p=>action('installed',p.id,'check',e(p.tag),'row')).join(''))):'')]
+    }
     case 'repoInfo':{
       const r=s.repos.find(r=>r.id===key)
       if(!r)return ['Dépôt',empty('Dépôt indisponible')]
+      const v=versions(r)
+      const policy=r.installAfter==null?'Global · '+(s.prefs.installAfter?'oui':'non'):r.installAfter?'Oui':'Non'
+      const badges=p=>[[compare(r.local,p.tag)===0,'Installée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
+        .filter(([yes])=>yes).map(([,label])=>'<span>'+label+'</span>').join('')
       return ['Dépôt','<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(r.owner)+'</span></span></div>'+
-        panel(field('Installée',r.local||'Non détectée')+field('Disponible',r.tag)+toggle('Favori','star',r.star,r.id,'star'))+
-        (r.active&&r.releases.length?group('Versions',panel(r.releases.map(p=>releaseRow({r,p})).join(''))):'')+
+        panel(field('État',v.status)+field('Installée',r.local)+field('Téléchargée sur PC',r.downloaded)+
+          field('Dernière stable',v.stable)+field('Dernière préversion',v.beta)+field('Dernier téléchargement',r.downloadedAt?date(r.downloadedAt):'—'))+
+        (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):'')+
+        action('editVersion',r.id,'box','Modifier la version installée','row')+
+        (r.active&&r.releases.length?group('Versions',panel(r.releases.map(p=>releaseRow({r,p})+'<div class="tags71">'+badges(p)+'</div>').join(''))):'')+
+        group('Suivi',panel(toggle('Favori','star',r.star,r.id,'star')+
+          action('editCategory',r.id,'repo','Catégorie · '+e(r.category||'Aucune'),'row')+
+          toggle('Suivre les préversions','followBeta',!!r.followBeta,r.id,'activity')+
+          action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))+
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']

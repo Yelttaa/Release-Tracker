@@ -46,3 +46,9 @@ Le client V7 avec `--open` affiche automatiquement le dossier de chaque nouvelle
 Les nouveaux ZIP et dossiers extraits reprennent le nom du mod et sa version. Le client conserve la casse du dépôt validé, évite l’écrasement et sait lire les anciens chemins. Les essais de cette révision couvrent 37 tests Node, 37 tests Python et deux intégrations SQLite. Le rapport chiffré de campagne et sa synthèse locale ont été vérifiés avec les deux versions en service.
 
 Les relevés de traduction distinguent désormais les différences de formulation et les divergences sur les chiffres ou les noms de fichiers reconnus. Ils excluent du calcul de similarité les extraits à la limite du relais et ne stockent aucun texte de notification supplémentaire.
+
+## V7.1 Unified · branche de préparation
+
+Dossier de développement isolé sur `v7-unified`, issu de `v7-mobile` et des correctifs Windows 6.5.1. La comparaison de 48 heures reste dans le dossier V7 Mobile. Aucun basculement du relais ou du démarrage Windows. Le client Qt et la PWA de démonstration utilisent le même catalogue local. Les comptes, les chemins locaux et les jetons ne figurent pas dans les captures.
+
+Le relais authentifié distingue les transferts terminés des installations. Les versions comparées, les favoris, la lecture, les catégories et les préférences sont partagés. Une nouvelle copie doit être explicitement demandée. Comparer les versions stables en priorité, avec choix des préversions par dépôt. Une extraction seule ne constitue pas une installation. Les deux aperçus ont été contrôlés en thème sombre. Tests réalisés sur des données fictives, dont les parcours Chrome, WebKit, les gestes et le rechargement. Poursuivre les essais de migration en lecture seule et la validation du client en arrière-plan avant de proposer un déploiement.

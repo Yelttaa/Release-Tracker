@@ -1,6 +1,54 @@
 import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,clock,urlFor} from './ui.js'
 import {repos,alerts,transfers,settings,sheet,repoList} from './pages.js'
 import {icon} from './art.js'
+import {enqueue,lookup,replay} from './outbox.js'
+
+const editsKey='rt71-pending'
+let synchronizing=false
+function edits(){
+  try{return JSON.parse(localStorage.getItem(editsKey)||'[]')}catch{return []}
+}
+function retain(changes){
+  if(changes.length)localStorage.setItem(editsKey,JSON.stringify(changes))
+  else localStorage.removeItem(editsKey)
+}
+async function flush(value){
+  let changed=false
+  for(const p of edits()){
+    const row=lookup(value,p)
+    if(!row){message('Modification en attente · élément indisponible');break}
+    const current=row[p.value.field]??null
+    if(current!==p.value.next){
+      if(current!==p.value.before){message('Conflit · touche Synchroniser pour choisir la valeur à garder');break}
+      try{await request('action',{...p,stamp:Date.now(),nonce:crypto.randomUUID()})}
+      catch(e){if(e.status===401)throw e;message('Modification conservée en attente');break}
+      changed=true
+    }
+    retain(edits().filter(x=>JSON.stringify(x)!==JSON.stringify(p)))
+  }
+  return changed
+}
+async function change(row,field,next){
+  const patch={kind:'change',target:row.id||'global',value:{field,before:row[field]??null,next}}
+  if(!offline&&!edits().length)return act(patch.kind,patch.target,patch.value)
+  if(!state.demo&&!state.prefs.cache){message('Active le cache local pour modifier hors ligne');return false}
+  try{retain(enqueue(edits(),patch))}catch{message('Stockage local indisponible');return false}
+  row[field]=next;render();message('Modification en attente de synchronisation')
+  return true
+}
+async function resync(){
+  if(!await sync(true))return message('Relais indisponible')
+  const [p]=edits()
+  if(!p)return message('Synchronisation terminée')
+  const row=lookup(state,p)
+  if(!row)return message('Élément indisponible · modification conservée')
+  const current=row[p.value.field]??null
+  if(current===p.value.before)return message('Envoi en attente')
+  const names={category:'Catégorie',star:'Favori',active:'Suivi',local:'Version installée',followBeta:'Préversions',installAfter:'Installation après extraction',read:'Lecture'}
+  modal('Conflit de synchronisation','<p>'+safe(names[p.value.field]||'Préférence')+' · '+safe(row.name||row.tag||'Réglages')+'</p>'+
+    btn('mine','Garder ma valeur · '+safe(p.value.next??'vide'),'primary wide')+btn('theirs','Garder celle du relais · '+safe(current??'vide'),'secondary wide space'))
+}
+
 
 // En mode installé, le viewport fixe de WebKit peut perdre la hauteur de la barre d’état.
 // La barre est une sœur du panneau défilant et se positionne dans le plein écran iPhone.
@@ -48,12 +96,15 @@ function updateBadge(n){
 }
 function tick(){
   if(!state)return
+  if($('#sync-label'))$('#sync-label').textContent=offline?'Hors ligne · Réessayer':synchronizing?'Synchronisation…':edits().length?'Synchroniser · '+edits().length+' en attente':'Synchroniser · '+(lastSync?clock(lastSync):'—')
   if($('#next'))$('#next').textContent=offline||!state.next?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
 }
 function readOnly(){
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
-    if(!name||['subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
+    if(['star','follow','followBeta','policy','installed','markDownloaded','read','pref'].includes(name)&&
+      (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
+    if(!name||['again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -146,6 +197,7 @@ function clear(){
   for(const key of Object.keys(positions))delete positions[key]
   pane.scrollTop=0
   localStorage.removeItem(cacheKey)
+  localStorage.removeItem(editsKey)
   localStorage.removeItem('rt-notice')
   localStorage.removeItem('rt-contact')
   $('#notice')?.remove()
@@ -194,12 +246,14 @@ function apply(value){
 }
 function plan(){
   const moving=state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
-  nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?1000:state?.prefs.sync?15000:60000)
+  nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?1000:state?.prefs.sync?(state.demo?1700:7000):60000)
 }
 async function sync(force=false){
   const seq=++sequence
+  synchronizing=true
   try{
-    const answer=await request('state',null,state&&!offline&&!force?etag:'')
+    let answer=await request('state',null,state&&!edits().length&&!offline&&!force?etag:'')
+    if(seq===sequence&&!answer.same&&edits().length&&await flush(answer.value))answer=await request('state',null)
     if(seq!==sequence)return false
     const reconnect=offline
     lastSync=Date.now();failures=0
@@ -232,13 +286,13 @@ async function sync(force=false){
       else localStorage.removeItem(cacheKey)
     }
     offline=true
-    if(state)render()
+    if(state){replay(state,edits());render()}
     else{
       view.innerHTML=title('Release Tracker')+'<p class="muted">Connexion indisponible. Reconnexion en cours…</p>'
       $('#splash').hidden=true;nav.hidden=true
     }
     return false
-  }finally{plan()}
+  }finally{synchronizing=false;plan();tick()}
 }
 async function act(kind,target,value){
   if(busy)return false
@@ -285,6 +339,27 @@ document.addEventListener('click',async ev=>{
   if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
+  if(k==='resync')return resync()
+  if(k==='mine'||k==='theirs'){
+    const [p,...rest]=edits()
+    if(!p)return hide()
+    if(k==='mine'){const row=lookup(state,p);if(!row)return;p.value.before=row[p.value.field]??null;rest.unshift(p)}
+    retain(rest);hide();return resync()
+  }
+  if(k==='editVersion'||k==='editCategory')return show(k,id)
+  if(k==='again'){if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&await act('again',id))go('download');return}
+  if(k==='installed'||k==='markDownloaded'){
+    const r=state.repos.find(r=>k==='installed'?r.releases.some(p=>p.id===id):r.id===id)
+    const v=k==='installed'?r.releases.find(p=>p.id===id).tag:r.downloaded
+    if(await change(r,'local',v))show('repoInfo',r.id)
+    return
+  }
+  if(k==='followBeta'||k==='policy'){
+    const r=state.repos.find(r=>r.id===id)
+    if(k==='followBeta')await change(r,'followBeta',!r.followBeta)
+    else await change(r,'installAfter',r.installAfter==null?true:r.installAfter?false:null)
+    return
+  }
   if(k==='diag')$('#notice')?.remove()
   if(k==='go')return go(id)
   if(k==='updates'||k==='tracked'){query='';filter=k==='updates'?'updates':'all';positions.repo=0;return go('repo')}
@@ -300,7 +375,7 @@ document.addEventListener('click',async ev=>{
   }
   if(k==='star'||k==='follow'){
     const r=state.repos.find(v=>v.id===id)
-    if(await act(k,id,!(k==='star'?r.star:r.active))){
+    if(await change(r,k==='star'?'star':'active',!(k==='star'?r.star:r.active))){
       if(k==='follow'||popup==='context')hide()
       else if(popup==='repoInfo')show(popup,item)
     }
@@ -310,7 +385,7 @@ document.addEventListener('click',async ev=>{
     if(await act('pc','',!state.pc))show('devices')
     return
   }
-  if(k==='pref')return act(k,id,!state.prefs[id])
+  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!state.prefs[id])
   if(k==='color')return act('pref','color',id)
   if(k==='test'){
     const available=releases(state).filter(({p})=>!p.dismissed)
@@ -366,6 +441,12 @@ document.addEventListener('change',async ev=>{
 document.addEventListener('submit',async ev=>{
   ev.preventDefault()
   const value=new FormData(ev.target).get('value').trim()
+  if(['editVersion','editCategory'].includes(ev.target.dataset.form)){
+    const r=state.repos.find(r=>r.id===ev.target.dataset.id)
+    const version=ev.target.dataset.form==='editVersion'
+    if(r&&await change(r,version?'local':'category',version?value||null:value))show('repoInfo',r.id)
+    return
+  }
   if(ev.target.dataset.form==='join'){
     try{await request('join',{pin:value});await sync(true);go('home')}
     catch(err){message(err.status?err.message:'Service indisponible')}
@@ -438,6 +519,7 @@ document.addEventListener('touchend',finishPull)
 document.addEventListener('touchcancel',finishPull)
 window.addEventListener('hashchange',route)
 window.addEventListener('online',()=>sync(true))
+window.addEventListener('pageshow',ev=>{if(ev.persisted)resume()})
 window.addEventListener('offline',()=>{offline=true;render()})
 let renewedAt=0,renewing
 async function foreground(){

@@ -65,7 +65,8 @@ export function local({hot=true,path,root=defaultRoot}={}) {
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)) {
   mkdirSync(new URL('./.local/',import.meta.url),{recursive:true})
-  const path=fileURLToPath(new URL('./.local/demo.sqlite',import.meta.url))
+  const unified=process.argv.includes('--unified')
+  const path=fileURLToPath(new URL(unified?'./.local/demo71.sqlite':'./.local/demo.sqlite',import.meta.url))
   if(process.argv.includes('--pair')){
     const {writeFileSync,unlinkSync}=await import('node:fs')
     const svc=relay(path)
@@ -75,5 +76,5 @@ if(process.argv[1]===fileURLToPath(import.meta.url)) {
     writeFileSync(file,pin,{mode:0o600})
     console.log('Code temporaire dans .local/association.txt pour deux minutes.')
     setTimeout(()=>{try{if(readFileSync(file,'utf8')===pin)unlinkSync(file)}catch{}},120000)
-  }else local({path}).listen(4777,'127.0.0.1')
+  }else local({path}).listen(unified?4778:4777,'127.0.0.1')
 }

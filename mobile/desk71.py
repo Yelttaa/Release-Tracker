@@ -1,0 +1,330 @@
+"""Adaptateur Qt V7.1. La démonstration reste strictement locale."""
+import datetime as dt
+import json
+import queue
+import subprocess
+import threading
+import time
+import uuid
+from urllib.request import build_opener, ProxyHandler, Request
+
+import windows
+import Receiver as rt
+from desktop65 import Window, application, scroll, compact
+from art65 import Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
+from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QComboBox
+from PySide6.QtCore import QTimer, Qt
+
+
+class Demo:
+    preview=True
+
+    def __init__(self):
+        self.origin="http://127.0.0.1:4778"
+        self.cookie=subprocess.check_output(["node","pair-preview.mjs","--pipe"],cwd=windows.HERE,
+            creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),stderr=subprocess.DEVNULL).decode()
+        windows.require(len(self.cookie)==43)
+
+    def call(self,path,data=None):
+        headers={"X-RT-Client":"mobile","Origin":self.origin,"Content-Type":"application/json","Cookie":"rt7="+self.cookie}
+        req=Request(self.origin+"/api/"+path,data=None if data is None else json.dumps(data).encode(),headers=headers)
+        with build_opener(ProxyHandler({}),windows.NoRedirect()).open(req,timeout=4) as f:
+            return json.loads(f.read(1048576))
+
+    def load(self):
+        return self.call("desktop")
+
+    def change(self,**params):
+        return self.call("action",dict(params,stamp=int(time.time()*1000),nonce=str(uuid.uuid4())))
+
+
+def action(kind,target="",value=None):
+    return dict(kind=kind,target=target,value=value)
+
+
+def patch(r,field,value):
+    return action("change",r.get("id","global"),dict(field=field,before=r.get(field),next=value))
+
+
+def timestamp(ms):
+    return dt.datetime.fromtimestamp(ms/1000).strftime("%d/%m à %H:%M") if ms else "—"
+
+
+def presentation(data):
+    rows,alerts,read=[],[],set()
+    for r in data["repos"]:
+        name=r["repo"]
+        order=r["releases"]
+        selected=next((p for p in order if p["tag"]==r["summary"].get("tag")),order[0] if order else None)
+        meta=dict(unified=r["summary"],source=r,local=r.get("local"),downloaded=r.get("downloaded"),
+                  checked=(r.get("checked") or data["last"] or 0)//1000)
+        if selected:
+            p=selected
+            meta.update(tag=p["tag"],beta=p.get("beta"),summary=p.get("notes",""),
+                url=f"https://github.com/{name}/releases/tag/{p['tag']}",
+                published=dt.datetime.fromtimestamp(p["at"]/1000,dt.timezone.utc).isoformat())
+            if p.get("file"):
+                meta["archives"]=[[f"https://github.com/{name}/releases/download/{p['tag']}/{p['file']}",round(p["size"]*1048576)]]
+        rows.append([name,r["star"],r["active"],meta])
+        for p in order:
+            if not r["active"] or p.get("dismissed"):continue
+            if p.get("read"):read.add(p["id"])
+            title=("Préversion" if p.get("beta") else "Version stable")+" · "+p["tag"]
+            body=title+"\n\n"+p.get("notes","")+"\n\n"+f"https://github.com/{name}/releases/tag/{p['tag']}"
+            alerts.append((p["id"],p["at"]//1000,title,body))
+    return rows,sorted(alerts,key=lambda a:a[1],reverse=True),read
+
+
+class Unified(Window):
+    unified=True
+
+    def __init__(self,client,stop=None,requests=None):
+        self.client=client
+        self.environment="Démo liée" if client.preview else "V7.1"
+        self.transfers={}
+        self.data={}
+        self.last_sync=0
+        self.error=False
+        self.busy=False
+        super().__init__(rt,stop or threading.Event(),requests or queue.Queue(),None,True)
+        self.setWindowTitle("Release Tracker   ·   V7.1 Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
+        self.sync_timer=QTimer(self)
+        self.sync_timer.timeout.connect(self.refresh)
+        self.sync_timer.start(1800 if client.preview else 9000)
+
+    def closeEvent(self,event):
+        if self.client.preview:
+            self.stop.set()
+            event.accept()
+        else:super().closeEvent(event)
+
+    def refresh(self):
+        if not self.isVisible() or self.busy:return
+        self.busy=True
+        def fetch():
+            try:return self.client.load()
+            except Exception:return None
+        self.submit("unified",fetch,self.received)
+
+    def received(self,data):
+        self.busy=False
+        self.error=data is None
+        if data is None:return
+        self.last_sync=time.time()
+        if data==self.data:return
+        self.data=data
+        self.stamp=(data.get("last") or 0)//1000
+        self.rows,self.alerts,self.read=presentation(data)
+        self.map_jobs()
+        self.cfg.update({k:v for k,v in data.get("prefs",{}).items() if k in ("alerts","quiet","keepZip","installAfter","sync")})
+        self.cfg["categories"]={r["repo"].lower():r["category"] for r in data["repos"] if r.get("category")}
+        self.cfg["aliases"]={r["repo"].lower():r["name"] for r in data["repos"]}
+        if self.page in (1,2):self.draw_table()
+        elif self.page!=8 or self.settings_page==0:self.navigate(self.page)
+        self.update_status()
+
+    def update_status(self):
+        super().update_status()
+        state="Hors ligne" if self.error else "Synchronisation" if self.busy else "Connecté" if self.last_sync else "En attente"
+        for label,value in zip(self.connections,[state,"Connecté" if self.data.get("pc") else "Déconnecté"]):
+            label.setText(value)
+        if self.page==0:
+            s=max(0,int((self.data.get("next") or 0)/1000-time.time()))
+            self.clock.setText(f"{s//60} min {s%60:02d} s" if self.data else "—")
+            n=self.data.get("counts",{})
+            self.scan.setText(f"{n.get('installed',0)} installées   ·   {n.get('pending',0)} en attente\n"+
+                ("Synchronisé à "+time.strftime("%H:%M:%S",time.localtime(self.last_sync)) if self.last_sync else state))
+            self.transfer_count.setText(str(sum(j["state"] not in windows.END for j in self.data.get("jobs",[]))))
+
+    def check_now(self):
+        self.refresh()
+
+    def send(self,*changes):
+        if not changes:return
+        def send_batch():
+            for params in changes:self.client.change(**params)
+        def done(_):
+            self.say("Modification synchronisée")
+            self.refresh()
+        self.submit("unified-edit",send_batch,done)
+
+    def edit(self,rows,kind):
+        if not rows:return self.say("Sélectionne un dépôt.")
+        if kind=="remove1" and QMessageBox.question(self,"Suspendre","Suspendre le suivi sur les deux appareils ?")!=QMessageBox.Yes:return
+        if kind not in ("star2","remove1","restore1"):return self.detail(rows[0])
+        self.send(*(patch(m["source"],"star",not star) if kind=="star2" else
+                    patch(m["source"],"active",kind=="restore1") for _,star,_,m in rows))
+
+    def add(self):
+        url,ok=QInputDialog.getText(self,"Ajouter un dépôt","Adresse publique GitHub")
+        if ok and url.strip():self.send(action("add","",url.strip()))
+
+    def mark_all(self):
+        self.send(action("readAll"))
+
+    def queue_rows(self,rows):
+        changes=[]
+        for row in rows:
+            p=next((p for p in row[3]["source"]["releases"] if p["tag"]==row[3].get("tag")),None)
+            if p and p.get("file") and not self.job(p):changes.append(action("download",p["id"]))
+        if changes:self.send(*changes)
+        else:self.say("Aucune nouvelle archive compatible. Consulte la fiche pour ouvrir un dossier existant.")
+
+    def job(self,p):
+        return next((j for j in self.data.get("jobs",[]) if j["release"]==p["id"] and j["state"]!="cancelled"),None)
+
+    def customize(self,row):
+        self.detail(row)
+
+    def detail(self,row):
+        r=row[3]["source"]
+        box,v=self.dialog(self.alias(row[0]),670)
+        self.details=box
+        v.addWidget(text(r["summary"]["status"],14,self.accent,True))
+        for title,val in (("Installée",r.get("local")),("Téléchargée",r.get("downloaded")),
+                          ("Dernière stable",r["summary"].get("stable")),("Dernière préversion",r["summary"].get("beta")),
+                          ("Dernier téléchargement",timestamp(r.get("downloadedAt")))):
+            w,h=line(True)
+            h.addWidget(text(title,13,DIM),1)
+            h.addWidget(text(val or "—",14,INK,True))
+            v.addWidget(w)
+        def set_value(field,value):
+            box.accept()
+            self.send(patch(r,field,value))
+        def installed():
+            choices=[p["tag"] for p in r["releases"]]+[""]
+            if r.get("local") and r["local"] not in choices:choices.insert(0,r["local"])
+            value,ok=QInputDialog.getItem(box,"Version installée","Sélectionne ou saisis la version. Vide pour effacer.",choices,
+                                         choices.index(r["local"]) if r.get("local") else 0,True)
+            if ok:set_value("local",value.strip() or None)
+        def category():
+            value,ok=QInputDialog.getText(box,"Catégorie","Catégorie commune",text=r.get("category",""))
+            if ok:set_value("category",value.strip())
+        bar,h=line(True)
+        h.addWidget(button("Modifier la version",installed,"repos"))
+        h.addWidget(button("Catégorie",category,"box"))
+        h.addWidget(button("Ignorer les préversions" if r.get("followBeta") else "Suivre les préversions",
+                           lambda:set_value("followBeta",not r.get("followBeta")),"update"))
+        v.addWidget(bar)
+        select=QComboBox()
+        select.addItems(["Réglage global","Oui","Non"])
+        select.setCurrentIndex([None,True,False].index(r.get("installAfter")))
+        select.activated.connect(lambda i:set_value("installAfter",[None,True,False][i]))
+        bar,h=line(True)
+        h.addWidget(text("Marquer comme installée après extraction"),1);h.addWidget(select)
+        v.addWidget(bar)
+        body,items=line(False,10,(2,2,12,2))
+        area=scroll(body)
+        area.setMinimumHeight(245)
+        v.addWidget(area)
+        for p in r["releases"]:
+            card=Card(pad=13)
+            bar,h=line(True)
+            h.addWidget(text(p["tag"],15,INK,True),1)
+            for label,flag in (("Installée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
+                    ("Dernière stable",r["summary"].get("stable")==p["tag"]),("Préversion",p.get("beta"))):
+                if flag:h.addWidget(badge(label,self.accent))
+            card.col.addWidget(bar)
+            bar,h=line(True)
+            job=self.job(p)
+            if job and job["state"]=="done":
+                h.addWidget(button("Dossier",lambda j=job:self.send(action("folder",j["id"])),"folder"))
+                h.addWidget(button("",lambda p=p:self.again(p),"down"))
+                h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
+            elif not job and p.get("file"):
+                h.addWidget(button("Télécharger",lambda p=p:self.send(action("download",p["id"])),"down","main"))
+            h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
+            h.addWidget(button("Notes",lambda p=p:self.notes(p),"repos"))
+            h.addWidget(button("Réactiver" if r.get("ignore")==p["tag"] else "Ignorer",
+                       lambda p=p:set_value("ignore",None if r.get("ignore")==p["tag"] else p["tag"])))
+            link=button("",lambda p=p:self.open_url("https://github.com/"+r["repo"]+"/releases/tag/"+p["tag"]),"open","quiet")
+            link.setToolTip("Ouvrir la publication GitHub")
+            h.addWidget(link)
+            card.col.addWidget(bar)
+            items.addWidget(card)
+        items.addStretch()
+        box.open()
+
+    def notes(self,p):
+        message=QMessageBox(self)
+        message.setTextFormat(Qt.PlainText)
+        message.setWindowTitle("Changements • "+p["tag"])
+        message.setText(p.get("notes") or "Aucune note de publication.")
+        message.exec()
+        self.send(patch(p,"read",True))
+
+    def repositories(self):
+        super().repositories()
+        self.tree.horizontalHeaderItem(2).setText("Sur le PC")
+
+    def again(self,p):
+        if QMessageBox.question(self,"Nouvelle copie","Télécharger une autre copie en préservant le dossier existant ?")==QMessageBox.Yes:
+            self.send(action("again",p["id"]))
+
+    def open_url(self,url):
+        if self.client.preview:return super().open_url(url)
+        if rt.valid_link(url,False):windows.os.startfile(url)
+
+    def open_event(self,event):
+        for r in self.data.get("repos",[]):
+            for p in r["releases"]:
+                if p["id"]==event[0]:
+                    self.send(patch(p,"read",True))
+        super().open_event(event)
+
+    def map_jobs(self):
+        publications={p["id"]:(r,p) for r in self.data["repos"] for p in r["releases"]}
+        names={"queued":"En attente","running":"En cours","paused":"En pause","checking":"Vérification",
+               "extracting":"Extraction en cours","cancelled":"Annulé","error":"Échec","done":"Extraction terminée"}
+        self.transfers={}
+        history=[]
+        for j in sorted(self.data["jobs"],key=lambda x:x["at"]):
+            if j["release"] not in publications:continue
+            r,p=publications[j["release"]]
+            url=f"https://github.com/{r['repo']}/releases/download/{p['tag']}/{p.get('file') or 'archive.zip'}"
+            total=j.get("total") or round(p.get("size",0)*1048576)
+            state=names[j["state"]]
+            if j["state"] in windows.END:
+                done=j["state"]=="done"
+                history.append((url,[j["at"]//1000,state,"","",total,"CRC vérifié" if j.get("verified") else "",
+                                     total if done else 0,j["id"] if done else ""]))
+            else:
+                self.transfers[url]=dict(id=j["id"],state=state,total=total,speed=j.get("speed",0),
+                    received=j.get("bytes",int(total*j.get("percent",0)/100)),expanded=100,unpacked=int(j.get("extraction",0)))
+        self.cfg["transfers"]=history
+        self.past=dict(history)
+
+    def jobs(self):
+        return self.transfers
+
+    def transfer_action(self,url,kind):
+        if url in self.transfers:self.send(action(kind,self.transfers[url]["id"]))
+
+    def destination(self,key):
+        if any(j["id"]==key and j.get("extracted") for j in self.data["jobs"]):
+            self.send(action("folder",key))
+
+    def preferences(self):
+        if self.settings_page!=0:
+            return super().preferences()
+        body,area=line(False,11,(2,2,10,10))
+        self.canvas.addWidget(scroll(body),1)
+        area.addWidget(text("Préférences communes",18,INK,True))
+        prefs=self.data.get("prefs",{})
+        for key,label,description in (
+            ("installAfter","Marquer comme installée après extraction","Désactivé par défaut. Ne lance aucun fichier et ne déplace rien dans les jeux."),
+            ("keepZip","Conserver le ZIP après extraction","Les archives en échec sont toujours conservées."),
+            ("alerts","Alertes de publication","Gérer les notifications de la V7 sur les appareils associés."),
+            ("quiet","Mode silencieux",f"De {prefs.get('start','22:00')} à {prefs.get('end','07:00')} · heure de Paris."),
+            ("sync","Actualisation automatique","Synchroniser à chaque réouverture et lorsque la fenêtre est visible.")):
+            card=Card(pad=15)
+            w,h=line(True)
+            sub,v=line(False,5)
+            v.addWidget(text(label,14,INK,True))
+            v.addWidget(text(description,12,DIM))
+            h.addWidget(sub,1)
+            h.addWidget(Switch(bool(prefs.get(key)),lambda val,k=key:self.send(patch(prefs,k,val)),self.accent))
+            card.col.addWidget(w)
+            area.addWidget(card)
+        area.addWidget(button("Autres paramètres de Windows",lambda:self.settings(1),"settings"))
+        area.addStretch()

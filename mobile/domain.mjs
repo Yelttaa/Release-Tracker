@@ -32,12 +32,12 @@ function check(s,now){
 }
 const actions=['open','download','pause','resume','cancel','folder','retry']
 const finished=j=>['done','cancelled','error'].includes(j.state)
-export function can(s,kind,target) {
+export function can(s,kind,target,repeat=false) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
     if(!item||item.r.approved===false||item.r.ignore===item.p.tag)return false
     return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
-      !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'))
+      !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'&&!(repeat&&j.state==='done')))
   }
   const j=s.jobs.find(job=>job.id===target)
   if(kind==='folder')return j?.state==='done'&&!!j.extracted
@@ -57,7 +57,7 @@ function consume(s,now){
     if(cmd.expires<=now){activity(s,'Commande expirée','clock',now);continue}
     if(!s.pc)continue
     const {kind,target}=cmd
-    if(!can(s,kind,target)){activity(s,'Commande devenue sans objet','mute',now);continue}
+    if(!can(s,kind,target,cmd.repeat)){activity(s,'Commande devenue sans objet','mute',now);continue}
     if(kind==='open')activity(s,'Ouverture simulée sur le PC','pc',now)
     else if(kind==='folder')activity(s,'Ouverture simulée du dossier','pc',now)
     else if(kind==='download'){
@@ -97,6 +97,8 @@ function progress(s,now) {
   }else if(j.state==='extracting'&&elapsed>=3000){
     Object.assign(j,{state:'done',extracted:true,removed:true,verified:true,extraction:100})
     j.at=now
+    r.downloaded=p.tag;r.downloadedAt=now;r.downloadedRelease=p.id
+    if(r.installAfter??s.prefs.installAfter){r.local=p.tag;r.localOrigin='policy'}
     activity(s,r.name+' '+p.tag+' extrait sur le PC','check',now)
     alert(s,p.id,'Extraction simulée terminée',now)
   }
@@ -142,6 +144,39 @@ export function ingest(s,record,now){
 }
 
 export function act(s,{kind,target,value},device,now){
+  if(kind==='change'){
+    const {field,before,next}=value||{}
+    const allowed=['star','active','category','followBeta','installAfter','local','read','ignore']
+    const preference=['alerts','quiet','sync','installAfter','keepZip','color','start','end'].includes(field)&&target==='global'
+    need(allowed.includes(field)||preference)
+    const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
+    need(r,'Élément introuvable',404)
+    if((r[field]??null)===next)return
+    need((r[field]??null)===before,'Conflit de synchronisation. Choisis la version à conserver.',409)
+    if(preference)return act(s,{kind:'pref',target:field,value:next},device,now)
+    if(field==='active')return act(s,{kind:'follow',target,value:next},device,now)
+    if(field==='local'){
+      need(next===null||typeof next==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}$/.test(next))
+      r.localOrigin='manual'
+    }else if(field==='category')need(typeof next==='string'&&/^[\p{L}\p{M}\d _+.-]{0,40}$/u.test(next))
+    else if(field==='ignore'){
+      need(next===null||r.releases.some(p=>p.tag===next))
+      const p=r.releases.find(p=>p.tag===(next||r.ignore))
+      if(p)return act(s,{kind:'ignore',target:p.id},device,now)
+    }else need(typeof next==='boolean'||(field==='installAfter'&&next===null))
+    r[field]=next
+    return
+  }
+  if(kind==='again'){
+    const found=find(s,target)
+    const old=s.jobs.filter(j=>j.release===target&&j.state!=='cancelled')
+    need(found&&found.r.approved!==false&&found.p.file&&old.some(j=>j.state==='done')&&
+      old.every(j=>j.state==='done')&&!s.commands.some(c=>c.kind==='download'&&c.target===target)&&s.commands.length<50,
+      'Archive indisponible ou déjà demandée',409)
+    s.commands.push({id:id(),device,kind:'download',target,repeat:true,expires:now+21600000})
+    if(!s.live)consume(s,now)
+    return 'Nouvelle copie demandée'
+  }
   if(actions.includes(kind)){
     need(can(s,kind,target),'Action indisponible ou archive déjà demandée',409)
     need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
@@ -246,7 +281,7 @@ export function act(s,{kind,target,value},device,now){
     return 'Rappel programmé dans 24 heures'
   }
   if(kind==='pref'){
-    const valid=['alerts','quiet','sync','cache'].includes(target)?typeof value==='boolean':
+    const valid=['alerts','quiet','sync','cache','installAfter','keepZip'].includes(target)?typeof value==='boolean':
       target==='color'?['menthe','bleu','lilas'].includes(value):
       ['start','end'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)

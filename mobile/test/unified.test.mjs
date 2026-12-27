@@ -1,0 +1,96 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomUUID,randomBytes} from 'node:crypto'
+import {initial,hash,route,advance} from '../connected.mjs'
+import {counts,versions,compare} from '../public/versions.js'
+import {enqueue,replay} from '../public/outbox.js'
+
+function devices(){
+  let now=Date.now()
+  const key=randomBytes(32).toString('base64url'),env={PC_HASH:hash(key)},db=initial(now)
+  let session
+  const send=(path,input)=>route(db,{path:'/api/'+path,body:{...input,nonce:randomUUID(),stamp:now},session,
+    auth:path==='pc'?'Bearer '+key:undefined},env,now)
+  const pc=(op,fields={})=>send('pc',{op,...fields})
+  session=send('join',pc('pair')).cookie
+  const mobile=(kind,target,value)=>send('action',{kind,target,value})
+  const win=(kind,target,value)=>pc('desktop-action',{kind,target,value})
+  const repo={repo:'demo/atlas',bootstrap:[{id:7,tag_name:'v2.0.0',body:'Essai',published_at:new Date(now).toISOString(),
+      assets:[{name:'release.zip',id:10,size:10}]}]}
+  pc('poll',{sources:[repo]})
+  return {pc,mobile,win,db,id:db.s.repos[0].id,state:()=>send('state',{}),advance(ms){advance(db,now+=ms)}}
+}
+
+test('Comparaison numérique, versions stables, préversions et tags non comparables',()=>{
+  assert.equal(compare('v1.10.0','1.9'),1)
+  assert.equal(compare('2.3.4-beta10','v2.3.4-beta2'),1)
+  assert.equal(compare('2.3.4-rc.2','2.3.4'),-1)
+  assert.equal(compare('2.3.4+abc','v2.3.4'),0)
+  assert.equal(compare('build42','nightly'),null)
+  const r={local:'v1.0',active:true,releases:[{tag:'v2.0-beta.1',beta:true},{tag:'v1.0.0'}]}
+  assert.equal(versions(r).update,false)
+  r.followBeta=true
+  assert.equal(versions(r).update,true)
+  r.ignore='v2.0-beta.1'
+  assert.equal(versions(r).update,false)
+})
+test('Ajout mobile, retrait Windows, favoris, préférences, lecture et compteurs communs',()=>{
+  const t=devices()
+  t.mobile('add','','https://github.com/demo/Boreal')
+  const added=t.pc('desktop').repos[0]
+  assert.equal(added.approved,false)
+  t.win('change',added.id,{field:'active',before:true,next:false})
+  assert.equal(t.state().repos[0].active,false)
+  t.mobile('change',t.id,{field:'star',before:false,next:true})
+  assert.equal(t.pc('desktop').repos[1].star,true)
+  t.win('change',t.id,{field:'star',before:true,next:false})
+  t.win('change','gh-7',{field:'read',before:true,next:false})
+  t.win('change','global',{field:'installAfter',before:null,next:true})
+  assert.equal(t.state().repos[1].releases[0].read,false)
+  assert.equal(t.state().prefs.installAfter,true)
+  assert.deepEqual(t.pc('desktop').counts,counts(t.state()))
+})
+test('Un conflit préserve la modification distante. Une répétition identique reste sans effet',()=>{
+  const t=devices(),edit={field:'category',before:null,next:'Audio'}
+  t.win('change',t.id,edit)
+  t.win('change',t.id,edit)
+  assert.throws(()=>t.mobile('change',t.id,{...edit,next:'Outils'}),/Conflit/)
+  assert.equal(t.state().repos[0].category,'Audio')
+  assert.throws(()=>t.win('change',t.id,{field:'local',before:null,next:'../abc'}))
+  assert.throws(()=>t.win('change',t.id,{field:'__proto__',before:null,next:'x'}))
+})
+test('File hors ligne, réouverture et modification du même champ',()=>{
+  const t=devices(),edit={target:t.id,value:{field:'category',before:null,next:'A'}}
+  let q=enqueue([],edit)
+  q=enqueue(q,{...edit,value:{field:'category',before:'A',next:'B'}})
+  const s=structuredClone(t.state())
+  replay(s,JSON.parse(JSON.stringify(q)))
+  assert.equal(s.repos[0].category,'B')
+  assert.equal(q.length,1)
+  assert.equal(q[0].value.before,null)
+  t.mobile('change',t.id,q[0].value)
+  assert.equal(t.pc('desktop').repos[0].category,'B')
+})
+test('Téléchargement depuis Windows et nouvelle copie depuis le téléphone, sans double commande',()=>{
+  const t=devices()
+  t.win('download','gh-7')
+  assert.throws(()=>t.mobile('download','gh-7'))
+  t.advance(100000)
+  const c=t.pc('poll').command
+  assert.equal(c.kind,'download')
+  t.pc('poll',{ack:c.id,accepted:true,reports:[{id:c.id,state:'done',seq:1,count:2,verified:true,extracted:true,bytes:10,speed:0}]})
+  assert.equal(t.state().repos[0].local,null)
+  assert.equal(t.pc('desktop').repos[0].downloaded,'v2.0.0')
+  t.mobile('change',t.id,{field:'installAfter',before:null,next:true})
+  t.mobile('again','gh-7')
+  assert.throws(()=>t.mobile('again','gh-7'))
+  t.advance(1000)
+  const again=t.pc('poll').command
+  assert.equal(again.repeat,true)
+  t.pc('poll',{ack:again.id,accepted:true,reports:[{id:again.id,state:'done',seq:1,count:2,verified:true,extracted:true,bytes:10,speed:0}]})
+  assert.equal(t.state().repos[0].local,'v2.0.0')
+  t.mobile('change',t.id,{field:'local',before:'v2.0.0',next:'v1.0.1'})
+  t.pc('poll',{sources:[{repo:'demo/atlas',local:null}]})
+  assert.equal(t.pc('desktop').repos[0].local,'v1.0.1')
+  assert.equal(t.state().jobs.length,2)
+})

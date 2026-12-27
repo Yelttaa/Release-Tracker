@@ -228,6 +228,7 @@ class Agent:
             require(re.fullmatch(r"[\w.+-]{1,115}\.zip", c["file"], re.ASCII | re.I))
             require(0 < c["total"] <= 1073741824)
             require(not any(j["command"]["release"] == c["release"] and j["state"] != "cancelled"
+                            and not (c.get("repeat") is True and j["state"]=="done")
                             for j in self.jobs.values()))
             job = dict(id=ident, command=c, state="queued", bytes=0, seq=1, speed=0)
             self.assign_title(job)
@@ -335,14 +336,15 @@ class Agent:
         proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
         require(archive.fingerprint(folder) == proof)
         removed = False
-        if (self.delete and j.get("identity") == original[:2] and archive.stamp(path) == original
+        if (self.delete and not c.get("keepZip") and j.get("identity") == original[:2] and archive.stamp(path) == original
                 and self.file_hash(path) == digest and archive.stamp(path) == original):
             try:
                 path.unlink()
                 removed = True
             except OSError:
                 pass
-        self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False)
+        self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False,
+                    completedAt=int(time.time()*1000), extractedPath=str(folder))
         # Effet unique à la fin de cette extraction, jamais lors de la relecture du journal.
         if self.can_open:
             try:
@@ -380,7 +382,7 @@ class Agent:
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in self.approved.items()])
         with self.lock:
-            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started", "partial", "identity", "layout", "copy", "display_name")}
+            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started", "partial", "identity", "layout", "copy", "display_name", "extractedPath", "completedAt")}
                        for key in list(self.dirty)[:24]]
         if self.ack:
             fields.update(ack=self.ack[0], accepted=self.ack[1])

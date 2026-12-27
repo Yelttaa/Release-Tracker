@@ -175,7 +175,8 @@ class Window(QMainWindow):
             for key in ("accent","collapsed","geometry"):
                 value=self.options.value(key)
                 if value:self.cfg[key]=value
-        if self.demo:self.stamp,self.rows,self.alerts,self.past=model.fake(rt)
+        if getattr(self,"unified",False):self.stamp,self.rows,self.alerts,self.past=0,[],[],{}
+        elif self.demo:self.stamp,self.rows,self.alerts,self.past=model.fake(rt)
         else:self.stamp,self.rows,self.alerts,self.past=0,[],list(reversed(rt.history())),rt.completed
         self.accent=self.cfg.get("accent",COLORS["green"])
         if not re.fullmatch("#[0-9a-fA-F]{6}",self.accent):self.accent=COLORS["green"]
@@ -406,7 +407,7 @@ class Window(QMainWindow):
         col.addStretch()
         self.connections=[]
         if wide:
-            for key in ("GitHub","ntfy"):
+            for key in (("Relais","PC") if getattr(self,"unified",False) else ("GitHub","ntfy")):
                 bar,h=line(True,6,(9,3,7,3))
                 h.addWidget(text(key,12,DIM))
                 h.addStretch()
@@ -417,7 +418,7 @@ class Window(QMainWindow):
             col.addSpacing(8)
         f,h=line(True,3)
         if wide:
-            h.addWidget(text("  v6.5   •   "+("Aperçu" if self.demo else "En arrière-plan"),12,DIM))
+            h.addWidget(text("  v7.1   •   Unified" if getattr(self,"unified",False) else "  v6.5   •   "+("Aperçu" if self.demo else "En arrière-plan"),12,DIM))
             h.addStretch()
         quit_button=button("",self.stop.set,"power","quiet",DIM)
         quit_button.setToolTip("Quitter Release Tracker")
@@ -469,10 +470,11 @@ class Window(QMainWindow):
         v.addWidget(text(PAGES[page],25,INK,True))
         v.addWidget(text(DESCRIPTIONS[page],13,DIM))
         h.addWidget(info,1)
-        if self.demo:h.addWidget(badge("Aperçu hors ligne",COLORS["blue"]))
+        if getattr(self,"unified",False):h.addWidget(badge(self.environment,COLORS["blue"]))
+        elif self.demo:h.addWidget(badge("Aperçu hors ligne",COLORS["blue"]))
         if page in (0,1,2):
             h.addWidget(button("Ajouter",self.add,"plus"))
-            h.addWidget(button("Vérifier maintenant",self.check_now,"update","main"))
+            h.addWidget(button("Synchroniser" if getattr(self,"unified",False) else "Vérifier maintenant",self.check_now,"update","main"))
         elif page in (4,5):h.addWidget(button("Tout marquer comme lu",self.mark_all,"check"))
         self.canvas.addWidget(title)
         builders=(self.overview,self.repositories,self.repositories,self.downloads,
@@ -598,7 +600,7 @@ class Window(QMainWindow):
         bar.setMinimumHeight(32)
         b.addWidget(glyph("pulse",self.accent))
         b.addWidget(text("Surveillance",16,INK,True),1)
-        b.addWidget(badge("Simulation" if self.demo else "À vérifier" if issues else "Active",
+        b.addWidget(badge(self.environment if getattr(self,"unified",False) else "Simulation" if self.demo else "À vérifier" if issues else "Active",
                           COLORS["orange"] if issues else self.accent))
         card.col.addWidget(bar)
         card.col.addStretch()
@@ -954,7 +956,7 @@ class Window(QMainWindow):
             if self.page==2:return model.identified(rt,row)
             return {"Tous":True,"Suivis":active,"Favoris":star and active,"Retirés":not active,
                     "En erreur":active and m.get("failed"),"Préversions":m.get("beta"),
-                    "Inconnus":not m.get("local")}[self.mode]
+                    "Inconnus":not (m.get("local") or m.get("downloaded"))}[self.mode]
         def version(v):
             return tuple((1,int(s)) if s.isdigit() else (0,s.lower()) for s in re.split(r"([0-9]{1,9})",v or ""))
         def order(row):
@@ -971,7 +973,7 @@ class Window(QMainWindow):
         t.horizontalHeader().setSortIndicator(self.order[0],Qt.DescendingOrder if self.order[1] else Qt.AscendingOrder)
         for i,row in enumerate(self.visible):
             name,star,active,m=row
-            fill(t,i,["","",m.get("local") or "—",m.get("tag","—"),rt.date_text(rt.publication(m)),
+            fill(t,i,["","",m.get("local") or m.get("downloaded") or "—",m.get("tag","—"),rt.date_text(rt.publication(m)),
                       rt.date_text(m.get("checked"),"%d/%m %H:%M"),""])
             b=button("",lambda r=row:self.edit([r],"star2"),"star","quiet")
             b.setIcon(icon("star",COLORS["orange"] if star else DIM,star))
@@ -1558,7 +1560,7 @@ class Window(QMainWindow):
         self.canvas.addWidget(card,1)
 
     def timeline(self):
-        if self.demo and self.page==4:
+        if self.demo and self.page==4 and not getattr(self,"unified",False):
             bar,h=line(True,6)
             for i,label in enumerate(["Stable","Préversion","Sans notes","Toutes les alertes"]):
                 h.addWidget(button(label,lambda n=i:self.show_sample(n),None,"active" if self.sample==i else "quiet"))

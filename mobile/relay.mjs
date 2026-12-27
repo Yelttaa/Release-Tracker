@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite'
 import {randomBytes,createHash} from 'node:crypto'
 import {initial} from './fixtures.mjs'
+import {desktop} from './desktop.mjs'
 import {act,id,tick,need,Problem} from './domain.mjs'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -78,6 +79,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
         return login(s,now)
       }
       need(dev,'Association nécessaire',401)
+      if(route==='/api/desktop')return desktop(s)
       if(route==='/api/state'){
         const devices=all('SELECT id FROM devices WHERE expires>?',now).map(d=>({id:d.id,self:d.id===dev.id}))
         return {...s,devices,notices:s.notices.filter(n=>!n.deferred),demo:true}
@@ -119,7 +121,7 @@ export async function api(service,req,res,path,origin,reply){
   try{
     need(req.headers['x-rt-client']==='mobile','Origine non reconnue',403)
     const cookie=req.headers.cookie?.match(/(?:^|; *)rt7=([\w-]{43})(?:;|$)/)?.[1]||''
-    const read=path==='/api/state'
+    const read=path==='/api/state'||path==='/api/desktop'
     need(read?req.method==='GET':req.method==='POST','Méthode refusée',405)
     if(!read)need(req.headers.origin===origin&&req.headers['content-type']==='application/json','Origine ou format refusé',403)
     const data=service.request(path,cookie,read?{}:await body(req))
