@@ -298,6 +298,9 @@ class Agent:
                 self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?)", (name, r["star"], r["active"]))
             if name not in self.approved or not r["active"]:
                 continue
+            # Borner les résumés à chaque passage afin que le client continue de relever les commandes.
+            if len(self.translations) >= 2:
+                continue
             for pub in r["pending"]:
                 try:
                     entry = summary7.summarize(pub)
@@ -404,7 +407,10 @@ def main():
     with archive.safe_path(ROOT / "client.lock").open("a+b") as lock:
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        approved = json.loads(archive.safe_path(ROOT / "sources.json").read_text(encoding="utf-8-sig"))
+        import migration7
+        comparison = migration7.load()
+        approved = (comparison["sources"] if comparison and comparison["active"] else
+                    json.loads(archive.safe_path(ROOT / "sources.json").read_text(encoding="utf-8-sig")))
         require(isinstance(approved, list) and len(approved) <= 20)
         require(all(set(r) <= {"repo", "star", "local"} and isinstance(r["repo"], str) for r in approved))
         agent = Agent(ROOT, api, approved, delete="--keep" not in sys.argv, can_open="--open" in sys.argv)

@@ -1,12 +1,39 @@
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
+import {comparison,observe} from './parallel.mjs'
 import {expiryDate} from './token-watch.mjs'
 import {buildPushPayload} from '@block65/webcrypto-web-push'
 
 export const hash=v=>createHash('sha256').update(v).digest('hex')
 const token=()=>randomBytes(32).toString('base64url')
-const month=28*86400000
+const day=86400000
+const month=28*day
+// L'ouverture de l’app renouvelle l’association. Les contrôles en arrière-plan ne la prolongent pas.
+function renew(dev,session,now){
+  if(dev.pending?.deadline<=now)delete dev.pending
+  if(dev.pending)return {}
+  if(now-(dev.rotated||0)>=day){
+    const cookie=token()
+    // La réponse peut se perdre. Le premier appel avec le nouveau cookie confirme sa réception.
+    dev.pending={digest:hash(cookie),at:now,deadline:now+120000}
+    return {cookie}
+  }
+  dev.until=now+month
+  return {cookie:session}
+}
+function deviceFor(db,session,now){
+  if(!session)return
+  const digest=hash(session)
+  const dev=db.devices.find(d=>d.digest===digest||d.pending?.digest===digest)
+  if(dev?.pending?.digest===digest){
+    dev.digest=digest
+    dev.rotated=now
+    dev.until=dev.pending.at+month
+    delete dev.pending
+  }
+  return dev
+}
 const maxAge=90000
 const validKey=/^[\w-]{43}$/
 const namePattern=/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[\w][\w.-]{0,99}$/
@@ -115,10 +142,15 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
     activity(s,r.name+' '+tag+' disponible','box',now)
     alert(s,rid,'Nouvelle publication · '+r.name+' '+tag,now)
   }
+  return p
 }
-export function mergeFeed(s,r,items,now){
+export function mergeFeed(s,r,items,now,db){
   const first=!r.scanned&&!r.releases.length
-  for(const entry of items.slice(0,4).reverse())recordRelease(s,r,entry,now,first)
+  for(const entry of items.slice(0,4).reverse()){
+    const silent=r.since?Date.parse(entry.published_at)<r.since:first
+    const publication=recordRelease(s,r,entry,now,silent)
+    if(db&&publication&&!silent)observe(db,r,publication,now)
+  }
   r.scanned=true
 }
 export async function scanSource(repo,send=fetch,cache={},credential){
@@ -224,6 +256,7 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/pc'){
     agentAuth(auth,env)
     replay(db,b,now)
+    if(['adopt','evidence','restore'].includes(b.op))return comparison(db,b,now,addSource)
     if(b.op==='status'){
       return {devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
         online:s.pc,seen:s.seen,queue:s.commands.length,transfers:s.jobs.length,push:db.out.length,
@@ -253,22 +286,22 @@ export function route(db,{path,body:b,session,auth},env,now){
     need(b.op==='poll')
     return exchange(s,b,now)
   }
-  const dev=db.devices.find(d=>d.digest===hash(session||''))
+  const dev=deviceFor(db,session,now)
   if(path==='/api/join'){
     need(!dev&&typeof b.pin==='string'&&validKey.test(b.pin)&&db.pair?.until>now&&
       db.pair.digest===hash(b.pin)&&db.devices.length<6,'Code invalide, expiré ou déjà utilisé',403)
     delete db.pair
     const cookie=token()
-    db.devices.push({digest:hash(cookie),until:now+month,id:id()})
+    db.devices.push({digest:hash(cookie),until:now+month,rotated:now,id:id()})
     return {cookie}
   }
   need(dev,'Association nécessaire',401)
-  if(path==='/api/start')return {}
+  if(path==='/api/start')return renew(dev,session,now)
   if(path==='/api/state'){
     const {commands,notices,...rest}=s
     return {...rest,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
-      delivery:dev.delivery,demo:false,
+      delivery:dev.delivery,demo:false,associationUntil:dev.until,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
       devices:db.devices.map(d=>({id:d.id,self:d===dev}))}
   }

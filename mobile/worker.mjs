@@ -1,6 +1,7 @@
 import {DurableObject} from 'cloudflare:workers'
 import {initial,route,advance,decode,collect,answer,failure,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
 import {need} from './domain.mjs'
+import {delivered} from './parallel.mjs'
 import {recordCheck,updateAccess} from './token-watch.mjs'
 
 const intervals=1800000
@@ -58,7 +59,7 @@ export class PrivateRelay extends DurableObject{
       return copy
     })
     if(!batch)return
-    const {id,device}=batch.out[0]
+    const {id,device,notice}=batch.out[0]
     const endpoint=batch.devices.find(d=>d.id===device)?.subscription?.endpoint
     await dispatchPush(batch,this.env,Date.now())
     this.update(db=>{
@@ -66,7 +67,7 @@ export class PrivateRelay extends DurableObject{
       const next=batch.devices.find(d=>d.id===device)
       if(dev&&dev.subscription?.endpoint===endpoint){
         if(!next?.subscription)delete dev.subscription
-        if(next?.delivery)dev.delivery=next.delivery
+        if(next?.delivery){dev.delivery=next.delivery;delivered(db,notice,next.delivery.status)}
       }
       const i=db.out.findIndex(x=>x.id===id)
       if(i>=0)db.out.splice(i,1,...batch.out)
@@ -116,11 +117,12 @@ export class PrivateRelay extends DurableObject{
       for(const row of results){
         const r=s.repos.find(r=>r.active&&r.id===row.id)
         if(!r)continue
+        r.readAt=now
         if(row.avatar)r.avatar=row.avatar
         if(!row.data)continue
         db.etags[r.id]=row.tag
         if(!r.avatar)avatarId(s,r,row.data[0])
-        mergeFeed(s,r,row.data,now)
+        mergeFeed(s,r,row.data,now,db)
       }
       s.next=(Math.floor(now/intervals)+1)*intervals
       if(!failures&&repos.length)s.last=now

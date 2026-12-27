@@ -141,7 +141,7 @@ function go(name){
 function clear(){
   sequence++
   hide()
-  state=null;stamp='';etag='';lastNotice=null;offline=false;pendingRelease=''
+  state=null;renewedAt=0;stamp='';etag='';lastNotice=null;offline=false;pendingRelease=''
   page='home';filter='all';query='';alertQuery='';alertSource='';alertFilter='all'
   for(const key of Object.keys(positions))delete positions[key]
   pane.scrollTop=0
@@ -439,7 +439,23 @@ document.addEventListener('touchcancel',finishPull)
 window.addEventListener('hashchange',route)
 window.addEventListener('online',()=>sync(true))
 window.addEventListener('offline',()=>{offline=true;render()})
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy)sync(true)})
+let renewedAt=0,renewing
+async function foreground(){
+  if(document.hidden||state?.demo)return
+  if(renewing)return renewing
+  if(Date.now()-renewedAt<3600000)return
+  renewing=request('start',{}).then(()=>{renewedAt=Date.now()}).finally(()=>{renewing=null})
+  return renewing
+}
+async function resume(){
+  if(document.hidden||busy)return
+  try{await foreground()}catch(err){if(err.status===401)return}
+  await sync(true)
+}
+document.addEventListener('visibilitychange',resume)
+for(const event of ['pointerup','keydown'])document.addEventListener(event,ev=>{
+  if(ev.isTrusted&&state&&!offline&&!state.demo&&Date.now()-renewedAt>=3600000)resume()
+},{passive:true})
 navigator.serviceWorker?.addEventListener('message',async event=>{
   const id=event.data?.release
   if(typeof id==='string'&&/^[\w-]{1,60}$/.test(id)){
@@ -504,7 +520,7 @@ async function start(){
     }
     try{await request('join',{pin})}catch{message('Association impossible · Vérifie le code')}
   }
-  try{await request('start',{})}catch(err){if(err.status===401)return}
+  try{await foreground()}catch(err){if(err.status===401)return}
   await sync(true)
   if(!state)return
   const last=JSON.parse(sessionStorage.getItem('reload')||'null')

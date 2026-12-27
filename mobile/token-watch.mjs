@@ -51,5 +51,9 @@ export function recordCheck(db,at,result,online){
   db.checks??=[]
   if(db.checks.some(c=>c.at===at))return
   db.checks=[{at,result,online:!!online},...db.checks].slice(0,48)
+  const w=db.trial
+  if(w&&!w.closed&&at>=w.start&&at<w.end&&!w.checks.some(c=>c.at===at)){
+    w.checks.push({...db.checks[0],sources:db.s.repos.filter(r=>r.active).length})
+  }
   db.s.lastCron=at
 }
