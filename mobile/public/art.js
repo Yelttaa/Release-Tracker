@@ -1,4 +1,9 @@
 const paths={
+  copy:'M9 9h12v12H9z M15 6V3H3v12h3',
+  share:'M12 15V2m-5 5 5-5 5 5M6 10H3v11h18V10h-3',
+  folder:'M2 5h8l2 3h10v12H2z',
+  trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7',
+  warning:'M12 3 2 21h20L12 3zm0 6v5m0 3v.1',
   home:'M3 9.8 12 2l9 7.8V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
   repo:'M5 18V5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1 0-4h12M9 3v8l2-1.6 2 1.6V3',
   bell:'M5 10a7 7 0 1 1 14 0c0 3 1 4.5 2 6q.5 1-1 1H4q-1.5 0-1-1c1-1.5 2-3 2-6m5 10q2 2 4 0',
@@ -31,7 +36,8 @@ const marks={
  sun:'<path d="m24 4 4 12 11-7-6 12 12 3-12 5 6 11-11-7-4 12-4-12-11 7 7-11-12-5 12-3L9 9l11 7z" fill="#ffb9cf"/><circle cx="24" cy="24" r="6" fill="white"/>'
 }
 export function avatar(r){
-  return `<span class="avatar ${r.art}"><svg viewBox="0 0 48 48" aria-hidden="true">${marks[r.art]||marks.orbit}</svg></span>`
+  const photo=Number.isSafeInteger(r.avatar)&&r.avatar>0?`<img alt="" loading="lazy" src="/api/avatar/${r.avatar}">`:''
+  return `<span class="avatar ${Object.hasOwn(marks,r.art)?r.art:'orbit'}">${photo}<svg viewBox="0 0 48 48" aria-hidden="true">${marks[r.art]||marks.orbit}</svg></span>`
 }
 export function silk(){
   const lines=Array.from({length:23},(_,i)=>{

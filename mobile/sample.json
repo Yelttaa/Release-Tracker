@@ -23,5 +23,6 @@
       "Performances",
       "Les dossiers déjà analysés sont chargés depuis le cache local."
     ]
-  ]
+  ],
+  "original": "## v2.5.0\n### New\n- Added support for multiple profiles.\n### Fixed\n- Fixed a crash on startup.\n- La fenêtre conserve sa position après un changement de profil.\n### Performance\n- Les dossiers déjà analysés sont chargés depuis le cache local.\n### Installation\n- Conservez le fichier `settings.json` pendant la mise à jour."
 }

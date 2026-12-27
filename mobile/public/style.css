@@ -165,3 +165,71 @@ nav .grow{line-height:normal}
 #notice{background:#24292ef5}
 .spinning{pointer-events:none}
 @media(max-width:350px){.status{font-size:10px;padding:0 7px}.publication .version{max-width:37%;font-size:11px}.row .sub{font-size:12px}.avatar{width:39px;height:39px}.history{font-size:13px}}
+
+/* La barre flotte dans un espace réservé, sans recouvrir les actions de fin de page. */
+:root{--dock:calc(87px + var(--bottom))}
+html{height:100%;overflow:hidden}
+body{min-height:0;height:100dvh;overflow:hidden}
+#phone{height:calc(100dvh - var(--dock));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:24px;scroll-padding-bottom:16px}
+body:after{display:none}
+body:has(dialog[open]) #phone{overflow:hidden}
+body.typing nav{display:none}
+body.typing #phone{height:var(--visible,100dvh)}
+body.typing dialog{max-height:calc(var(--visible,100dvh) - env(safe-area-inset-top));bottom:var(--kbd,0px)}
+.tracked{position:relative}
+.tracked:after{content:"";position:absolute;inset:-12px 0}
+.last-seen{margin:8px 0 0;text-align:center}
+.avatar{position:relative;overflow:hidden}
+.avatar img{position:absolute;width:100%;height:100%;object-fit:cover}
+.total{font-size:11px;font-variant-numeric:tabular-nums;opacity:.82}
+@media(max-width:385px){.total{display:none}}
+@media(min-width:386px){.chip:has(.total){font-size:13px;gap:4px}}
+.find{display:grid;grid-template-columns:1.25fr 1fr;gap:10px}
+.find select{font-size:14px;min-width:0;background:#171a1e;border:1px solid #25292d;border-radius:14px;padding:0 6px}
+.find input{padding:0 4px;min-height:44px}
+.find .search{padding-left:9px}
+.day{margin-top:16px}
+.day h2{color:#acb5bf;font-size:14px;letter-spacing:0;font-weight:550;margin:0 3px 8px}
+.day h2:first-letter{text-transform:uppercase}
+.swipe{position:relative;overflow:hidden;touch-action:pan-y}
+.swipe+.swipe{border-top:1px solid var(--line)}
+.swipe .publication{position:relative;background:var(--paper);transition:transform .23s;z-index:1}
+.swipe.reveal .tools{animation:appearToastRow .2s ease-out}
+@keyframes appearToastRow{from{opacity:0;transform:translateX(18px)}}
+.tools{display:flex;position:absolute;right:0;inset-block:4px;gap:4px}
+.tools button{flex-direction:column;gap:4px;font-size:12px;background:#1a3531;color:var(--a);border-radius:11px;width:75px}
+.tools .erase{color:#ff9797;background:#392124}
+#toast:has(button){display:flex;align-items:center;gap:13px;pointer-events:auto;padding-block:4px}
+#toast button{color:var(--a);min-height:44px;font-weight:600}
+.sheet-head .avatar{width:53px;height:53px;border-radius:17px}
+.sheet-head .sub{font-size:12px}
+.release-meta,.pc-line,.proof,.notes h3{display:flex;align-items:center;gap:8px}
+.release-meta,.pc-line{justify-content:space-between}
+.release-meta{padding:2px 0 14px;border-bottom:1px solid var(--line)}
+.transition{margin:0;overflow-wrap:anywhere;min-width:0}
+.pc-line{margin:15px 0}
+.notes h3{margin:16px 0 6px}
+.notes li{margin-block:4px}
+.notes summary{cursor:pointer;min-height:44px;line-height:44px;color:#bcc6d2;font-size:14px}
+.notes details p{white-space:pre-wrap;font-size:14px;margin:0 0 14px;color:#c5cdd7}
+.file{margin:8px 0 16px}
+#sheet-body .panel .row>strong{max-width:60%;text-align:right;overflow-wrap:anywhere}
+.handle h2,.split,.job,.row,code{overflow-wrap:anywhere}
+.job .split b{font-weight:600;color:var(--white)}
+.job progress{height:8px;margin:10px 0}
+.job .split+.split,.job progress+.split span{color:var(--sub);font-size:12px;font-weight:400}
+.proof{color:var(--a);font-size:13px;margin:11px 0 6px}
+.job button.row{padding-bottom:0;font-size:14px}
+#toast{bottom:calc(var(--dock) + 2px)}
+@media(max-width:365px){.find select{font-size:12px}.find input{font-size:16px}.sheet-head .avatar{width:44px;height:44px}.split{font-size:12px}.job progress+.split span{font-size:11px}.row .sub{font-size:12px}}
+
+.search:focus-within{box-shadow:inset 0 0 0 1.5px var(--a)}
+.search input:focus-visible{outline:none}
+.swipe:is(.reveal,:has(.tools:focus-within)) .publication{width:calc(100% - 164px);transform:none}
+.swipe:is(.reveal,:has(.tools:focus-within)) .publication :is(.version,svg:not(.avatar svg),.sub){display:none}
+.swipe:is(.reveal,:has(.tools:focus-within)) .publication strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+@media(max-width:365px){.swipe.reveal .avatar{display:none}}
+.job .profile{display:flex;text-align:left;gap:10px;justify-content:flex-start;min-width:0;flex:1}
+.job .profile .sub{display:block}
+.job .profile>svg{color:var(--sub)}
+@media(max-height:400px){#phone:has(input:focus){height:100dvh}body:has(input:focus) nav{display:none}#toast{display:none}}

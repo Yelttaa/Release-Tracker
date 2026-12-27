@@ -7,7 +7,7 @@ export class Problem extends Error {
   constructor(msg,status=400){super(msg);this.status=status}
 }
 export function need(ok,msg='Action invalide',status=400){if(!ok)throw new Problem(msg,status)}
-function activity(s,text,icon,at){
+export function activity(s,text,icon,at){
   s.activity.unshift({text,icon,at})
   s.activity.length=Math.min(60,s.activity.length)
 }
@@ -20,7 +20,7 @@ export function find(s,key,active=true){
   const r=s.repos.find(repo=>(!active||repo.active)&&repo.releases.some(v=>v.id===key))
   return r && {r,p:r.releases.find(v=>v.id===key)}
 }
-function alert(s,release,text,now){
+export function alert(s,release,text,now){
   if(!s.prefs.alerts)return
   const deferred=quiet(s.prefs,now)
   s.notices.unshift({id:id(),release,text,at:now,deferred})
@@ -30,16 +30,18 @@ function check(s,now){
   s.last=now
   activity(s,'Vérification terminée','check',now)
 }
-const actions=['open','download','pause','resume','cancel']
-const finished=j=>['done','cancelled'].includes(j.state)
-function can(s,kind,target) {
+const actions=['open','download','pause','resume','cancel','folder','retry']
+const finished=j=>['done','cancelled','error'].includes(j.state)
+export function can(s,kind,target) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
     if(!item||item.r.ignore===item.p.tag)return false
-    return kind==='open'||(item.p.file?.endsWith('.zip')&&item.p.size>0&&
+    return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
       !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'))
   }
   const j=s.jobs.find(job=>job.id===target)
+  if(kind==='folder')return j?.state==='done'&&!!j.extracted
+  if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)
   if(!j||finished(j))return false
   if(kind==='pause')return ['queued','running'].includes(j.state)
   if(kind==='resume')return j.state==='paused'
@@ -57,13 +59,15 @@ function consume(s,now){
     const {kind,target}=cmd
     if(!can(s,kind,target)){activity(s,'Commande devenue sans objet','mute',now);continue}
     if(kind==='open')activity(s,'Ouverture simulée sur le PC','pc',now)
+    else if(kind==='folder')activity(s,'Ouverture simulée du dossier','pc',now)
     else if(kind==='download'){
       s.jobs.unshift({id:cmd.id,release:target,state:'queued',percent:0,at:now,order:nextOrder(s)})
       activity(s,'Archive ajoutée à la file','download',now)
     }else{
       const j=s.jobs.find(v=>v.id===target)
-      if(kind==='resume')j.order=nextOrder(s)
-      j.state={pause:'paused',resume:'queued',cancel:'cancelled'}[kind]
+      if(kind==='retry'){j.percent=0;delete j.error}
+      if(['resume','retry'].includes(kind))j.order=nextOrder(s)
+      j.state={pause:'paused',resume:'queued',retry:'queued',cancel:'cancelled'}[kind]
       j.at=now
     }
   }
@@ -85,17 +89,20 @@ function progress(s,now) {
     j.at=now
     if(j.percent===100)j.state='checking'
   }else if(j.state==='checking'&&elapsed>=1600){
+    j.verified=true
     j.state='extracting'
     j.at=now
+  }else if(j.state==='extracting'&&elapsed<3000){
+    j.extraction=elapsed/30
   }else if(j.state==='extracting'&&elapsed>=3000){
-    j.state='done'
+    Object.assign(j,{state:'done',extracted:true,removed:true,verified:true,extraction:100})
     j.at=now
     activity(s,r.name+' '+p.tag+' extrait sur le PC','check',now)
     alert(s,p.id,'Extraction simulée terminée',now)
   }
 }
 export function tick(s,now){
-  if(now>=s.next){
+  if(!s.live&&now>=s.next){
     check(s,now)
     s.next+=1800000*(1+Math.floor((now-s.next)/1800000))
   }
@@ -109,6 +116,7 @@ export function tick(s,now){
   }
   s.reminders=s.reminders.filter(v=>v.due>now)
   if(!quiet(s.prefs,now))for(const item of s.notices)if(item.deferred){item.deferred=false;item.at=now}
+  if(s.live){s.commands=s.commands.filter(c=>c.expires>now);return}
   consume(s,now)
   progress(s,now)
 }
@@ -120,8 +128,8 @@ export function ingest(s,record,now){
   need(/^[a-zA-Z0-9_-]{1,60}$/.test(record.id)&&/^v?[0-9]+(?:[.][0-9]+){1,3}$/.test(record.tag))
   need(Array.isArray(record.notes)&&record.notes.every(g=>Array.isArray(g)&&g.every(line=>typeof line==='string'&&line.length<=1200)))
   need(!record.file||(/^[a-z0-9_.-]+[.]zip$/i.test(record.file)&&record.size>0&&record.size<=1024))
-  const {id,tag,notes,file,size,beta}=record
-  r.releases.unshift({id,tag,notes,file,size,beta,at:now,read:false})
+  const {id,tag,notes,file,size,beta,original}=record
+  r.releases.unshift({id,tag,notes,file,size,beta,original,at:now,read:false})
   r.tag=tag
   activity(s,r.name+' '+tag+' disponible','box',now)
   alert(s,id,'Nouvelle publication · '+r.name+' '+tag,now)
@@ -134,6 +142,7 @@ export function act(s,{kind,target,value},device,now){
     need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
     need(s.commands.length<50,'File de commandes pleine',409)
     s.commands.push({id:id(),device,kind,target,expires:now+21600000})
+    if(s.live)return s.pc?'Commande transmise au relais':'Commande en attente du PC'
     consume(s,now)
     progress(s,now)
     return s.pc?(kind==='open'?'Ouverture simulée sur le PC':'File mise à jour'):'Commande en attente du PC'
@@ -146,18 +155,21 @@ export function act(s,{kind,target,value},device,now){
     return 'Commande annulée'
   }
   if(kind==='publish'){
+    need(!s.live)
     need(ingest(s,sample,now),'Publication déjà reçue',409)
     return 'Publication fictive synchronisée'
   }
   if(kind==='check'){
     need(now-s.checked>=10000,'Contrôle déjà effectué',429)
+    need(!s.live)
     check(s,now);s.checked=now
     return 'Vérification simulée terminée'
   }
   if(kind==='pc'){
+    need(!s.live)
     need(typeof value==='boolean')
     if(s.pc!==value) {
-      s.pc=value
+      s.pc=value;s.seen=now
       activity(s,value?'PC reconnecté':'PC hors ligne','pc',now)
       for(const j of s.jobs)if(!finished(j))j.at=now
       tick(s,now)
@@ -193,6 +205,19 @@ export function act(s,{kind,target,value},device,now){
     for(const r of s.repos)if(r.active)for(const p of r.releases)p.read=true
     return 'Toutes les alertes sont lues'
   }
+  if(['dismiss','undo'].includes(kind)){
+    const item=find(s,target)
+    need(item,'Publication indisponible')
+    if(kind==='dismiss'){
+      item.p.dismissed=now
+      s.reminders=s.reminders.filter(v=>v.release!==target)
+      s.notices=s.notices.filter(v=>v.release!==target)
+    }else{
+      need(item.p.dismissed&&now-item.p.dismissed<30000,'Délai dépassé')
+      delete item.p.dismissed
+    }
+    return
+  }
   if(['read','ignore','remind','test'].includes(kind)){
     const item=find(s,target)
     need(item,'Publication indisponible')
@@ -215,7 +240,7 @@ export function act(s,{kind,target,value},device,now){
     return 'Rappel programmé dans 24 heures'
   }
   if(kind==='pref'){
-    const valid=['alerts','quiet','sync'].includes(target)?typeof value==='boolean':
+    const valid=['alerts','quiet','sync','cache'].includes(target)?typeof value==='boolean':
       target==='color'?['menthe','bleu','lilas'].includes(value):
       ['start','end'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)

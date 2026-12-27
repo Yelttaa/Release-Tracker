@@ -34,7 +34,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       if(notify){
         for(const n of s.notices){
           if(n.deferred||seen.has(n.id))continue
-          const unread=s.repos.filter(r=>r.active).reduce((sum,r)=>sum+r.releases.filter(p=>!p.read).length,0)
+          const unread=s.repos.filter(r=>r.active).reduce((sum,r)=>sum+r.releases.filter(p=>!p.read&&!p.dismissed).length,0)
           // Synchronous local encryption test only. External I/O never runs in this transaction.
           const report=notify({release:n.release,unread})
           n.prepared=report?.encrypted===true

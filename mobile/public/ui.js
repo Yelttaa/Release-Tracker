@@ -1,8 +1,8 @@
 import {icon,avatar,silk} from './art.js'
 export const escape=v=>String(v??'').replace(/[<>&"']/g,s=>'&#'+s.charCodeAt(0)+';')
 export const btn=(action,body,cls='',label='',id='')=>`<button type="button" class="${cls}" data-action="${action}" data-id="${escape(id)}"${label?' aria-label="'+escape(label)+'"':''}>${body}</button>`
-export const clock=t=>new Date(t).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})
-export const short=t=>new Date(t).toLocaleDateString('fr-FR',{day:'numeric',month:'short'})
+export const clock=t=>new Date(t).toLocaleTimeString('fr-FR',{timeZone:'Europe/Paris',hour:'2-digit',minute:'2-digit'})
+export const short=t=>new Date(t).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris',day:'numeric',month:'short'})
 export function ago(at) {
   const m=Math.floor((Date.now()-at)/60000)
   return m<1?'À l’instant':m<60?'Il y a '+m+' min':m<1440?'Il y a '+Math.floor(m/60)+' h':short(at)
@@ -10,7 +10,7 @@ export function ago(at) {
 export const duration=secs=>[Math.floor(secs/60),Math.floor(secs%60)].map(n=>String(n).padStart(2,'0')).join(':')
 export const hasUpdate=r=>r.active&&r.local&&r.tag&&r.local!==r.tag&&r.ignore!==r.tag
 export const releases=s=>s.repos.filter(r=>r.active).flatMap(r=>r.releases.map(p=>({p,r}))).sort((a,b)=>b.p.at-a.p.at)
-export const unread=s=>releases(s).filter(({p})=>!p.read).length
+export const unread=s=>releases(s).filter(({p})=>!p.read&&!p.dismissed).length
 export const group=(title,body,more='')=>`<section><div class="section-title"><h2>${title}</h2>${more}</div>${body}</section>`
 export const panel=body=>'<div class="panel">'+body+'</div>'
 export const small=(action,text,id='')=>btn(action,text+icon('right',14),'text','',id)
@@ -27,16 +27,19 @@ export function activity(s,limit=12) {
   return panel(s.activity.slice(0,limit).map(a=>`<div class="row history"><span class="symbol">${icon(a.icon,18)}</span><div class="grow">${escape(a.text)}</div><time>${clock(a.at)}</time></div>`).join(''))
 }
 export const releaseRow=({p,r},withRead=false)=>btn('detail',`${avatar(r)}<span class="grow"><strong>${escape(r.name)} ${withRead&&!p.read?'<i class="unread"></i>':''}</strong><span class="sub">${ago(p.at)}${withRead?' · '+(p.beta?'Préversion':'Stable'):''}</span></span><span class="version ${p.beta?'beta':''}">${escape(p.tag)}</span>${icon('right',17)}`,'row publication','',p.id)
+export const pcLabel=(s,offline)=>offline||s.pc==null?'État inconnu':s.pc?'PC connecté':'PC déconnecté'
+export const pcButton=(s,offline)=>btn('connection','<i></i>'+pcLabel(s,offline),'status'+(!s.pc||offline?' away':''))
+export const urlFor=(r,p)=>'https://github.com/'+encodeURIComponent(r.owner)+'/'+encodeURIComponent(r.slug)+(p?'/releases/tag/'+encodeURIComponent(p.tag):'')
 export function home(s,offline){
   const n=s.repos.filter(hasUpdate).length
-  const head=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker',btn('devices','<i></i>'+(offline?'Hors ligne':s.pc?'PC connecté':'PC éteint'),'status'+(!s.pc||offline?' away':'')))
+  const head=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker',pcButton(s,offline))
   const hero=`<article class="hero">${silk()}
-  <div class="tracked">${icon('repo',17)}${s.repos.filter(r=>r.active).length} dépôts suivis</div>
+  <button data-action="tracked" class="tracked">${icon('repo',17)}${s.repos.filter(r=>r.active).length} dépôts suivis</button>
   ${btn('updates',n?'<em>'+n+'</em> mise'+(n>1?'s':'')+' à jour':'Tout est à jour','updates')}
   ${btn('check',icon('refresh',19)+'Vérifier maintenant','primary wide')}
-  <div class="timing"><span>${icon('check',14)} Vérifié à ${clock(s.last)}</span><span>${icon('clock',14)} <span id="next"></span></span></div>
-  </article>`
+  <div class="timing"><span>${icon('check',14)} ${s.last?'Vérifié à '+clock(s.last):'Aucun contrôle'}</span><span>${icon('clock',14)} <span id="next"></span></span></div>
+  </article>${!s.pc&&s.seen?'<p class="muted last-seen">Dernière connexion le '+short(s.seen)+' à '+clock(s.seen)+'</p>':''}`
   return head+hero+group('Dernières publications',panel(releases(s).slice(0,3).map(v=>releaseRow(v)).join('')),small('go','Voir tout','bell'))+
     group('Activité récente',activity(s,3),small('history','Voir tout'))+
-    '<p class="foot">V7 Mobile · Données de démonstration</p>'
+    '<p class="foot">V7 Mobile · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
 }

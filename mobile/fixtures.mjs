@@ -16,6 +16,10 @@ const catalogue = [
   ['Boreal', 'v1.3.0', 'v1.3.0', 5500, 5.2, 'orbit'],
   ['Halo', 'v2.0.4', 'v2.0.4', 7100, 36, 'wave']
 ]
+const original = [
+  'Multiple profiles can now share shortcuts. Search also finds archived items.\nFixed the settings menu closing when selecting a profile.\nPreviews only load when visible.\nClose the previous version before replacing files.',
+  'Compare two palettes side by side. Custom colors persist after restart.'
+]
 const changes = [
   [['Nouveautés', 'Plusieurs profils peuvent désormais partager les mêmes raccourcis.', 'La recherche retrouve aussi les éléments archivés.'],
    ['Corrections', 'Le menu des réglages ne se ferme plus lors du choix d’un profil.'],
@@ -35,7 +39,7 @@ export function initial(now) {
     const before = local && local!==tag ? local : ['v2.3.1','v1.7.2','v3.1.8','v4.0.1','v1.0.0-beta.1'][i]
     return {id,name,local,tag,art,owner:'studio-demo',slug,active:true,star:i!==14,
       releases:[{id:'p'+i,tag,at:now-age*60000,beta:tag.includes('beta'),size,
-        file:size ? slug+'-'+tag+'.zip' : null,notes:changes[i]||[],read:i>2},
+        original:original[i],file:size ? slug+'-'+tag+'.zip' : null,notes:changes[i]||[],read:i>2},
         ...(before?[{id:'h'+i,tag:before,at:now-(age+9200)*60000,read:true,notes:[],beta:before.includes('beta')}]:[])]}
   })
   return {repos, pc:true, last:now-5*60000, next:now+25*60000,
@@ -43,6 +47,6 @@ export function initial(now) {
       {text:'Orbite v2.4.0 disponible',at:now-8*60000,icon:'box'},
       {text:'Onde v3.2.0 extrait sur le PC',at:now-55*60000,icon:'download'}],
     prefs:{alerts:true,quiet:false,start:'22:00',end:'07:00',sync:true,color:'menthe'},
-    jobs:[{id:'t0',release:'p2',state:'done',percent:100,at:now-55*60000}],
+    jobs:[{id:'t0',release:'p2',extracted:true,removed:true,verified:true,state:'done',percent:100,at:now-55*60000}],
     commands:[],reminders:[],checked:0,notices:[]}
 }

@@ -1,10 +1,12 @@
-import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,clock} from './ui.js'
+import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,clock,urlFor} from './ui.js'
 import {repos,alerts,transfers,settings,sheet,repoList} from './pages.js'
 import {icon} from './art.js'
 
 const $=sel=>document.querySelector(sel)
 const view=$('#view'),nav=$('nav'),dlg=$('dialog'),toast=$('#toast')
 const tabs=['home','repo','bell','download','settings']
+const pane=$('#phone'),positions={}
+let alertQuery='',alertSource=''
 const cacheKey='rt-demo'
 let etag='',lastSync=0
 let state,page='home',filter='all',query='',alertFilter='all',popup='',item='',busy=false
@@ -20,7 +22,7 @@ function message(text){
 function notice(n){
   $('#notice')?.remove()
   clearTimeout(noticeTimer)
-  $('#phone').insertAdjacentHTML('beforeend',btn('detail','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker · Démo</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
+  $('#phone').insertAdjacentHTML('beforeend',btn('detail','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
   $('.notice').id='notice'
   noticeTimer=setTimeout(()=>$('#notice')?.remove(),6800)
 }
@@ -30,12 +32,12 @@ function updateBadge(n){
 }
 function tick(){
   if(!state)return
-  if($('#next'))$('#next').textContent=offline?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
+  if($('#next'))$('#next').textContent=offline||!state.next?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
 }
 function readOnly(){
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
-    if(!name||['add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
+    if(!name||['subscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -44,17 +46,28 @@ function render(animated=false){
   if(!state)return
   const hash=page
   const body={
-    home:()=>home(state,offline),repo:()=>repos(state,filter,query),bell:()=>alerts(state,alertFilter),
+    home:()=>home(state,offline),repo:()=>repos(state,filter,query),bell:()=>alerts(state,alertFilter,alertQuery,alertSource),
     download:()=>transfers(state,offline),settings:()=>settings(state)
   }[page]()
   if(view.dataset.render!==hash||lastBody!==body){
     const focus=document.activeElement
-    const focused=focus?.id==='query'
+    const focused=['query','alerts-query'].includes(focus?.id)
     const cursor=focused?focus.selectionStart:0
+    const bars=new Map([...view.querySelectorAll('.job')].map(el=>[el.querySelector('.profile')?.dataset.id,el.querySelector('progress')]))
     view.innerHTML=body
+    for(const job of view.querySelectorAll('.job')){
+      const next=job.querySelector('progress')
+      const previous=bars.get(job.querySelector('.profile')?.dataset.id)
+      if(next&&previous){
+        const value=next.value
+        next.replaceWith(previous)
+        previous.value=value
+      }
+    }
     view.dataset.render=hash
     lastBody=body
-    if(focused&&$('#query')){$('#query').focus({preventScroll:true});$('#query').setSelectionRange(cursor,cursor)}
+    const input=focused&&document.getElementById(focus.id)
+    if(input){input.focus({preventScroll:true});input.setSelectionRange(cursor,cursor)}
   }
   if(animated){view.classList.remove('enter');void view.offsetWidth;view.classList.add('enter')}
   const bar=navigation(state,page)
@@ -62,12 +75,14 @@ function render(animated=false){
   nav.hidden=false
   $('#offline').hidden=!offline
   if(offline)$('#offline').textContent='Hors ligne · Données du '+short(lastSync)+' à '+clock(lastSync)
-  if(dlg.open&&!$('.pincode')&&['devices','diag','detail','repoInfo','history'].includes(popup)){
+  if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','diag','detail','repoInfo','history'].includes(popup)){
     const [,html]=sheet(state,popup,item,offline)
     const content=$('#sheet-body')
     if(content&&lastSheet!==html){
       const offset=dlg.scrollTop
+      const expanded=content.querySelector('details')?.open
       content.innerHTML=html
+      if(expanded&&content.querySelector('details'))content.querySelector('details').open=true
       lastSheet=html
       dlg.scrollTop=offset
     }
@@ -99,12 +114,12 @@ function show(type,id=''){
 function go(name){
   if(!state||!tabs.includes(name))return
   hide()
-  if(name!=='repo'){query='';filter='all'}
-  if(name!=='bell')alertFilter='all'
+  positions[page]=pane.scrollTop
+  const destination=name===page?0:positions[name]||0
   page=name
   history.replaceState(null,'','#'+name)
   render(true)
-  window.scrollTo(0,0)
+  pane.scrollTop=destination
 }
 function clear(){
   sequence++
@@ -119,7 +134,7 @@ function clear(){
   lastBody=null
   updateBadge(0)
   view.innerHTML=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker')+
-    '<h2>Associer cet appareil</h2><p class="muted">Utilise le code temporaire proposé dans Réglages → Appareils associés sur le premier navigateur local.</p>'+
+    '<h2>Associer cet appareil</h2><p class="muted">Utilise le code temporaire fourni par le client Windows. En démonstration, il se trouve dans Réglages → Appareils associés.</p>'+
     '<form data-form="join"><input aria-label="Code temporaire" name="value" autocomplete="off" autocapitalize="off" required placeholder="Code à usage unique"><button class="primary wide space">Associer</button></form>'
 }
 async function request(path,data,match=''){
@@ -137,11 +152,15 @@ function apply(value){
   const json=JSON.stringify(value)
   if(json!==stamp||previous){
     stamp=json;state=value
-    if(value.demo){
-      // Strictly for the isolated fixtures. Never store session data or association codes.
-      const {devices,commands,notices,...snapshot}=value
+    if(value.demo||value.prefs.cache){
+      localStorage.removeItem('rt-contact')
+      // Le cache connecté est volontaire. Ne garder ni appareil, ni commande, ni identifiant de session.
+      const {devices,commands,notices,vapid,...snapshot}=value
       const cached={...snapshot,commands:[],notices:[],devices:[],saved:Date.now()}
       try{localStorage.setItem(cacheKey,JSON.stringify(cached))}catch{}
+    }else{
+      localStorage.removeItem(cacheKey)
+      localStorage.removeItem('rt-contact')
     }
     const n=value.notices[0]
     if(n&&lastNotice!==n.id){
@@ -154,7 +173,7 @@ function apply(value){
   }
 }
 function plan(){
-  const moving=state?.pc&&state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state))
+  const moving=state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
   nextSync=Date.now()+(offline?4500:moving?950:state?.prefs.sync?15000:60000)
 }
 async function sync(force=false){
@@ -178,7 +197,8 @@ async function sync(force=false){
     if(!state){
       const cached=JSON.parse(localStorage.getItem(cacheKey)||'null')
       lastSync=Math.max(cached?.saved||0,Number(localStorage.getItem('rt-contact'))||0)
-      if(cached?.demo&&Date.now()-lastSync<86400000)state=cached
+      if((cached?.demo||cached?.prefs?.cache)&&Date.now()>=lastSync&&Date.now()-lastSync<86400000)state=cached
+      else localStorage.removeItem(cacheKey)
     }
     offline=true
     if(state)render()
@@ -229,16 +249,17 @@ function route(){
 document.addEventListener('click',async ev=>{
   if(ev.target===dlg && ev.clientY<dlg.getBoundingClientRect().top)return hide()
   const b=ev.target.closest('button[data-action]')
-  if(!b||!state||busy)return
+  if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
+  if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
   if(k==='go')return go(id)
-  if(k==='updates'){filter='updates';return go('repo')}
+  if(k==='updates'||k==='tracked'){query='';filter=k==='updates'?'updates':'all';positions.repo=0;return go('repo')}
   if(k==='filter'){filter=id;return render()}
   if(k==='alerts'){alertFilter=id;return render()}
   if(k==='close')return hide()
   if(k==='detail')return detail(id)
   if(k==='sample')return detail('sample250')
-  if(['add','repoInfo','devices','history','diag','cancel','logout','revoke'].includes(k))return show(k,id)
+  if(['connection','context','jobInfo','add','repoInfo','devices','history','diag','cancel','logout','revoke'].includes(k))return show(k,id)
   if(k==='confirm'){
     if(await act(popup,id))hide()
     return
@@ -246,7 +267,7 @@ document.addEventListener('click',async ev=>{
   if(k==='star'||k==='follow'){
     const r=state.repos.find(v=>v.id===id)
     if(await act(k,id,!(k==='star'?r.star:r.active))){
-      if(k==='follow')hide()
+      if(k==='follow'||popup==='context')hide()
       else if(popup==='repoInfo')show(popup,item)
     }
     return
@@ -261,18 +282,42 @@ document.addEventListener('click',async ev=>{
     const newest=releases(state)[0]
     return newest?act('test',newest.p.id):message('Aucune publication à tester')
   }
-  if(k==='read'){
+  if(k==='subscribe')return subscribe()
+  if(['copy','share','repoCopy'].includes(k)){
+    const info=k==='repoCopy'?{r:state.repos.find(r=>r.id===id)}:releases(state).find(v=>v.p.id===id)
+    if(!info?.r)return
+    const url=urlFor(info.r,info.p)
+    try{
+      if(k==='share'&&navigator.share)return await navigator.share({title:info.r.name,url})
+      await navigator.clipboard.writeText(url)
+      message('Lien copié')
+    }catch(error){if(error.name!=='AbortError')message('Copie indisponible sur cet appareil')}
+    return
+  }
+  if(k==='dismiss'){
+    if(await act(k,id)){
+      hide()
+      message('Notification supprimée')
+      toast.insertAdjacentHTML('beforeend',btn('undo','Annuler','','',id))
+      clearTimeout(toastTimer)
+      toastTimer=setTimeout(()=>toast.textContent='',8000)
+    }
+    return
+  }
+  if(k==='undo'){if(await act(k,id))message('Notification restaurée');return}
+  if(k==='read'||k==='toggleRead'){
     const v=releases(state).find(({p})=>p.id===id)
     if(v&&await act('read',id,!v.p.read))hide()
     return
   }
   if(await act(k,id)){
-    if(k==='download')go('download')
+    if(k==='download'||k==='retry')go('download')
     if(k==='publish'&&!$('#notice'))message('Publication reçue · Consulte les notifications')
     if(['ignore','remind','open'].includes(k))hide()
   }
 })
 document.addEventListener('input',ev=>{
+  if(ev.target.id==='alerts-query'){alertQuery=ev.target.value;return render()}
   if(ev.target.id==='query'){
     query=ev.target.value
     $('#results').innerHTML=repoList(state,filter,query)
@@ -280,6 +325,7 @@ document.addEventListener('input',ev=>{
   }
 })
 document.addEventListener('change',async ev=>{
+  if(ev.target.id==='source'){alertSource=ev.target.value;render();return}
   if(ev.target.dataset.hour&&!await act('pref',ev.target.dataset.hour,ev.target.value))ev.target.value=state?.prefs[ev.target.dataset.hour]||''
 })
 document.addEventListener('submit',async ev=>{
@@ -291,10 +337,50 @@ document.addEventListener('submit',async ev=>{
   }else if(await act('add','',value)){filter='all';query='';go('repo')}
 })
 dlg.addEventListener('cancel',e=>{e.preventDefault();hide()})
+document.addEventListener('error',ev=>{
+  if(ev.target.matches?.('.avatar img'))ev.target.remove()
+},true)
+let hold,gesture,preventTap=0
+pane.addEventListener('pointerdown',ev=>{
+  if(dlg.open||!ev.isPrimary)return
+  const source=ev.target.closest('.source .profile')
+  const row=ev.target.closest('.swipe')
+  document.querySelectorAll('.reveal').forEach(el=>{if(el!==row)el.classList.remove('reveal')})
+  gesture={row,x:ev.clientX,y:ev.clientY}
+  clearTimeout(hold)
+  if(source)hold=setTimeout(()=>{pull=null;preventTap=Date.now()+220;show('context',source.dataset.id)},550)
+})
+pane.addEventListener('contextmenu',ev=>{
+  const source=ev.target.closest('.source .profile')
+  if(source){ev.preventDefault();clearTimeout(hold);show('context',source.dataset.id)}
+})
+pane.addEventListener('pointermove',ev=>{
+  if(!gesture)return
+  const dx=ev.clientX-gesture.x,dy=ev.clientY-gesture.y
+  if(Math.abs(dx)+Math.abs(dy)>10)clearTimeout(hold)
+  if(gesture.row&&Math.abs(dx)>39&&Math.abs(dx)>Math.abs(dy)*1.5){
+    pull=null
+    preventTap=Date.now()+150
+    gesture.row.classList.toggle('reveal',dx<0)
+    gesture=null
+  }
+})
+for(const type of ['pointercancel','pointerup'])window.addEventListener(type,()=>{clearTimeout(hold);gesture=null})
+function keyboard(){
+  const h=window.visualViewport?.height||innerHeight
+  const inset=Math.max(0,innerHeight-h-(visualViewport?.offsetTop||0))
+  const typing=inset>110&&document.activeElement?.matches('input,textarea')
+  document.body.classList.toggle('typing',Boolean(typing))
+  pane.style.setProperty('--visible',h+'px')
+  pane.style.setProperty('--kbd',inset+'px')
+  if(typing)document.activeElement.scrollIntoView({block:'nearest'})
+}
+window.visualViewport?.addEventListener('resize',keyboard)
+document.addEventListener('focusout',()=>requestAnimationFrame(keyboard))
 let pull=null
 const strip=$('#pull')
 document.addEventListener('touchstart',ev=>{
-  pull=!dlg.open&&state&&scrollY<=0&&ev.touches.length===1?ev.touches[0].clientY:null
+  pull=!dlg.open&&state&&pane.scrollTop<=0&&ev.touches.length===1?ev.touches[0].clientY:null
 },{passive:true})
 document.addEventListener('touchmove',ev=>{
   if(pull===null)return
@@ -332,7 +418,7 @@ async function live(){
     const r=await (await fetch('/live',{cache:'no-store',headers:{'X-Preview':screen,'X-Visible':document.hidden?'no':'yes'}})).json()
     if(!r.hot)return
     if(revision&&revision!==r.revision){
-      sessionStorage.setItem('reload',JSON.stringify({y:scrollY,query,filter,alertFilter,popup,item}))
+      sessionStorage.setItem('reload',JSON.stringify({y:pane.scrollTop,query,filter,alertFilter,alertQuery,alertSource,popup,item}))
       return location.reload()
     }
     revision=r.revision
@@ -341,17 +427,54 @@ async function live(){
 }
 if(location.hostname==='127.0.0.1')live()
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{})
+async function subscribe(){
+  if(!state.vapid||!window.PushManager||!window.Notification||!navigator.serviceWorker){
+    return message('Web Push indisponible · Vérifie l’installation et la configuration du relais.')
+  }
+  try{
+    if(!state.subscribed&&await Notification.requestPermission()!=='granted')return message('Permission de notification requise')
+    const reg=await navigator.serviceWorker.ready
+    if(state.subscribed){
+      if(await act('unsubscribe'))await (await reg.pushManager.getSubscription())?.unsubscribe()
+      return
+    }
+    const encoded=state.vapid.replaceAll('-','+').replaceAll('_','/')
+    const key=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
+    const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
+    await act('subscribe','',sub.toJSON())
+  }catch{message('Impossible d’activer les notifications sur cet appareil')}
+}
 async function start(){
+  const pin=location.hash.match(/^#pair=([a-zA-Z0-9_-]{32,64})$/)?.[1]
+  if(pin){
+    history.replaceState(null,'','/')
+    if(!navigator.standalone&&/iPhone|iPad/.test(navigator.userAgent)){
+      $('#splash').hidden=true
+      view.innerHTML=title('Associer l’iPhone')+
+        '<p class="muted">Copie le code. Dans Safari, touche Partager puis Sur l’écran d’accueil. Ouvre ensuite Release Tracker depuis son icône et colle le code dans l’application. Il expire dans deux minutes.</p>'+
+        '<code class="pincode"></code><button class="primary wide">Copier le code</button>'
+      $('.pincode').textContent=pin
+      const copy=$('#view button')
+      copy.addEventListener('click',async()=>{
+        try{await navigator.clipboard.writeText($('.pincode').textContent);copy.textContent='Code copié'}catch{copy.textContent='Sélectionne le code ci-dessus'}
+      })
+      const expire=()=>{$('.pincode').textContent='Code expiré';copy.remove()}
+      window.addEventListener('pagehide',expire,{once:true})
+      setTimeout(expire,120000)
+      return
+    }
+    try{await request('join',{pin})}catch{message('Association impossible · Vérifie le code')}
+  }
   try{await request('start',{})}catch(err){if(err.status===401)return}
   await sync(true)
   if(!state)return
   const last=JSON.parse(sessionStorage.getItem('reload')||'null')
   sessionStorage.removeItem('reload')
-  if(last){query=last.query;filter=last.filter;alertFilter=last.alertFilter}
+  if(last){query=last.query;filter=last.filter;alertFilter=last.alertFilter;alertQuery=last.alertQuery||'';alertSource=last.alertSource||''}
   route()
   if(last){
-    window.scrollTo(0,last.y)
-    if(['detail','devices','repoInfo','diag','history'].includes(last.popup))show(last.popup,last.item)
+    pane.scrollTop=last.y
+    if(['detail','devices','jobInfo','connection','repoInfo','diag','history'].includes(last.popup))show(last.popup,last.item)
   }
 }
 setInterval(()=>{

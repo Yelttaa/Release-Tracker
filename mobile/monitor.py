@@ -32,7 +32,8 @@ def build():
             groups.append([header.split(" ", 1)[1], *(line.removeprefix("• ") for line in items)])
     assert groups and "Ancienne note" not in text and "settings.json" in text
     out = dict(id="sample250", source="r0", tag=record["tag_name"], file="orbite-v2.5.0.zip",
-               size=41.8, beta=False, notes=groups)
+               size=41.8, beta=False, notes=groups,
+               original=record["body"].split("## v2.4.0")[0].strip())
     (HERE/"sample.json").write_text(json.dumps(out, ensure_ascii=False, indent=2)+"\n",
                                     encoding="utf-8", newline="\n")
 
