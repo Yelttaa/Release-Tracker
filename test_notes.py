@@ -109,6 +109,12 @@ class Notes(unittest.TestCase):
             self.assertNotIn("NTFY_TOPIC",run.call_args.kwargs["env"])
             self.assertEqual(json.loads(run.call_args.kwargs["input"]),["Example only"])
 
+    def test_partial_translation_retains_untranslated_warning(self):
+        raw="Close the application. Do not remove config.json."
+        with patch.object(notes,"translate",return_value=["Fermez l’application.","Supprimez config.json."]):
+            s,_=notes.details(dict(body=raw))
+        self.assertIn("Fermez l’application. Do not remove config.json.",s)
+
     def test_translation_preference(self):
         state={}
         tracker.notification_edit(state,"x/a","prefs2:0,1,3,4,0",0)

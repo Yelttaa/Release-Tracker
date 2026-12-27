@@ -1,7 +1,9 @@
 # Release Tracker
 
-> **Branche v6 en développement** — [Guide de l’aperçu Windows et des tests isolés](V6.md).
-> Ouvrir `Apercu-V6.pyw` pour essayer l’interface hors ligne. Les instructions historiques ci-dessous décrivent la version 5.
+> **Branche v6 · Release Tracker 6.5 en développement**
+> Consulter le [guide de l’aperçu Windows, des contrôles et de la migration](V6.md). Ouvrir `Atelier-V6.pyw` pour le rechargement automatique ou `Apercu-V6.pyw` pour la démonstration simple après préparation de l’environnement virtuel.
+>
+> La documentation historique ci-dessous décrit la version 5. Elle ne sert pas à installer la V6.5.
 
 This workflow checks releases on public GitHub repositories and sends private ntfy alerts. A single external scheduler requests a check every 30 minutes via workflow_dispatch. GitHub labels these API requests as manual runs. The scheduler and GitHub can both introduce delays.
 

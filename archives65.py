@@ -187,7 +187,7 @@ def fingerprint(root,tick=lambda:None):
     return manifest(rows)
 
 
-def extract(rt,path,digest,target,job,tick):
+def extract(rt,path,digest,target,job,tick,before_publish):
     if job.get("integrity") not in ("CRC et SHA-256","CRC vérifié"):raise Unsafe("Intégrité non confirmée")
     start=stamp(path)
     if rt.file_hash(path)!=digest:raise Unsafe("Archive modifiée après vérification")
@@ -226,11 +226,18 @@ def extract(rt,path,digest,target,job,tick):
             if stamp(path)!=start or rt.file_hash(path)!=digest:raise Unsafe("ZIP remplacé pendant l’extraction")
             tick()
             if safe_path(target).exists():raise Unsafe("Un dossier existe déjà")
+            before_publish(target,proof,count,digest)
+            tick()
+            if safe_path(target).exists():raise Unsafe("Conflit de destination")
             stage.rename(target)  # On Windows rename never replaces an existing destination.
             return proof,count
 
 
-def previous(rt,url,target,digest,tick):
+def previous(rt,url,target,digest,tick,published=None):
+    if published and published[3]==digest:
+        folder=Path(published[0])
+        if folder.parent==target.parent and folder.is_dir() and fingerprint(folder,tick)==published[1]:
+            return folder,published[1],published[2]
     entry=rt.completed.get(url,[])
     if len(entry)<10 or not entry[7] or not digest or entry[3]!=digest:return
     folder=Path(entry[7])
@@ -291,7 +298,7 @@ def retire(rt,url,target,tick):
     for old,entry in rt.completed.copy().items():
         if old==url or len(entry)<10 or not entry[7] or not entry[8]:continue
         other,version=identify(old)
-        if other.lower()!=name.lower() or tag==version:continue
+        if other.lower()!=name.lower() or rt.compare_versions(version,tag)!="Mise à jour disponible":continue
         path=Path(entry[7])
         if path.parent!=target.parent or path==target or not path.is_dir():continue
         # A folder associated after extraction belongs to the user.

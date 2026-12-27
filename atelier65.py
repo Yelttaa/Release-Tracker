@@ -8,6 +8,8 @@ import time
 from PySide6.QtCore import QTimer,QProcess,QRect,Qt
 from PySide6.QtWidgets import QApplication,QDialog,QPlainTextEdit,QVBoxLayout
 import art65
+import notes65
+import archives65
 import model65
 import desktop65 as ui
 
@@ -33,7 +35,18 @@ def sources():
 
 
 def target_screen():
-    return QApplication.primaryScreen()
+    screens=QApplication.screens()
+    primary=QApplication.primaryScreen()
+    # Respect the last manual placement, including a screen to the left of the primary.
+    saved=OUT/"position.json"
+    if not saved.exists():saved=OUT/"primary.json"
+    if saved.is_file():
+        try:
+            rect=QRect(*json.loads(saved.read_text()))
+            for screen in screens:
+                if screen.availableGeometry().contains(rect.center()):return screen
+        except (ValueError,TypeError,OSError):pass
+    return next((s for s in screens if s!=primary),primary)
 
 
 def place(window,screen,restore=True):
@@ -41,6 +54,7 @@ def place(window,screen,restore=True):
     primary=screen==QApplication.primaryScreen()
     key="primary" if primary else "secondary"
     saved=OUT/(key+".json")
+    if (OUT/"position.json").is_file():saved=OUT/"position.json"
     geometry=None
     if restore and saved.is_file():
         try:
@@ -107,13 +121,15 @@ class Atelier:
         old=h.panel
         if not first:
             importlib.invalidate_caches()
-            for module in (art65,model65,ui):importlib.reload(module)
+            for module in (art65,model65,notes65,archives65,ui):importlib.reload(module)
         new=ui.Window(h.rt,h.stop,h.requests,None,True)
         if old:
             new.cfg=old.cfg.copy()
             new.accent=old.accent
             new.expanded=old.expanded
             new.period=old.period
+            for key in ("settings_page","transfer_tab","sample","query","category","order","mode","history_search","past"):
+                if hasattr(old,key):setattr(new,key,getattr(old,key))
             new.rows,new.alerts,new.sim,new.read=old.rows,old.alerts,old.sim,old.read
             new.build_side()
             self.app.setStyleSheet(ui.theme(new.accent))
@@ -149,8 +165,8 @@ class Atelier:
             rect=panel.geometry().getRect()
             if rect!=self.last_rect:
                 self.last_rect=rect
-                key="primary"
-                (OUT/(key+".json")).write_text(json.dumps(rect))
+                try:(OUT/"position.json").write_text(json.dumps(rect))
+                except OSError:self.message("Position conservée pour cette session")
         try:snapshot=sources()
         except OSError:return
         if snapshot!=self.snapshot:

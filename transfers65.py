@@ -153,6 +153,10 @@ class Manager:
         policy=az.options(rt.preferences,az.identify(url)[0].lower())
         j["extract"]=policy["extract"]
         def tick():self.checkpoint(j)
+        def before_publish(folder,proof,count,digest):
+            with self.cv:
+                j["published"]=[str(folder),proof,count,digest]
+                self.persist()
         try:
             for attempt in range(3):
                 self.checkpoint(j)
@@ -175,13 +179,13 @@ class Manager:
                     j["integrity"]="CRC et SHA-256" if j.get("expected") else "CRC vérifié"
                     if policy["extract"]:
                         _,base=az.location(rt,j["folder"],url)
-                        existing=az.previous(rt,url,base,digest,tick)
+                        existing=az.previous(rt,url,base,digest,tick,j.get("published"))
                         if existing:
                             folder,proof,count=existing
                             duplicate=True
                         else:
                             folder=az.destination(base,path)
-                            proof,count=az.extract(rt,path,digest,folder,j,tick)
+                            proof,count=az.extract(rt,path,digest,folder,j,tick,before_publish)
                         message="Déjà extrait" if duplicate else "Extraction terminée"
                         j.update(state=message,speed=0)
                         if not policy["keep_versions"] and not duplicate:
@@ -274,6 +278,12 @@ class Manager:
         with self.cv:
             j.update(total=size,expected=expected,received=current)
             self.persist()
+        if j.get("extract") and j.get("published") and not Path(j.get("archive","")).is_file():
+            known=expected or j.get("digest")
+            prior=az.previous(rt,url,base_folder,known,lambda:self.checkpoint(j),j["published"])
+            if prior:
+                j.update(previous=(str(prior[0]),*prior[1:]),received=size)
+                return None,known
         if j.get("extract") and expected:
             prior=az.previous(rt,url,base_folder,expected,lambda:self.checkpoint(j))
             if prior:

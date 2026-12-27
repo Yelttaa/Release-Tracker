@@ -197,6 +197,26 @@ class Archives(unittest.TestCase):
         self.transfer()
         self.assertTrue((second/"personal.txt").is_file())
 
+    def test_interruption_after_publication_is_idempotent(self):
+        from transfers65 import Suspended
+        with patch.object(az,"delete_owned",side_effect=Suspended()):
+            self.assertIsNone(self.transfer())
+        self.assertTrue((self.dest/"a"/"v1").is_dir())
+        self.assertEqual(len(list(self.dest.rglob("*.zip"))),1)
+        self.manager=Manager(rt,threading.Event())
+        entry=self.transfer()
+        self.assertEqual(Path(entry[7]),self.dest/"a"/"v1")
+        self.assertEqual(len(list((self.dest/"a").iterdir())),1)
+        self.assertEqual(self.client.return_value.open.call_count,1)
+
+    def test_downloading_older_version_does_not_move_newer_release(self):
+        rt.preferences["keep_versions"]=False
+        self.url=self.url.replace("/v1/","/v5/")
+        latest=Path(self.transfer()[7])
+        self.url=self.url.replace("/v5/","/v2/")
+        older=Path(self.transfer()[7])
+        self.assertTrue(latest.is_dir() and older.is_dir())
+
     def test_large_transfer_and_no_published_digest(self):
         data=os.urandom(8*1024**2)
         self.raw=package([("contents.bin",data)],zipfile.ZIP_STORED)

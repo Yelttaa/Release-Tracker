@@ -23,9 +23,9 @@ NOISE=re.compile(r"^(?:thanks?\b|thank you\b|merci (?:à|aux)\b|special thanks|s
                  r"misc(?:ellaneous)? (?:fixes|changes)|various (?:bug )?fixes|corrections diverses)",re.I)
 EN=re.compile(r"\b(?:added|changed|updated|improved|fix(?:ed|es)?|reduced|remove[ds]?|new|support for|"
               r"faster|optimized|performance|the|when|while|with|for|before|after|please|must|do not|"
-              r"crash|files?|now|loading|using|save|settings|startup|requires?|issue|unable|allow\w*)\b",re.I)
+              r"install|extract|close|use|open|delete|backup|back up|restore|download|copy|run|restart|crash|files?|now|loading|using|save|settings|startup|requires?|issue|unable|allow\w*)\b",re.I)
 FR=re.compile(r"\b(?:la|les|le|du|des|une|pour|avec|avant|ajout\w*|corrig\w*|amélior\w*|lors|dans|"
-              r"résolu|fichiers?|chargement|ne|sur|mise à jour|réduction)\b",re.I)
+              r"démarrage|fermez|faites|version française|nouvelles?|sauvegarde|mise en place|résolu|fichiers?|chargement|ne|sur|mise à jour|réduction)\b",re.I)
 TECH=re.compile(r"(?<!\w)(?:[\w-]+(?:\.[\w-]+)+|[vV]?\d+(?:[.,]\d+)*%?|[A-Z]{2,}\d*|"
                 r"\w*[a-z][A-Z]\w*|--[\w-]+|[\w-]*\d[\w-]*)(?!\w)")
 URGENT=(6,4,5)
@@ -148,11 +148,14 @@ def details(row,automatic=True):
             batch=[sentence for chunk in chunks for sentence in chunk]
             translated=translate(batch)
             if not isinstance(translated,list) or len(translated)!=len(batch):raise ValueError()
-            iterator=iter(translated)
-            results=[" ".join(next(iterator) for _ in chunk) for chunk in chunks]
-            if isinstance(results,list) and len(results)==len(queue):
-                for i,out in zip(queue,results):
-                    if trustworthy(lines[i],out,entries[i][2]):lines[i]=out
+            iterator=iter(zip(batch,translated))
+            for i,chunk in zip(queue,chunks):
+                parts=[]
+                for _ in chunk:
+                    src,out=next(iterator)
+                    names=[name for name in entries[i][2] if name in src]
+                    parts.append(out if trustworthy(src,out,names) else src)
+                lines[i]=" ".join(parts)
         except Exception:
             pass  # The source text is the fallback. No exception contents enter the logs.
     groups=[]
