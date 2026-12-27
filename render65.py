@@ -1,4 +1,6 @@
 """Rendu depuis les widgets Qt fictifs, sans accès au bureau ni au profil."""
+import os
+os.environ["QT_QPA_PLATFORM"]="offscreen"
 import sys
 import notes65
 import json
@@ -12,6 +14,7 @@ from desktop65 import Window,application,Qt,QTimer,QApplication
 from PySide6.QtGui import QPixmap,QPainter,QColor
 
 app=application()
+assert app.platformName()=="offscreen"
 out=Path("preview65")
 out.mkdir(exist_ok=True)
 pages=[int(v) for v in sys.argv[1:]] or list(range(9))
@@ -30,10 +33,25 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
         (out/"iphone.json").write_text(json.dumps(notes65.examples(True)),encoding="utf-8")
     ui=Window(rt,threading.Event(),queue.Queue(),None,True)
     ui.setAttribute(Qt.WA_DontShowOnScreen,True)
-    def capture_details():
-        dialog=QApplication.activeModalWidget()
-        if dialog:screenshot(dialog,"fiche")
-        if dialog:dialog.reject()
+    def modal(action,name,inspect=None):
+        checked=[]
+        timer=QTimer()
+        timer.setSingleShot(True)
+        def verify():
+            dlg=QApplication.activeModalWidget()
+            if dlg is None:return
+            try:
+                assert dlg.testAttribute(Qt.WA_DontShowOnScreen)
+                if inspect:inspect()
+                else:screenshot(dlg,name)
+                checked.append(True)
+            finally:
+                if dlg.isVisible():dlg.reject()
+        timer.timeout.connect(verify)
+        timer.start(140)
+        try:action()
+        finally:timer.stop()
+        assert checked,name
 
     for full in (True,False):
         ui.resize(1320,864) if full else ui.resize(975,724)
@@ -85,16 +103,18 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
                 dialog.reject()
                 assert "Télécharger le ZIP" in labels and "Publication GitHub" in labels
                 assert not {"🖥️ Ouvrir sur PC","📥 ZIP sur PC"}.intersection(labels)
-        QTimer.singleShot(170,verify_windows)
-        QTimer.singleShot(1000,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
-        ui.open_event(ui.filtered_events[0])
+        modal(lambda:ui.open_event(ui.filtered_events[0]),"windows",verify_windows)
     if 1 in pages:
         ui.hide()
         ui.navigate(1)
         ui.show()
-        QTimer.singleShot(170,capture_details)
-        QTimer.singleShot(800,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
-        ui.detail(ui.rows[1])
+        row=ui.rows[1]
+        modal(lambda:ui.detail(row),"fiche")
+        modal(ui.add,"ajout")
+        modal(lambda:ui.customize(row),"personnalisation")
+        modal(lambda:ui.rules(row),"notifications")
+        modal(ui.archive_batch,"telecharger")
+        modal(lambda:ui.plan(row,(),[("demo.txt","Conflit")]),"installation")
     if 8 in pages:
         ui.hide()
         ui.resize(1140,880)
@@ -113,9 +133,8 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
                 screenshot(dialog,"options")
                 dialog.accept()
                 assert len(fields)==5 and all(f.isEnabled() and f.isChecked() for f in fields)
-        QTimer.singleShot(100,verify_options)
-        QTimer.singleShot(800,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
-        ui.archive_settings(ui.rows[0])
+        modal(lambda:ui.archive_settings(ui.rows[0]),"options",verify_options)
+        modal(ui.show_log,"journal")
         assert ui.rows[0][0].lower() in ui.cfg["archive_rules"]
         ui.hide()
         ui.tab(1)
@@ -132,6 +151,7 @@ if len(pages)==9:
             archive.write(out/f"{i}.png",f"{i+1}-{title}.png")
         archive.write(out/"fiche.png","Fiche.png")
         archive.write(out/"windows.png","Windows.png")
-        for name in ("extraction","options","historique-zip"):
+        for name in ("extraction","options","historique-zip","ajout","personnalisation",
+                     "notifications","telecharger","installation","journal"):
             archive.write(out/(name+".png"),name+".png")
         for i in range(3):archive.write(out/f"iphone{i}.png",f"Notification-{i+1}.png")

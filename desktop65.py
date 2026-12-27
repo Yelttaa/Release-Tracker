@@ -213,6 +213,9 @@ class Window(QMainWindow):
         if self.isMinimized() and self.cfg.get("minimize",True):QTimer.singleShot(0,self.hide)
 
     def reveal(self):
+        if self.testAttribute(Qt.WA_DontShowOnScreen):
+            self.show()
+            return
         if self.isMinimized():self.showNormal()
         else:self.show()
         self.raise_()
@@ -728,7 +731,8 @@ class Window(QMainWindow):
         display=QPlainTextEdit()
         display.setReadOnly(True)
         journal=self.rt.journal
-        display.setPlainText(journal.read_text(encoding="utf-8")[-50000:] if journal.is_file() else "Aucune entrée.")
+        if self.demo:display.setPlainText("Aperçu hors ligne • journal de démonstration")
+        else:display.setPlainText(journal.read_text(encoding="utf-8")[-50000:] if journal.is_file() else "Aucune entrée.")
         v.addWidget(display)
         dlg.exec()
 
@@ -1362,7 +1366,7 @@ class Window(QMainWindow):
                         result.setWordWrap(True)
                         card.col.addWidget(result)
                     else:
-                        paused=item["state"]=="En pause"
+                        paused=item.get("pause",False) or item["state"]=="En pause"
                         h.addWidget(badge(item["state"],COLORS["orange"] if paused else self.accent))
                         h.addWidget(button("",lambda u=url,a="resume" if paused else "pause":self.transfer_action(u,a),"play" if paused else "pause"))
                         h.addWidget(button("",lambda u=url:self.transfer_action(u,"cancel"),"close"))

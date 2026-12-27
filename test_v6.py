@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import Receiver as app
+import model65
 import tracker
 from test_tracker import release
 
@@ -68,75 +69,85 @@ class DashboardTests(unittest.TestCase):
         app.preview_changes([["x/a",True,True]],edits,21)
         self.assertFalse(edits)
 
+    @unittest.skipUnless(os.name=="nt","Filtres Qt")
     def test_filter(self):
+        _,ui=self.qt_preview()
         rows=[["x/Z",True,True,{"checked":30}],["y/a",True,False,{}],["x/b",False,True,{}]]
-        self.assertEqual(app.filtered(rows," X/ ",order="Contrôle"),[rows[0],rows[2]])
-        self.assertEqual(app.filtered(rows,mode="Retirés"),[rows[1]])
-        self.assertEqual(app.filtered(rows,mode="Favoris"),[rows[0]])
+        ui.rows=rows
+        ui.navigate(1)
+        ui.order=(5,True)
+        ui.search.setText(" X/ ")
+        self.assertEqual(ui.visible,[rows[0],rows[2]])
+        ui.search.clear()
+        for mode,expected in [("Retirés",rows[1]),("Favoris",rows[0])]:
+            ui.filter_mode(mode)
+            self.assertEqual(ui.visible,[expected])
 
     def test_countdown(self):
         self.assertEqual(app.clock_text(0,100), "En attente")
         self.assertEqual(app.clock_text(100,101), "Dans 29 min 59 s")
         self.assertIn("attente",app.clock_text(100,2000))
 
-    @unittest.skipUnless(os.name=="nt","Interface Windows")
+    def qt_preview(self):
+        from desktop65 import application, Window, Qt
+        instance=application()
+        ui=Window(app,app.threading.Event(),app.queue.Queue(),None,True)
+        ui.setAttribute(Qt.WA_DontShowOnScreen,True)
+        self.addCleanup(ui.shutdown)
+        ui.resize(975,724)
+        ui.show()
+        instance.processEvents()
+        return instance,ui
+
+    @unittest.skipUnless(os.name=="nt","Interface Qt Windows")
     def test_preview_offline(self):
         with patch.object(app,"build_opener") as network, patch.object(app,"load_profile") as profile, \
              patch.object(app,"protect") as dpapi, patch.object(app,"history") as history, patch.object(app,"log") as log:
-            ui=app.Dashboard(None,app.threading.Event(),app.queue.Queue(),True)
-            try:
-                ui.win.geometry("910x560")
-                ui.win.update()
-                self.assertEqual([x.cget("text") for x in ui.metrics[:2]],["15","14"])
-                ui.navigate(1)
-                ui.win.update()
-                self.assertLessEqual(sum(ui.tree.column(k,"width") for k in ui.tree["columns"]),ui.tree.winfo_width())
-                ui.query.set("orbite")
-                self.assertEqual(len(ui.visible),1)
-                ui.tree.selection_set("demo/orbite")
-                ui.change(True)
-                self.assertFalse(ui.selected()[1])
-                ui.submit(["demo/test",True,True,{}],"add1")
-                ui.check_now()
-                self.assertEqual(len(ui.rows),16)
-                for page in [0,2,3,4]:
-                    ui.navigate(page)
-                    ui.win.update()
-                ui.toggle_updates()
-                ui.refresh()
-                ui.win.withdraw()
-                ui.win.update()
-                self.assertFalse(ui.stop.is_set())
-                for mock in (network,profile,dpapi,history,log): mock.assert_not_called()
-            finally:
-                ui.win.after_cancel(ui.timer_id)
-                ui.win.destroy()
+            instance,ui=self.qt_preview()
+            self.assertEqual((len(ui.rows),sum(r[1] for r in ui.rows)),(15,14))
+            ui.navigate(1)
+            instance.processEvents()
+            self.assertEqual(ui.tree.horizontalScrollBar().maximum(),0)
+            ui.search.setText("orbite")
+            self.assertEqual(ui.tree.rowCount(),1)
+            ui.tree.selectRow(0)
+            ui.edit(ui.selection(),"star2")
+            self.assertFalse(next(r for r in ui.rows if r[0]=="demo/Orbite")[1])
+            ui.edit([["demo/test",True,True,{}]],"add1")
+            ui.check_now()
+            self.assertEqual(len(ui.rows),16)
+            for page in range(9):
+                ui.navigate(page)
+                instance.processEvents()
+                self.assertEqual(ui.page,page)
+            ui.refresh()
+            ui.close()
+            self.assertFalse(ui.isVisible() or ui.stop.is_set())
+            for mock in (network,profile,dpapi,history,log): mock.assert_not_called()
 
     def test_eligible(self):
         rows=app.demo_data(self.now)[1]
-        self.assertEqual(len(list(app.eligible(rows))),10)
+        self.assertEqual(len([r for r in rows if model65.archive_options(app,r)]),10)
         rows[0][2]=False
         rows[1][3]["archive"]=rows[3][3]["archive"]
         rows[3][3]["failed"]=True
-        self.assertEqual(len(list(app.eligible(rows))),7)
+        self.assertEqual(len([r for r in rows if model65.archive_options(app,r)]),7)
         self.assertFalse(app.safe_archive("x/a","https://github.com/x/a/releases/download/v1/test.exe"))
 
     def test_download_controls(self):
-        with tempfile.TemporaryDirectory() as d,\
-             patch.object(app,"open_archive") as launch:
-            path=Path(d)/"demo.zip"
-            path.write_bytes(b"corrupt")
-            with self.assertRaises(app.DownloadError):app.finish_download(path,"ZIP",True,True)
-            launch.assert_not_called()
-            with app.zipfile.ZipFile(path,"w") as archive:archive.writestr("data.txt","ok")
-            with patch.object(app,"last_file",None):
-                app.finish_download(path,"ZIP",True,False)
-                launch.assert_not_called()
-                app.finish_download(path,"ZIP",True,True)
-                launch.assert_called_once()
-            with patch.object(app,"transfer_cancel",app.threading.Event()):
-                app.transfer_cancel.set()
-                with self.assertRaises(app.DownloadError):app.wait_transfer()
+        from transfers65 import Manager, Cancelled, Suspended
+        with tempfile.TemporaryDirectory() as d,patch.object(app,"root",Path(d)),patch.object(app,"protect",side_effect=lambda b:b):
+            manager=Manager(app,app.threading.Event())
+            url=release(1)["assets"][0]["browser_download_url"]
+            manager.add(url)
+            item=manager.items[url]
+            manager.control(url,"pause")
+            with self.assertRaises(Suspended):manager.checkpoint(item)
+            manager.control(url,"resume")
+            manager.checkpoint(item)
+            manager.control(url,"cancel")
+            with self.assertRaises(Cancelled):manager.checkpoint(item)
+            self.assertFalse(manager.snapshot())
 
     @unittest.skipUnless(os.name=="nt","DPAPI")
     def test_preferences_dpapi(self):
@@ -152,7 +163,9 @@ class DashboardTests(unittest.TestCase):
         with patch.object(app,"private_edit",return_value=("channel","encrypted")), \
              patch.object(app,"post_change") as post, patch.object(app,"local_edits",return_value={}), \
              patch.object(app,"write_edits") as saved,patch.object(app,"sync_now",return_value="ok"):
-            self.assertEqual(app.submit_change(self.topic,"x/z",True,True,"star2"),"ok")
+            sent,reply=app.submit_batch(self.topic,[["x/z",True,True,{}]],"star2")
+            self.assertEqual(len(sent),1)
+            self.assertTrue(reply.endswith("ok"))
             post.assert_called_once_with("channel","encrypted")
             self.assertTrue(saved.call_args.args[1]["x/z"][1])
 
@@ -269,59 +282,53 @@ class DashboardTests(unittest.TestCase):
              patch.object(app,"local_edits",return_value={}),patch.object(app,"write_edits"):
             self.assertEqual(app.dashboard_data(self.topic),(123,[["x/a",False,True,{}]],set()))
 
+    @unittest.skipUnless(os.name=="nt","File Qt Windows")
     def test_preview_queue(self):
-        panel=app.Dashboard.__new__(app.Dashboard)
-        panel.rows=app.demo_data(self.now)[1]
-        panel.simulated=[]
-        panel.preview=True
-        panel.demo_pause=False
-        from unittest.mock import Mock
-        panel.download_list=Mock()
-        panel.notice=Mock()
-        panel.switch_transfers=Mock()
-        panel.update_downloads=Mock()
+        from model65 import archive_options
+        _,panel=self.qt_preview()
+        rows=app.demo_data(self.now)[1]
+        files=[f for row in rows for f in archive_options(app,row)[:1]]
         with patch.object(app,"enqueue") as enqueue:
-            panel.queue_release(True)
-            panel.queue_release(True)
-            self.assertEqual(len(panel.simulated),10)
-            panel.pause_transfer()
-            self.assertTrue(panel.demo_pause)
-            panel.cancel_transfer()
-            self.assertEqual(len(panel.simulated),9)
+            panel.enqueue_files(files)
+            panel.enqueue_files(files)
+            self.assertEqual(len(panel.sim),10)
+            url=files[0][0]
+            panel.transfer_action(url,"pause")
+            self.assertEqual(panel.sim[url]["state"],"En pause")
+            panel.transfer_action(url,"resume")
+            self.assertEqual(panel.sim[url]["state"],"En cours")
+            panel.transfer_action(url,"cancel")
+            self.assertEqual(len(panel.sim),9)
             enqueue.assert_not_called()
 
     def test_translation(self):
         self.assertIn("plantage au démarrage",app.translate_notes("Fixed a crash on startup"))
         self.assertEqual(app.translate_notes("v4.2 (2026)"),"v4.2 (2026)")
-        with patch.object(app,"read_url",return_value=dict(tag_name="v1",body="notes")):
-            self.assertEqual(app.changelog("x/a","v1"),"notes")
+        with patch.object(app,"read_url",side_effect=[{"private":False},[dict(release(1),body="notes")]]):
+            self.assertEqual(model65.detail_data(app,"x/a")[1][0]["body"],"notes")
 
     @unittest.skipUnless(os.name=="nt","Intégration Windows")
     def test_preview_tray_lifecycle(self):
-        stop=app.threading.Event()
-        requests=app.queue.Queue()
+        instance,panel=self.qt_preview()
         errors=[]
         def start():
-            try:app.tray(stop,requests,True)
+            try:app.tray(panel.stop,panel.requests,True,hidden=True)
             except Exception as exc:errors.append(type(exc).__name__)
         worker=app.threading.Thread(target=start,daemon=True)
         worker.start()
         try:
-            panel=app.Dashboard(None,stop,requests,True)
-            panel.win.report_callback_exception=lambda exc,*args:errors.append(exc.__name__)
-            def hide():
-                panel.win.withdraw()
-                requests.put(1)
-            def verify():
-                if panel.win.state()=="withdrawn" or panel.page!=1:errors.append("Fenêtre masquée")
-                if not worker.is_alive():errors.append("Icône arrêtée")
-                stop.set()
-            panel.win.after(20,hide)
-            panel.win.after(700,verify)
-            panel.win.after(2000,panel.win.quit)
-            panel.win.mainloop()
+            panel.close()
+            self.assertFalse(panel.isVisible())
+            for command,page in [(1,1),(2,3),(3,5),(4,8),(0,8)]:
+                panel.requests.put(command)
+                panel.tick()
+                instance.processEvents()
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(panel.page,page)
+                self.assertTrue(worker.is_alive())
+                panel.hide()
         finally:
-            stop.set()
+            panel.stop.set()
             worker.join(timeout=2)
         self.assertFalse(errors)
         self.assertFalse(worker.is_alive())

@@ -1,5 +1,4 @@
 """File de transferts Windows, protégée par DPAPI et indépendante de Qt."""
-import hashlib
 import hmac
 import json
 import os
@@ -47,11 +46,17 @@ class Manager:
         self.readonly=False
         if self.path.is_file():
             try:
-                for url,item in json.loads(rt.protect(self.path.read_bytes(),True)).items():
-                    if not rt.valid_link(url,True) or not re.fullmatch("[a-f0-9]{32}",item["id"]):continue
-                    item.update(speed=0,state="En pause" if item.get("pause") else "En attente",cancel=False)
+                saved=json.loads(rt.protect(az.safe_path(self.path).read_bytes(),True))
+                if not isinstance(saved,dict) or len(saved)>100:raise ValueError()
+                for url,item in saved.items():
+                    if (not rt.valid_link(url,True) or not re.fullmatch("[a-f0-9]{32}",item["id"])
+                        or not Path(item["folder"]).is_absolute() or not isinstance(item["pause"],bool)
+                        or not isinstance(item["launch"],bool)):raise ValueError()
+                    if item.get("cancel"):continue
+                    item.update(speed=0,state="En pause" if item["pause"] else "En attente",cancel=False)
                     self.items[url]=item
             except Exception:
+                self.items.clear()
                 self.readonly=True
                 rt.log("File chiffrée illisible • écriture désactivée")
 
@@ -65,6 +70,7 @@ class Manager:
         tmp.replace(self.path)
 
     def start(self):
+        if self.readonly:return
         for i in range(4):
             t=threading.Thread(target=self.worker,name=f"ZIP-{i}",daemon=True)
             self.threads.append(t)
@@ -106,9 +112,15 @@ class Manager:
     def part(self,j):
         return Path(j["folder"])/("RT-"+j["id"]+".part")
 
+    def part_id(self,j):
+        path=az.safe_path(self.part(j))
+        return az.stamp(path)[:2]
+
     def remove_part(self,j):
         path=self.part(j)
-        if path.is_file() and not path.is_symlink():path.unlink(missing_ok=True)
+        if path.exists() and self.part_id(j)==j.get("partial_id"):
+            path.unlink()
+            j.pop("partial_id",None)
 
     def checkpoint(self,j):
         if j["cancel"]:raise Cancelled()
@@ -137,6 +149,8 @@ class Manager:
             try:
                 self.run_job(url,j)
             except Exception:
+                with self.cv:
+                    j.update(pause=True,state="En pause",speed=0,integrity="Écriture impossible")
                 self.rt.log("Échec du traitement du transfert")
             finally:
                 with self.cv:
@@ -208,7 +222,11 @@ class Manager:
                         if exc.code not in (408,429,500,502,503,504):raise
                         retry=(exc.headers or {}).get("Retry-After","")
                         if retry.isdecimal():delay=min(300,max(1,int(retry)))
-                    if attempt==2:raise
+                    if attempt==2:
+                        if j.get("expected") and 0<j["received"]<j["total"] and self.part(j).is_file():
+                            j.update(pause=True,integrity="Interruption réseau • reprise disponible")
+                            raise Suspended() from exc
+                        raise
                     j["state"]=f"Nouvel essai {attempt+2}/3"
                     for _ in range(delay*4):
                         self.checkpoint(j)
@@ -241,7 +259,7 @@ class Manager:
         retained=j.get("archive","")
         with self.cv:
             try:self.remove_part(j)
-            except OSError:rt.log("Fichier partiel inaccessible")
+            except (OSError,az.Unsafe):rt.log("Fichier partiel inaccessible")
             entry=[int(time.time()),message,str(saved or ""),digest,j["received"],j.get("integrity","Non confirmée"),j.get("bytes",0),
                    str(folder or ""),proof,count,retained if not removed else ""]
             rt.completed.pop(url,None)
@@ -271,7 +289,8 @@ class Manager:
         dest.mkdir(parents=True,exist_ok=True)
         base=destination_name(url)
         tmp=self.part(j)
-        if az.linked(tmp) or tmp.exists() and tmp.stat().st_nlink!=1:raise rt.DownloadError("Fichier partiel non valide")
+        if az.linked(tmp) or tmp.exists() and self.part_id(j)!=j.get("partial_id"):
+            raise rt.DownloadError("Fichier partiel non reconnu")
         if tmp.exists() and (not expected or j.get("expected")!=expected or tmp.stat().st_size>size):
             self.remove_part(j)
         current=tmp.stat().st_size if tmp.exists() else 0
@@ -316,7 +335,14 @@ class Manager:
                 started=time.monotonic()
                 j.update(state="En cours",received=current)
                 if not current and tmp.exists():self.remove_part(j)
+                if current and self.part_id(j)!=j.get("partial_id"):raise az.Unsafe("Fichier partiel remplacé")
                 with tmp.open("ab" if current else "xb") as file:
+                    if not current:
+                        with self.cv:
+                            j["partial_id"]=self.part_id(j)
+                            self.persist()
+                    info=os.fstat(file.fileno())
+                    if [info.st_dev,info.st_ino]!=j["partial_id"]:raise az.Unsafe("Fichier partiel remplacé")
                     while True:
                         self.checkpoint(j)
                         block=data.read(131072)
@@ -330,7 +356,13 @@ class Manager:
         if tmp.stat().st_size!=size:raise IncompleteRead(b"")
         self.checkpoint(j)
         j.update(state="Vérification de l’intégrité",speed=0)
+        if self.part_id(j)!=j["partial_id"]:raise az.Unsafe("Fichier partiel remplacé")
         digest=rt.file_hash(tmp)
+        if expected and not hmac.compare_digest(expected,digest):
+            refused=dest/("RT-"+os.urandom(16).hex()+".zip.refuse")
+            tmp.rename(refused)
+            j["archive"]=str(refused)
+            raise rt.DownloadError("Empreinte SHA-256 incorrecte • fichier refusé")
         target=dest/(base+"-"+digest[7:19]+".zip")
         if target.exists():
             if target.is_file() and not target.is_symlink() and rt.file_hash(target)==digest:

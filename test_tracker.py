@@ -224,42 +224,62 @@ class DownloadTests(unittest.TestCase):
         self.raw=buf.getvalue()
         self.digest="sha256:"+hashlib.sha256(self.raw).hexdigest()
 
+    def manager(self):
+        from transfers65 import Manager
+        app=self.app
+        cfg=patch.multiple(app,root=self.directory,folder=self.directory,preferences={"extract":False},
+                           completed={},protect=lambda b,*a:b,download_topic=None,last_file=None)
+        cfg.start()
+        self.addCleanup(cfg.stop)
+        return Manager(app,app.threading.Event())
+
     def run_download(self,digest,data=None):
         stream=io.BytesIO(self.raw if data is None else data)
         app=self.app
-        with patch.object(app,"folder",self.directory),patch.object(app,"metadata",return_value=(len(self.raw),digest)),patch.object(app,"build_opener") as client,patch.object(os,"startfile",create=True) as launch:
-            client.return_value.open.return_value=stream
-            try: app.download_zip(self.link)
-            except Exception:
+        manager=self.manager()
+        manager.add(self.link,True)
+        with patch.object(app,"metadata",return_value=(len(self.raw),digest)),patch.object(app,"build_opener") as client, \
+             patch.object(app,"open_archive") as launch,patch.object(manager.stop,"wait"):
+            def response(*args,**kwargs):
+                reply=io.BytesIO(stream.getvalue())
+                reply.status=200
+                return reply
+            client.return_value.open.side_effect=response
+            manager.run_job(self.link,manager.items[self.link])
+            if manager.snapshot():
                 launch.assert_not_called()
-                raise
-            launch.assert_called_once()
-            self.assertTrue(Path(launch.call_args.args[0]).is_file())
-            return client.called
+                return client.called,manager.items[self.link]["integrity"]
+            entry=app.completed[self.link]
+            if entry[2]:
+                launch.assert_called_once()
+                self.assertEqual(Path(launch.call_args.args[0]).read_bytes(),self.raw)
+            else:launch.assert_not_called()
+            return client.called,entry[1]
 
     def test_reuse(self):
-        self.assertTrue(self.run_download(self.digest))
-        self.assertFalse(self.run_download(self.digest))
-        self.assertEqual(len(list(self.directory.glob("*.zip"))),1)
+        self.assertTrue(self.run_download(self.digest)[0])
+        self.assertFalse(self.run_download(self.digest)[0])
+        self.assertEqual(len(list(self.directory.rglob("*.zip"))),1)
 
     def test_mismatch_and_truncation(self):
-        with self.assertRaises(self.app.DownloadError):
-            self.run_download("sha256:"+"0"*64)
-        with self.assertRaises(self.app.IncompleteRead):
-            self.run_download(self.digest,self.raw[:-1])
-        self.assertEqual(list(self.directory.iterdir()),[])
+        self.assertIn("incorrecte",self.run_download("sha256:"+"0"*64)[1])
+        self.assertIn("réseau",self.run_download(self.digest,self.raw[:-1])[1])
+        self.assertFalse(any(self.directory.rglob("*.zip")))
+        self.assertEqual(len(list(self.directory.rglob("*.zip.refuse"))),1)
+        self.assertEqual(len(list(self.directory.rglob("*.part"))),1)
 
     def test_no_digest(self):
-        self.assertTrue(self.run_download(None))
+        self.assertIn("sans empreinte",self.run_download(None)[1])
 
     def test_queue(self):
-        app=self.app
-        with patch.object(app,"jobs",app.queue.Queue(maxsize=2)),patch.object(app,"pending",set()):
-            app.enqueue(self.link)
-            app.enqueue(self.link)
-            app.enqueue(self.link+"2")
-            self.assertEqual(app.jobs.qsize(),2)
-            self.assertIn("pleine",app.enqueue(self.link+"3"))
+        manager=self.manager()
+        with patch.object(self.app,"manager",manager),patch.object(manager,"persist"):
+            for i in range(100):
+                url=self.link.replace("example.zip",str(i)+".zip")
+                self.assertIn("ajouté",self.app.enqueue(url))
+                self.assertIn("déjà",self.app.enqueue(url))
+            self.assertEqual(len(manager.snapshot()),100)
+            self.assertIn("pleine",self.app.enqueue(self.link))
 
     def test_metadata(self):
         files=release(1)["assets"]
@@ -439,13 +459,16 @@ class AdditionTests(unittest.TestCase):
         self.process(self.app.add_message(self.topic,"BASE/one",False)[1])
         self.assertEqual(t.combined(self.raw,self.state),t.watch_list(self.raw))
 
+    @unittest.skipUnless(os.name=="nt","Envoi chiffré Windows")
     def test_end_to_end(self):
-        from types import SimpleNamespace
-        with patch.object(self.app,"read_url",return_value={"full_name":self.sender,"private":False}),patch.object(self.app,"build_opener") as client:
+        with patch.object(self.app,"read_url",return_value={"full_name":self.sender,"private":False}), \
+             patch.object(self.app,"build_opener") as client,patch.object(self.app,"local_edits",return_value={}), \
+             patch.object(self.app,"write_edits"),patch.object(self.app,"sync_now",return_value="ok"):
             client.return_value.open.return_value=io.BytesIO(b'{"id":"ok"}')
-            self.app.send_add(self.topic,"https://github.com/"+self.sender,True)
+            self.app.submit_batch(self.topic,[["https://github.com/"+self.sender,True,True,{}]],"add1")
             request=client.return_value.open.call_args.args[0]
             self.assertTrue(request.full_url.endswith("/"+self.channel))
+            self.assertNotIn(self.sender.encode(),request.data)
             self.process(request.data.decode())
         self.assertEqual(self.state["added"],["*"+self.sender])
 

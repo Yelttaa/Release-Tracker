@@ -11,6 +11,7 @@ from unittest.mock import patch, Mock
 
 import Receiver as rt
 import tracker as monitor
+import model65
 from test_tracker import release
 
 
@@ -37,9 +38,9 @@ class Regressions(unittest.TestCase):
 
     def test_unknown_not_outdated(self):
         _,rows,_=rt.demo_data(int(time.time()))
-        self.assertFalse(list(rt.eligible(rows,True)))
+        self.assertFalse(any(model65.identified(rt,r) for r in rows))
         rows[0][3]["local"]="0.1"
-        self.assertEqual(len(list(rt.eligible(rows,True))),1)
+        self.assertEqual(sum(bool(model65.identified(rt,r)) for r in rows),1)
 
     @unittest.skipUnless(os.name=="nt","Windows")
     def test_concurrent_instances(self):
@@ -163,6 +164,7 @@ class Transfers(unittest.TestCase):
             j=m.items[self.url]
             j["expected"]=self.digest
             m.part(j).write_bytes(self.raw[:24])
+            j["partial_id"]=m.part_id(j)
             m.persist()
             fresh=self.module.Manager(rt,threading.Event())
             stream=io.BytesIO(self.raw[24:] if status==206 else self.raw)

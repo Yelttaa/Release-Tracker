@@ -119,6 +119,8 @@ class Archives(unittest.TestCase):
         rt.metadata.side_effect=lambda u:(len(self.raw),"sha256:"+"0"*64)
         record=self.transfer()
         self.assertIn("SHA-256",record[1])
+        self.assertTrue(Path(record[10]).name.endswith(".zip.refuse"))
+        self.assertEqual(Path(record[10]).read_bytes(),self.raw)
         self.assertFalse(record[7])
         rt.open_directory.assert_not_called()
         rt.notify.assert_not_called()
@@ -248,6 +250,48 @@ class Archives(unittest.TestCase):
         self.assertFalse(entry[7])
         rt.open_directory.assert_not_called()
         rt.notify.assert_not_called()
+
+    def test_incomplete_queue_is_read_only(self):
+        self.manager.add(self.url)
+        path=self.manager.path
+        raw=path.read_bytes()[:-1]+b',"bad":{}}'
+        path.write_bytes(raw)
+        fresh=Manager(rt,threading.Event())
+        fresh.start()
+        self.assertTrue(fresh.readonly)
+        self.assertFalse(fresh.threads or fresh.snapshot())
+        self.assertIn("indisponible",fresh.add(self.url))
+        self.assertEqual(path.read_bytes(),raw)
+
+    def test_replaced_partial_is_never_removed(self):
+        self.manager.add(self.url)
+        job=self.manager.items[self.url]
+        path=self.manager.part(job)
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"first")
+        job["partial_id"]=self.manager.part_id(job)
+        path.rename(path.with_suffix(".original"))
+        path.write_bytes(b"personal")
+        self.manager.control(self.url,"cancel")
+        self.assertEqual(path.read_bytes(),b"personal")
+
+    def test_network_interruption_preserves_partial(self):
+        stream=io.BytesIO(self.raw[:30])
+        stream.status=200
+        self.client.return_value.open.side_effect=[stream,ConnectionError(),ConnectionError()]
+        with patch.object(self.manager.stop,"wait"):
+            self.assertIsNone(self.transfer())
+        self.manager=Manager(rt,threading.Event())
+        job=self.manager.items[self.url]
+        self.assertTrue(job["pause"])
+        self.assertEqual(self.manager.part(job).read_bytes(),self.raw[:30])
+        self.manager.control(self.url,"resume")
+        response=io.BytesIO(self.raw[30:])
+        response.status=206
+        response.headers={"Content-Range":f"bytes 30-{len(self.raw)-1}/{len(self.raw)}"}
+        self.client.return_value.open.side_effect=[response]
+        self.assertEqual(self.transfer()[9],3)
+        self.assertEqual(self.client.return_value.open.call_args.args[0].get_header("Range"),"bytes=30-")
 
     def test_archive_options_compatible_export(self):
         public=model65.portable({"folders":{"x/a":"private"},"delete_zip":False})

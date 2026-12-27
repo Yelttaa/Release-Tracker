@@ -1,6 +1,5 @@
 """Mesure isolée du processus d’aperçu Windows (un cœur = 100 %)."""
 import ctypes as c
-import sys
 import time
 import threading
 import queue
@@ -32,23 +31,17 @@ def measure(label, pump, count=5):
 
 
 if __name__ == "__main__":
-    stop, requests = threading.Event(), queue.Queue()
-    thread = threading.Thread(target=rt.tray, args=(stop,requests,True),daemon=True)
-    thread.start()
-    try:
-        measure("tray",lambda:None)
-        if "qt" in sys.argv:
-            from desktop65 import application, Window
-            app = application()
-            ui = Window(rt,stop,requests,None)
-            ui.show()
-            pump, hide = app.processEvents, ui.hide
-        else:
-            ui = rt.Dashboard(None,stop,requests,True)
-            pump, hide = ui.win.update, ui.win.withdraw
-        measure("visible",pump)
-        hide()
-        measure("hidden",pump)
-    finally:
-        stop.set()
-        thread.join(2)
+    stop=threading.Event()
+    measure('receiver',lambda:None,4)
+    from desktop65 import application, Window,Qt
+    app=application()
+    ui=Window(rt,stop,queue.Queue(),None,True)
+    ui.setAttribute(Qt.WA_DontShowOnScreen,True)
+    ui.resize(975,724)
+    ui.show()
+    app.processEvents()
+    ui.grab()
+    measure('qt',app.processEvents,4)
+    ui.hide()
+    measure('hidden',app.processEvents,4)
+    ui.shutdown()

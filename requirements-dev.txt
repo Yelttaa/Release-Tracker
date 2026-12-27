@@ -1,0 +1,3 @@
+# Outils du moniteur pour les tests, à installer séparément du client Windows.
+cryptography>=41
+tzdata

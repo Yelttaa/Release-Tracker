@@ -68,7 +68,7 @@ def location(rt,root,url):
     root=safe_path(Path(root))
     repo=root/slug(name.split("/")[-1])
     target=safe_path(repo/slug(tag))
-    for value in [rt.script.parent,*rt.preferences.get("installations",{}).values()]:
+    for value in [rt.script.parent,rt.legacy_root,*rt.preferences.get("installations",{}).values()]:
         folder=Path(value).resolve()
         if root.is_relative_to(folder) or repo.is_relative_to(folder) or folder.is_relative_to(repo):
             raise Unsafe("Destination réservée à une installation")
