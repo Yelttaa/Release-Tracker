@@ -10,11 +10,15 @@ export function comparison(db,b,now,add){
   const s=db.s
   const w=db.trial
   if(b.op==='evidence'){
+    const selected=b.summaries===true&&w&&!w.closed
     return {start:w?.start,end:w?.end,closed:!!w?.closed,plan:w?.plan,
       counts:{notices:s.notices.length,commands:s.commands.length,transfers:s.jobs.length,push:db.out.length},
       events:w?.events||[],checks:w?.checks||[],overflow:!!w?.overflow,
       sources:s.repos.map(r=>({repo:name(r),active:r.active,star:r.star,approved:r.approved,
         last:r.readAt||0,amount:r.releases.length,latest:r.releases[0]?.tag||null,
+        summaries:selected?r.releases.slice(0,4)
+          .map(p=>({id:p.id,tag:p.tag,ready:!!p.translated,
+            text:p.notes.flat().join(' ').slice(0,1800)})):undefined,
         translated:r.releases.filter(p=>p.translated).length}))}
   }
   need(typeof b.plan==='string'&&/^[a-f0-9-]{36}$/.test(b.plan))
@@ -66,10 +70,13 @@ export function observe(db,r,p,now){
   w.events.push({repo:name(r),tag:p.tag,id:p.id,published:p.at,seen:now,
     notice:n?.id||null,accepted:0,failed:0})
 }
-export function delivered(db,notice,status){
+export function delivered(db,notice,status,at=Date.now()){
   if(!notice||!db.trial||db.trial.closed)return
   const e=db.trial.events.find(row=>row.notice===notice)
   if(!e)return
-  if(status==='accepted')e.accepted++
+  if(status==='accepted'){
+    e.accepted++
+    e.acceptedAt??=at
+  }
   if(['expired','failed'].includes(status))e.failed++
 }

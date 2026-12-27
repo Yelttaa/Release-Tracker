@@ -62,12 +62,13 @@ export class PrivateRelay extends DurableObject{
     const {id,device,notice}=batch.out[0]
     const endpoint=batch.devices.find(d=>d.id===device)?.subscription?.endpoint
     await dispatchPush(batch,this.env,Date.now())
+    const respondedAt=Date.now()
     this.update(db=>{
       const dev=db.devices.find(d=>d.id===device)
       const next=batch.devices.find(d=>d.id===device)
       if(dev&&dev.subscription?.endpoint===endpoint){
         if(!next?.subscription)delete dev.subscription
-        if(next?.delivery){dev.delivery=next.delivery;delivered(db,notice,next.delivery.status)}
+        if(next?.delivery){dev.delivery=next.delivery;delivered(db,notice,next.delivery.status,respondedAt)}
       }
       const i=db.out.findIndex(x=>x.id===id)
       if(i>=0)db.out.splice(i,1,...batch.out)

@@ -156,27 +156,79 @@ def reconcile(known, history, proof):
 
 
 def audit(data, proof):
+    import compare48 as report
     import Receiver as legacy
-    rows = evidence(data,proof)
-    refs, info = live_catalog()
-    data["history"].update(releases6(legacy.history(strict=True),data))
-    fresh = matched = 0
-    for r in rows:
-        name = r["repo"]
-        require(refs.get(name) == r["star"])
-        matched += info.get(name,{}).get("tag") == r["latest"]
-        entries = public_releases(name)
-        require(len(entries)<100 or min(x["at"] for x in entries)<data["start"],"Couverture GitHub incomplète")
-        fresh += 1
-        for item in entries:
-            if data["start"]<=item["at"]<data["end"] and item["id"] not in data["initial"][name]:
-                data["known"][item["id"]] = dict(repo=name,tag=item["tag"])
+    import sqlite3
+    require(proof.get("plan") == data["plan"] and not proof["closed"])
+    rows = [r for r in proof["sources"] if r["active"]]
+    selected = {r["repo"]:r["star"] for r in data["sources"]}
+    active = {r["repo"]:r["star"] for r in rows}
+    local={}
+    try:
+        db=sqlite3.connect((windows.ROOT / "jobs.sqlite").as_uri()+"?mode=ro",uri=True)
+        try:
+            local={k:bool(v) for k,v in db.execute("SELECT name, star FROM sources WHERE active=1")}
+        finally:
+            db.close()
+    except sqlite3.Error:
+        local=None
+    refs,info={},{}
+    errors=0
+    newest=0
+    try:
+        for stamp,batch in report.snapshots():
+            report.remember6(data,stamp,batch)
+            if stamp>newest:
+                newest=stamp
+                refs={r[0].lower():r[1] for r in batch if r[2]}
+                info={r[0].lower():r[3] for r in batch if r[2]}
+    except (OSError,ValueError):
+        errors+=1
+    if not newest or time.time()-newest>4500:
+        errors+=1
+    try:
+        history=legacy.history(strict=True)
+    except Exception:
+        history=[]
+        errors+=1
+    if "earlier" not in data and history:
+        previous=[row for row in history if row[1]*1000<data["start"]]
+        sample=releases6(previous,dict(data,start=0))
+        data["earlier"]=report.earlier_texts(rows,previous,sample)
+    alerts=releases6(history,data)
+    data["history"].update(alerts)
+    report.texts(data,rows,info,history,alerts)
+    unread=0
+    blocked=False
+    for name in selected:
+        try:
+            if blocked:
+                unread+=1
+                continue
+            entries=public_releases(name)
+            require(len(entries)<100 or min(x["at"] for x in entries)<data["start"],"Couverture GitHub incomplète")
+            for item in entries:
+                if data["start"]<=item["at"]<data["end"] and item["id"] not in data["initial"][name]:
+                    data["known"][item["id"]] = dict(repo=name,tag=item["tag"],at=item["at"])
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            unread+=1
+            blocked=getattr(error,"code",0) in (403,429)
     data["audit"]=reconcile(data["known"],data["history"],proof)
-    data["auditAt"]=int(time.time()*1000)
+    stamp=data["auditAt"]=int(time.time()*1000)
+    probe=dict(scope=len((refs.keys()^active.keys())|(selected.keys()^active.keys())),
+               favorites=sum(refs[k]!=active[k] for k in refs.keys()&active.keys()),
+               versions=sum(info[r["repo"]].get("tag")!=r["latest"] for r in rows if r["repo"] in info),
+               pc=sum(local.get(k)!=active.get(k) for k in local.keys()|active.keys()) if local is not None else -1,
+               unread=unread, read_errors=errors)
+    data.setdefault("observations",{})[str(stamp)]=probe
     save(data)
-    print("Références relues",fresh,"dernières versions identiques V6 et V7",matched)
-    print("Fenêtre",date(data["start"]),date(data["end"]),"observation intermédiaire",data["auditAt"]<data["end"])
+    report.write_report(data,proof)
+    print("Indicateurs de synchronisation",probe)
+    print("Fenêtre",date(data["start"]),date(data["end"]),"observation intermédiaire",stamp<data["end"])
     print("Comptages à rapprocher",data["audit"])
+    print("Comparaison des textes",report.wording(data["latestTexts"]))
+    if unread or errors or local is None:
+        raise ValueError("Mesures partielles enregistrées")
 
 
 def main():
@@ -198,7 +250,7 @@ def main():
         print("Profil précédent réactivé. Relancer le seul client V7.")
         return
     require(mode in ("status","audit"))
-    proof = api.send(op="evidence")
+    proof = api.send(op="evidence", summaries=mode=="audit")
     if mode=="audit":
         audit(data,proof)
     else:

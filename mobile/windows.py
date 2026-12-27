@@ -160,6 +160,16 @@ class Agent:
         except (ValueError, OSError):
             return False
 
+    def checked_destination(self, job):
+        require(self.can_open and job["state"] == "done" and job["verified"] and job["extracted"])
+        require(job["command"]["repo"] in self.approved and ORDER.fullmatch(job["id"]))
+        require(self.valid_folder(job))
+        return str(self.folder(job))
+
+    def show_completed(self, job):
+        # Le dossier de sortie est construit sur ce PC, jamais reçu du téléphone.
+        os.startfile(self.checked_destination(job))
+
     def update(self, job, **fields):
         with self.lock:
             job.update(fields)
@@ -194,8 +204,7 @@ class Agent:
         if op in ("open", "folder"):
             require(self.can_open)
             if op == "folder":
-                require(j["state"] == "done" and self.valid_folder(j))
-                destination = str(self.folder(j))
+                destination = self.checked_destination(j)
             else:
                 destination = self.api.resolve(c)
             # Ne jamais rejouer un lancement après une interruption.
@@ -288,6 +297,13 @@ class Agent:
             except OSError:
                 pass
         self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False)
+        # Effet unique à la fin de cette extraction, jamais lors de la relecture du journal.
+        if self.can_open:
+            try:
+                self.show_completed(j)
+            except (OSError, ValueError, NotImplementedError, AttributeError):
+                # Si l’Explorateur est indisponible, la commande manuelle reste utilisable.
+                pass
 
     def refresh_profile(self, sources):
         import summary7

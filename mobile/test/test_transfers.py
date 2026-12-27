@@ -173,6 +173,43 @@ class WindowsTests(unittest.TestCase):
                 self.agent.accept(dict(self.cmd, id=str(uuid.uuid4()), kind="folder", target=job["id"]))
             launch.assert_not_called()
 
+    def test_auto_open_once_after_persisted_success(self):
+        self.agent.can_open = True
+        def opened(destination):
+            job = self.agent.jobs[self.cmd["id"]]
+            self.assertEqual(job["state"], "done")
+            self.assertTrue(job["verified"] and job["extracted"] and job["removed"])
+            self.assertTrue(Path(destination).is_dir())
+            self.assertFalse(list(self.root.rglob("*.zip")))
+        with patch.object(windows.os, "startfile", create=True, side_effect=opened) as launch:
+            job = self.start()
+            self.assertEqual(job["state"], "done")
+            self.assertTrue(self.agent.accept(self.cmd))
+            restarted = windows.Agent(self.root, self.api, self.allowed, can_open=True)
+            self.addCleanup(restarted.db.close)
+            self.assertTrue(restarted.accept(self.cmd))
+            launch.assert_called_once_with(str(self.agent.folder(job)))
+
+    def test_disabled_open(self):
+        with patch.object(windows.os, "startfile", create=True) as launch:
+            self.assertEqual(self.start()["state"], "done")
+            launch.assert_not_called()
+
+    def test_invalid_archive_never_opens(self):
+        self.agent.can_open = True
+        self.api.digest = "sha256:" + "0"*64
+        with patch.object(windows.os, "startfile", create=True) as launch:
+            self.assert_failed()
+            launch.assert_not_called()
+
+    def test_explorer_unavailable_keeps_completed_state(self):
+        self.agent.can_open = True
+        with patch.object(windows.os, "startfile", create=True, side_effect=OSError) as launch:
+            job = self.start()
+            self.assertEqual(job["state"], "done")
+            self.assertTrue(self.agent.valid_folder(job))
+            launch.assert_called_once()
+
     def assert_failed(self):
         job = self.start()
         self.assertEqual(job["state"], "error")
