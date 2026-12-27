@@ -60,6 +60,9 @@ class TableTests(unittest.TestCase):
                         self.assertEqual(selected,color(i,col,dx))
                 badge=t.cellWidget(i,6).findChild(QLabel)
                 self.assertTrue(badge.alignment() & Qt.AlignVCenter)
+                self.assertEqual(rt.compare_versions(None,"v1.0"),"Version inconnue")
+                self.assertEqual(badge.text(),"Non détectée")
+                self.assertEqual(badge.height(),24)
                 original=w.visible[i]
                 t.cellWidget(i,0).findChild(QPushButton).click()
                 self.assertNotEqual(original[1],next(r[1] for r in w.visible if r[0]==original[0]))

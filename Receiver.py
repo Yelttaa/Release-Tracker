@@ -194,7 +194,7 @@ class Receiver:
             pause=min(60,pause*2)
 
 # Distinct marker so the legacy single-file updater cannot install one module alone.
-VERSION=650
+VERSION=651
 import queue,hashlib
 from urllib.parse import quote,unquote
 import base64, datetime, zipfile, tempfile

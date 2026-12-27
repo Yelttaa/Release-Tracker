@@ -991,6 +991,7 @@ class Window(QMainWindow):
             t.setCellWidget(i,1,bar)
             title,color=model.status(rt,row,running)
             if name.lower() in self.edits:title,color="En attente","orange"
+            elif title=="Version inconnue":title="Non détectée"
             bar,h=line(True,1,(2,0,0,1))
             h.addWidget(badge(title,COLORS[color]),0,Qt.AlignVCenter)
             h.addStretch()
