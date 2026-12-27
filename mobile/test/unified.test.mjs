@@ -278,3 +278,37 @@ test('Choix d’une archive parmi plusieurs fichiers publiés et refus d’un fi
   const j=t.pc('desktop').jobs[0]
   assert.deepEqual([j.file,j.total],['b.zip',12])
 })
+
+test('Promotion, remplacement de fichier, retrait confirmé et retour sans doublon',async()=>{
+  const {mergeFeed,health}=await import('../connected.mjs')
+  const t=devices(),s=t.db.s,r=s.repos[0]
+  let now=Date.now()+1000
+  const p={id:7,tag_name:'v2.0.0',body:'Essai',published_at:new Date(now).toISOString(),
+    assets:[{id:10,size:10,name:'release.zip'}]}
+  r.releases[0].beta=true
+  mergeFeed(s,r,[p],now)
+  assert.equal(s.notices.length,1)
+  p.assets[0].digest='changed'
+  mergeFeed(s,r,[p],++now)
+  mergeFeed(s,r,[p],++now)
+  assert.equal(s.notices.length,2)
+  mergeFeed(s,r,[],++now)
+  mergeFeed(s,r,null,++now)
+  assert.ok(!r.releases[0].withdrawn)
+  mergeFeed(s,r,null,++now)
+  assert.equal(s.notices.length,3)
+  assert.equal(versions(r).tag,null)
+  assert.throws(()=>t.win('download','gh-7'))
+  mergeFeed(s,r,[p],++now)
+  assert.equal(s.notices.length,4)
+  for(const ok of [false,false,false,false,true,true])health(s,r,ok,++now)
+  assert.equal(s.notices.filter(n=>n.type==='health').length,2)
+  assert.equal(r.failed,false)
+})
+test('Une page incomplète ne signale jamais un retrait',async()=>{
+  const {mergeFeed}=await import('../connected.mjs')
+  const {db}=devices(),s=db.s,r=s.repos[0]
+  const entries=[{draft:true},{draft:true},{draft:true},{draft:true}]
+  for(let i=0;i<5;i++)mergeFeed(s,r,entries,Date.now())
+  assert.ok(!r.releases[0].withdrawn)
+})

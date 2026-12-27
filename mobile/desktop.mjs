@@ -20,13 +20,13 @@ export function desktop(s){
   // Pas d’identité mobile, de cookie, de clé Web Push, d’identité de commande ni d’URL de fichier.
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
     activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
-    recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
+    recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.filter(p=>!p.withdrawn).map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
     commands:s.commands.map(({target,kind})=>({target,kind})),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
-      releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,file:p.file,size:p.size,archives:p.archives,
-        notes:i<4?(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,1700):''}))})),
+      releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
+        notes:p.withdrawn?'Publication retirée.':i<4?(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,1700):''}))})),
     jobs:s.jobs.map(({id,release,file,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})=>
       ({id,release,file,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
@@ -54,6 +54,16 @@ export function seed(db,items,now,declare,legacy){
       need(r)
       for(const [k,v] of Object.entries(rule)){
         if(k==='id')continue
+        if(k==='days'){
+          r.days??={}
+          need(v&&typeof v==='object'&&Object.keys(v).length<=30)
+          for(const [d,row] of Object.entries(v)){
+            need(/^\d{4}-\d{2}-\d{2}$/.test(d)&&Array.isArray(row)&&row.length===3&&
+              row.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=10000)&&row[1]<=row[0])
+            r.days[d]??=row
+          }
+          continue
+        }
         if(k==='ignore')need(typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}$/.test(v))
         else if(k==='silentHours')need(hours(v))
         else need(['translate','mute','transferAlert','zipOnly'].includes(k)&&typeof v==='boolean')

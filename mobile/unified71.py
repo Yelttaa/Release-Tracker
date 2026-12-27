@@ -130,6 +130,11 @@ class Client:
         name=windows.validate_repo(name.lower())
         with self.agent.lock:
             entries=dict(self.agent.approved)
+            if name not in entries and len(entries)>=20 and self.previous.get("repos"):
+                inactive={r["repo"].lower() for r in self.previous["repos"] if not r["active"]}
+                for retired in inactive:
+                    if not any(j["command"]["repo"]==retired and j["state"] not in windows.END for j in self.agent.jobs.values()):
+                        entries.pop(retired,None)
             entries.setdefault(name,{"repo":name,"star":False})
             windows.require(len(entries)<=20)
             save_private(self.agent.root/"approved71.dpapi",list(entries.values()))

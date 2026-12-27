@@ -29,7 +29,7 @@ export function installation(r){
   return 'Non renseignée'
 }
 export function versions(r){
-  const releases=r.releases||[]
+  const releases=(r.releases||[]).filter(p=>!p.withdrawn)
   const stable=releases.find(p=>!preview(p)),beta=releases.find(preview)
   const candidate=releases.find(p=>r.followBeta||!preview(p))
   const tag=candidate?.tag||(!releases.length?r.tag:null)

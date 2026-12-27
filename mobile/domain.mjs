@@ -29,7 +29,7 @@ export function find(s,key,active=true){
 export function alert(s,release,text,now,type="release",recipient){
   if(!s.prefs.alerts)return
   const source=find(s,release,false)?.r
-  if(type==='release'&&source?.mute||['transfer','zip'].includes(type)&&(source?.transferAlert??s.prefs.confirmTransfer)===false)return
+  if(['release','withdrawn'].includes(type)&&source?.mute||['transfer','zip'].includes(type)&&(source?.transferAlert??s.prefs.confirmTransfer)===false)return
   const deferred=postponed(s,source,now)
   s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient})
   s.notices=s.notices.slice(0,40)
@@ -43,7 +43,7 @@ const finished=j=>['done','cancelled','error'].includes(j.state)
 export function can(s,kind,target,repeat=false) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
-    if(!item||item.r.approved===false||item.r.ignore===item.p.tag)return false
+    if(!item||item.p.withdrawn||item.r.approved===false||item.r.ignore===item.p.tag)return false
     return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
       !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'&&!(repeat&&j.state==='done')))
   }
@@ -191,7 +191,7 @@ export function act(s,{kind,target,value},device,now){
   if(kind==='again'){
     const found=find(s,target)
     const old=s.jobs.filter(j=>j.release===target&&j.state!=='cancelled')
-    need(found&&found.r.approved!==false&&found.p.file&&old.some(j=>j.state==='done')&&
+    need(found&&!found.p.withdrawn&&found.r.approved!==false&&found.p.file&&old.some(j=>j.state==='done')&&
       old.every(j=>j.state==='done')&&!s.commands.some(c=>c.kind==='download'&&c.target===target)&&s.commands.length<50,
       'Archive indisponible ou déjà demandée',409)
     s.commands.push({id:id(),device,kind:'download',target,...selected(s,target,value),repeat:true,expires:now+21600000})

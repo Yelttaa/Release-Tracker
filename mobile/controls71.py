@@ -81,4 +81,40 @@ def controls(win,area):
         b.setEnabled(live)
         h.addWidget(b)
     card.col.addWidget(row)
+    if live:
+        previous=windows.archive.safe_path(win.client.agent.root/"legacy71.dpapi")
+        if previous.is_file():
+            card.col.addWidget(button("Consulter l’historique V6 sur ce PC",lambda:legacy_history(win,previous),"time"))
     if not live:card.col.addWidget(text("Le canal stable et le démarrage Windows restent isolés pendant les essais.",12,DIM))
+
+
+def legacy_history(win,source):
+    from unified71 import read_private
+    from PySide6.QtWidgets import QPlainTextEdit,QLineEdit
+    from datetime import datetime
+    def show(record):
+        rows=[]
+        for _,stamp,title,body in record.get("alerts",[]):
+            rows.append((stamp,title+"\n"+body))
+        profile=record["desktop"]
+        items=list(profile.get("completed",{}).items())+profile.get("preferences",{}).get("transfers",[])
+        for url,item in items:
+            if len(item)>=2 and win.rt.valid_link(url,True):
+                name,tag=windows.archive.identify(url)
+                rows.append((item[0],name+" · "+tag+" · "+item[1]))
+        content=[datetime.fromtimestamp(when).strftime("%d/%m/%Y · %H:%M")+"\n"+body for when,body in sorted(set(rows),reverse=True)]
+        box,v=win.dialog("Historique V6 · copie locale",680)
+        box.resize(680,550)
+        search=QLineEdit()
+        search.setPlaceholderText("Rechercher dans les alertes et les transferts V6")
+        display=QPlainTextEdit()
+        display.setReadOnly(True)
+        def refresh(q=""):
+            display.setPlainText("\n\n".join(s for s in content if q.casefold() in s.casefold()) or "Aucun événement.")
+        search.textChanged.connect(refresh)
+        refresh()
+        v.addWidget(search)
+        v.addWidget(display)
+        v.addWidget(button("Fermer",box.accept))
+        box.open()
+    win.submit("legacy-history",lambda:read_private(source),show)

@@ -1,5 +1,5 @@
 import {DurableObject} from 'cloudflare:workers'
-import {initial,route,advance,decode,collect,answer,failure,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
+import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
 import {need} from './domain.mjs'
 import {delivered} from './parallel.mjs'
 import {recordCheck,updateAccess} from './token-watch.mjs'
@@ -131,15 +131,16 @@ export class PrivateRelay extends DurableObject{
         for(const d of Object.keys(r.days))if(d<new Date(now-29*86400000).toISOString().slice(0,10))delete r.days[d]
         const sample=r.days[day]??=[0,0,0]
         sample[0]++
-        r.failed=!results.some(row=>row.id===r.id)
-        if(r.failed)sample[1]++
+        const ok=results.some(row=>row.id===r.id)
+        if(ok||!throttled)health(s,r,ok,now)
+        if(!ok)sample[1]++
       }
       for(const row of results){
         const r=s.repos.find(r=>r.active&&r.id===row.id)
         if(!r)continue
         r.readAt=now
         if(row.avatar)r.avatar=row.avatar
-        if(!row.data)continue
+        if(!row.data){mergeFeed(s,r,null,now,db);continue}
         db.etags[r.id]=row.tag
         if(!r.avatar)avatarId(s,r,row.data[0])
         mergeFeed(s,r,row.data,now,db)

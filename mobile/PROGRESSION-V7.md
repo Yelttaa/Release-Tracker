@@ -72,3 +72,13 @@ Le nouveau Worker de recette possède une base SQLite et une identité dédiées
 Sur la même révision applicative, les 152 tests Windows, 62 tests Python V7, 52 tests JavaScript et deux intégrations SQLite ont réussi. Les parcours couplés, les gestes et les quatre configurations WebKit ont été rejoués. La sonde Windows a vérifié la commande d’autodémarrage dans une clé temporaire distincte, l’instance unique, l’initialisation de l’icône et le client de fond sur le relais fictif.
 
 Reste à valider sur matériel physique la PWA installée, Web Push et une véritable ouverture de session Windows. Consulter les écarts de parité dans [le guide](UNIFIED.md). La recette est indépendante de la campagne en cours. Ne pas utiliser ses clés ni sa base pour une migration et ne pas retirer les services existants sans validation.
+
+## V7.1 · clôture anticipée et compatibilité Windows
+
+La campagne de comparaison a été clôturée sur demande en conservant le catalogue et les résultats. Le contrôle périodique du relais Mobile et celui de la V6 restent indépendants. Les suivis et favoris peuvent évoluer. Ne pas restaurer l’ancienne sélection. Le protocole `finish` et la reprise sur la sélection actuelle sont couverts par des tests.
+
+La branche Unified ajoute le mode ZIP seul, le choix parmi plusieurs archives, les limites de débit et le classement des sorties vérifiées, les règles par dépôt, les compteurs communs et la confirmation groupée des versions. Elle reprend la sauvegarde et la création de copies de la V6. La mise à jour Windows utilise une révision vérifiée, une sonde Qt et un retour à la version précédente. Aucun manifeste stable Unified n’a été publié.
+
+Le contrôle final a réuni 152 tests hérités, 75 tests Python, 60 tests JavaScript et deux intégrations SQLite. Les contrôles supplémentaires ont couvert la coupure pendant une saisie groupée, les instantanés répétés, le rendu des deux clients et la restauration dans un répertoire neuf. Le rapprochement local en mémoire n’a émis ni notification ni commande. Les chiffres réels et justificatifs du propriétaire restent hors du dépôt.
+
+La [liste des différences et des essais matériels](PARITE-71.md) complète le [guide de migration](UNIFIED.md). La recette et le profil de production demeurent distincts. Aucune bascule définitive, modification du démarrage actif ou suppression d’un système de surveillance n’est autorisée à ce stade.

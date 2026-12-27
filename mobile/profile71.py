@@ -87,6 +87,8 @@ def legacy_payload(profile,snap,metadata):
         rule=metadata.get(name,{}).get("rule",{})
         archive=prefs.get("archive_rules",{}).get(name,{})
         row=dict(id=key)
+        days=metadata.get(name,{}).get("days") or {}
+        if days:row["days"]={date:days[date] for date in sorted(days)[-30:]}
         if "extract" in archive:row["zipOnly"]=not archive["extract"]
         if "notify" in archive:row["transferAlert"]=bool(archive["notify"])
         if "translate" in rule:row["translate"]=bool(rule["translate"])
@@ -114,3 +116,17 @@ def preserve(base,profile,meta):
     dest=base/"settings71.dpapi"
     if not dest.exists():save_private(dest,desktop_settings(profile,base))
     require(isinstance(read_private(dest),dict))
+
+
+if __name__=="__main__":
+    import sys
+    try:
+        require(len(sys.argv)==3 and sys.argv[1]=="--restore-copy")
+        home=safe(windows.HERE/".local/backups")
+        source=safe(Path(sys.argv[2]).absolute())
+        require(source.parent==home and source.name.startswith("profils-") and source.suffix==".dpapi")
+        dest=home/("recuperation-"+uuid.uuid4().hex)
+        count=restore_copy(source,dest)
+        print("Copie privée restaurée dans",dest.name,"·",count,"éléments. Ne pas partager.")
+    except Exception:
+        sys.exit("Restauration refusée. Vérifier la sauvegarde et la session Windows d’origine.")

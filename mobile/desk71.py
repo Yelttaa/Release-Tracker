@@ -55,7 +55,7 @@ def presentation(data):
     for r in data["repos"]:
         name=r["repo"]
         order=r["releases"]
-        selected=next((p for p in order if p["tag"]==r["summary"].get("tag")),order[0] if order else None)
+        selected=next((p for p in order if p["tag"]==r["summary"].get("tag")),next((p for p in order if not p.get("withdrawn")),None))
         meta=dict(unified=r["summary"],source=r,failed=r.get("failed",False),days=r.get("days",{}),local=r.get("local"),downloaded=r.get("downloaded"),
                   checked=(r.get("checked") or data["last"] or 0)//1000)
         if selected:
@@ -96,6 +96,8 @@ class Unified(Dashboard,Window):
         self.setWindowTitle("Release Tracker   ·   V7.1 Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
         if not client.preview:
             self.cfg=client.settings
+            self.expanded=self.cfg.get("collapsed") not in (True,"true","1")
+            self.build_side()
             if self.cfg.get("geometry"):
                 from PySide6.QtCore import QByteArray
                 self.restoreGeometry(QByteArray.fromHex(str(self.cfg["geometry"]).encode()))
@@ -138,6 +140,7 @@ class Unified(Dashboard,Window):
         accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
         if self.accent!=accent:
             self.accent=accent
+            self.cfg.setdefault("legacyAccent71",self.cfg.get("accent"))
             self.cfg["accent"]=accent
             application().setStyleSheet(theme(accent))
             self.build_side()
@@ -467,7 +470,8 @@ class Unified(Dashboard,Window):
         associate(self,row)
 
     def destination(self,key):
-        if not self.client.preview and (any(str(key)==record[3] for record in self.cfg.get("snapshots",[]))
+        if not self.client.preview and (str(key) in self.cfg.get("backups",{}).values()
+                or any(str(key)==record[3] for record in self.cfg.get("snapshots",[]))
                 or str(key) in self.cfg.get("installations",{}).values()):
             folder=windows.archive.safe_path(windows.Path(key))
             if folder.is_dir():windows.os.startfile(str(folder))

@@ -30,9 +30,9 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   const release=valid(data?.release)?data.release:null
   const badge=Number.isSafeInteger(data?.unread)&&data.unread>=0?data.unread:null
   const expiry=/^expiry-(30|7|1|0)$/.exec(data?.type||'')
-  const type=expiry?'expiry':['test','failure','zip','transfer','reminder'].includes(data?.type)?data.type:'release'
+  const type=expiry?'expiry':['test','health','withdrawn','failure','zip','transfer','reminder'].includes(data?.type)?data.type:'release'
   const body={expiry:expiry?.[1]==='0'?'Accès GitHub expiré. Consulte les réglages.':'Renouvellement GitHub · J−'+expiry?.[1]+'. Consulte les réglages.',
-    test:'Touche pour ouvrir la fiche de la publication.',failure:'Transfert interrompu. Consulte les transferts pour réessayer.',zip:'ZIP téléchargé et vérifié sur le PC.',transfer:'Téléchargement et extraction terminés sur le PC.',
+    test:'Touche pour ouvrir la fiche de la publication.',health:'Changement de disponibilité du suivi.',withdrawn:'Une publication a été retirée.',failure:'Transfert interrompu. Consulte les transferts pour réessayer.',zip:'ZIP téléchargé et vérifié sur le PC.',transfer:'Téléchargement et extraction terminés sur le PC.',
     reminder:'Rappel de publication disponible.',release:'Une nouvelle alerte est disponible.'}[type]
   await self.registration.showNotification(type==='test'?'[TEST V7] Release Tracker':'Release Tracker',{
     body,icon:'/192.png',tag:type+'-'+(release||'inbox'),data:{release,expiry:!!expiry}

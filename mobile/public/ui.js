@@ -50,7 +50,7 @@ export function home(s,offline){
   </article>${delayed&&!offline?'<p class="monitor" role="status">'+icon('clock',16)+'<span>'+escape(s.monitor)+'. Nouvelle tentative automatique.</span></p>':''}${!s.pc&&s.seen?'<p class="muted last-seen">Dernière connexion le '+short(s.seen)+' à '+clock(s.seen)+'</p>':''}`
   const stats='<div class="summary71">'+[['Installées',totals.installed],['En attente',totals.pending],['Téléchargées',totals.downloads],['Favoris',totals.stars],['Transferts',totals.active],['En erreur',totals.failed]].map(([label,count])=>'<div><b>'+count+'</b>'+label+'</div>').join('')+'</div>'+
     btn('resync',icon('refresh',15)+'<span id="sync-label">'+(offline?'Hors ligne · Réessayer':'Synchroniser')+'</span>','text sync71')
-  return head+hero+stats+group('Dernières publications',releases(s).length?panel(releases(s).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
+  return head+hero+stats+group('Dernières publications',releases(s).some(v=>!v.p.withdrawn)?panel(releases(s).filter(v=>!v.p.withdrawn).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
     group('Activité récente',activity(s,3),small('history','Voir tout'))+
     '<p class="foot">V7.1 Unified · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
 }

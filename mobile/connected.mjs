@@ -130,15 +130,36 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   const tag=data.tag_name
   if(typeof tag!=='string'||!slug.test(tag)||tag==='..'||tag==='.'||!Number.isSafeInteger(data.id))return
   const rid='gh-'+data.id
-  if(find(s,rid,false))return
+  const prior=find(s,rid,false)
+  if(prior&&prior.r!==r)return
   const at=Date.parse(data.published_at)
-  if(!Number.isFinite(at)||at>now+300000||(r.releases[0]&&at<r.releases[0].at))return
+  if(!Number.isFinite(at)||at>now+300000||(!prior&&r.releases[0]&&at<r.releases[0].at))return
   const archives=(data.assets||[]).filter(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name)).slice(0,12)
   const zip=archives[0]
   const original=String(data.body||'').trim().slice(0,5000)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
     notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
   if(archives.length>1)p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
+  p.fingerprint=hash(JSON.stringify((data.assets||[]).map(a=>[a.id,a.name,a.size,a.digest||null]).sort()))
+  if(prior){
+    const old=prior.p
+    const changed=old.fingerprint&&old.fingerprint!==p.fingerprint
+    const message=old.withdrawn?'Publication rétablie':old.beta&&!p.beta?'Version devenue stable':
+      old.tag!==tag?'Version renommée':changed?'Fichiers mis à jour':''
+    const revision=old.original!==p.original
+    if(!p.archives)delete old.archives
+    Object.assign(old,{...p,read:old.read,notes:revision?[]:old.notes,withdrawn:false})
+    if(revision){
+      delete old.translated
+      delete old.summaryRevision
+    }
+    if(message&&r.scanned&&(!preview(p)||r.followBeta!==false)){
+      old.read=false
+      activity(s,message+' · '+r.name+' '+p.tag,'box',now)
+      alert(s,rid,message+' · '+r.name,now)
+    }
+    return
+  }
   const muted=preview(p)&&r.followBeta===false
   if(muted)p.read=true
   r.releases.unshift(p)
@@ -153,7 +174,39 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   }
   return p
 }
+export function health(s,r,success,now){
+  const was=r.failures||0
+  r.failed=!success
+  r.failures=success?0:was+1
+  const label=success&&was>=3?'Suivi rétabli':r.failures===3?'Dépôt inaccessible':''
+  if(label){
+    activity(s,label+' · '+r.name,success?'check':'warning',now)
+    if(!r.mute)alert(s,null,label+' · '+r.name,now,'health')
+  }
+}
 export function mergeFeed(s,r,items,now,db){
+  // L'absence sur une page pleine ne prouve jamais un retrait.
+  if(items==null){
+    if(!r.completeFeed)return
+    items=[]
+  }else{
+    r.completeFeed=items.complete??(items.length<4)
+    r.visible=items.map(x=>'gh-'+x.id)
+  }
+  for(const p of r.releases){
+    if(!r.completeFeed||r.visible.includes(p.id)){
+      delete p.missing
+      continue
+    }
+    if(p.withdrawn)continue
+    p.missing=(p.missing||0)+1
+    if(p.missing===3){
+      p.withdrawn=true
+      p.read=false
+      activity(s,'Publication retirée · '+r.name+' '+p.tag,'warning',now)
+      alert(s,p.id,'Publication retirée · '+r.name,now,'withdrawn')
+    }
+  }
   const first=!r.scanned&&!r.releases.length
   for(const entry of items.slice(0,4).reverse()){
     const silent=r.since?Date.parse(entry.published_at)<r.since:first
@@ -161,6 +214,8 @@ export function mergeFeed(s,r,items,now,db){
     if(db&&publication&&!silent)observe(db,r,publication,now)
   }
   r.scanned=true
+  r.releases.sort((a,b)=>b.at-a.at)
+  r.tag=r.releases.find(p=>!p.withdrawn)?.tag||null
 }
 export async function scanSource(repo,send=fetch,cache={},credential){
   need(namePattern.test(repo))
@@ -188,7 +243,9 @@ export async function scanSource(repo,send=fetch,cache={},credential){
   const tag=res.headers.get('etag')
   cache.tag=short(tag,200)?tag:null
   need(Array.isArray(list))
-  return list.filter(item=>item&&!item.draft).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))
+  const rows=list.filter(item=>item&&!item.draft).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))
+  Object.defineProperty(rows,'complete',{value:list.length<4})
+  return rows
 }
 export function avatarId(s,r,data){
   if(data?.author?.id&&data.author.login?.toLowerCase()===r.owner.toLowerCase())r.avatar=data.author.id
@@ -266,7 +323,13 @@ function exchange(s,b,now){
     return false
   })
   if(s.transfers71?.length>500)s.transfers71=s.transfers71.sort((a,b)=>b.at-a.at).slice(0,500)
-  while(s.commands.length&&!can(s,s.commands[0].kind,s.commands[0].target,s.commands[0].repeat))s.commands.shift()
+  while(s.commands.length){
+    const head=s.commands[0]
+    if(can(s,head.kind,head.target,head.repeat)&&
+       (head.asset==null||find(s,head.target)?.p.archives?.some(a=>a.asset===head.asset)))break
+    s.commands.shift()
+    activity(s,'Commande devenue indisponible','warning',now)
+  }
   const c=s.commands[0]
   let command=null
   if(c){
