@@ -143,9 +143,10 @@ class MonitorTests(unittest.TestCase):
 
     def test_desktop_archive(self):
         url=t.archive_url(release(1))
-        data=t.desktop_action("sample",url,True)
+        topic=os.urandom(18).hex()
+        data=t.desktop_action(topic,url,True)
         self.assertTrue(data["body"].startswith("zip1|"))
-        self.assertNotIn("sample",data["url"])
+        self.assertNotIn(topic,data["url"])
 
     def test_gap(self):
         with patch.object(t,"push") as p, patch.object(t,"get",return_value={
@@ -178,8 +179,8 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(p.call_args.args[2], "https://github.com/u/r/actions/runs/42")
 
     def test_multiple_runs_and_private_logs(self):
-        config = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GH_TOKEN": "dummy", "NTFY_TOPIC": "example-topic", "WATCH_LIST": "x/a",
-                  "GITHUB_REPOSITORY": "x/watch", "MODE": "Check", "STATE_KEY": "25"*32,
+        config = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GH_TOKEN": os.urandom(16).hex(), "NTFY_TOPIC": os.urandom(16).hex(), "WATCH_LIST": "x/a",
+                  "GITHUB_REPOSITORY": "x/watch", "MODE": "Check", "STATE_KEY": os.urandom(32).hex(),
                   "DISPLAY_NAMES": "x/a=Alias", "DAILY_DIGEST": "false"}
         response = {"x/watch": {"pushed_at": "2026-01-01T00:00:00Z"},
                     "x/a/releases?per_page=100": [release(1)],
@@ -204,7 +205,7 @@ class MonitorTests(unittest.TestCase):
                 p.assert_called_once()
                 self.assertEqual(p.call_args.args[0], "Alias")
                 self.assertIn("v1 → v3", p.call_args.args[1])
-                for name in ("Alias", "x/a", "y/b", "example-topic"):
+                for name in ("Alias", "x/a", "y/b", config["NTFY_TOPIC"]):
                     self.assertNotIn(name, logs.getvalue())
                     self.assertNotIn(name.encode(), path.read_bytes())
 
@@ -273,7 +274,7 @@ class AdditionTests(unittest.TestCase):
     def setUp(self):
         import Receiver as app
         self.app=app
-        self.topic="unit-topic"
+        self.topic=os.urandom(16).hex()
         self.sender="sample/Project"
         self.raw="*base/one base/two"
         self.state={}
@@ -449,7 +450,7 @@ class AdditionTests(unittest.TestCase):
         self.assertEqual(self.state["added"],["*"+self.sender])
 
     def test_after_backup(self):
-        config={"WATCH_LIST":self.raw,"GITHUB_RUN_ID":"321","STATE_KEY":"ab"*32,"GITHUB_REPOSITORY":"unit/watch"}
+        config={"WATCH_LIST":self.raw,"GITHUB_RUN_ID":"321","STATE_KEY":os.urandom(32).hex(),"GITHUB_REPOSITORY":"unit/watch"}
         with patch.dict(os.environ,config),tempfile.TemporaryDirectory() as d,patch.object(t,"FILE",Path(d)/"encrypted"),patch.object(t,"push") as p:
             self.process(self.msg)
             cipher=Fernet(t.base64.urlsafe_b64encode(bytes.fromhex(config["STATE_KEY"])))

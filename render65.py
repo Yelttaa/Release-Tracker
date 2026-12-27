@@ -45,7 +45,8 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
             if i==3:
                 for n,row in enumerate(ui.rows[:2]):
                     ui.sim[row[3]["archive"]]=dict(total=64000000,received=18200000+n*20000000,
-                                speed=0,state="En pause" if n else "En cours",scan="En attente")
+                                speed=0,state="En pause" if n else "En cours",integrity="En attente")
+                    if n:ui.sim[row[3]["archive"]].update(state="Extraction en cours",expanded=80000000,unpacked=46000000)
             else:ui.sim.clear()
             ui.navigate(i)
             ui.show()
@@ -94,6 +95,33 @@ with patch.object(rt,"build_opener",side_effect=AssertionError) as net, patch.ob
         QTimer.singleShot(170,capture_details)
         QTimer.singleShot(800,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
         ui.detail(ui.rows[1])
+    if 8 in pages:
+        ui.hide()
+        ui.resize(1140,880)
+        ui.settings(3)
+        ui.show()
+        for _ in range(5):app.processEvents()
+        screenshot(ui,"extraction")
+        def verify_options():
+            dialog=QApplication.activeModalWidget()
+            if dialog:
+                from PySide6.QtWidgets import QCheckBox
+                from art65 import Switch
+                fields=dialog.findChildren(Switch)
+                defaults=next(b for b in dialog.findChildren(QCheckBox) if b.text())
+                defaults.setChecked(False)
+                screenshot(dialog,"options")
+                dialog.accept()
+                assert len(fields)==5 and all(f.isEnabled() and f.isChecked() for f in fields)
+        QTimer.singleShot(100,verify_options)
+        QTimer.singleShot(800,lambda:QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
+        ui.archive_settings(ui.rows[0])
+        assert ui.rows[0][0].lower() in ui.cfg["archive_rules"]
+        ui.hide()
+        ui.tab(1)
+        ui.show()
+        for _ in range(4):app.processEvents()
+        screenshot(ui,"historique-zip")
     ui.shutdown()
     net.assert_not_called()
     dpapi.assert_not_called()
@@ -104,4 +132,6 @@ if len(pages)==9:
             archive.write(out/f"{i}.png",f"{i+1}-{title}.png")
         archive.write(out/"fiche.png","Fiche.png")
         archive.write(out/"windows.png","Windows.png")
-        for i in range(3):archive.write(out/f"iphone{i}.png",f"iPhone-{i+1}.png")
+        for name in ("extraction","options","historique-zip"):
+            archive.write(out/(name+".png"),name+".png")
+        for i in range(3):archive.write(out/f"iphone{i}.png",f"Notification-{i+1}.png")

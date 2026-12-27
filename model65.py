@@ -130,10 +130,13 @@ def event_type(text):
     return "Autre"
 
 
+ARCHIVE_KEYS=("extract","delete_zip","open_folder","keep_versions")
+
+
 def portable(settings):
     result={"format":2}
-    for key in ("notify","notify_failure","background","minimize","auto_open"):
-        result[key]=bool(settings.get(key,key in ("background","minimize")))
+    for key in ("notify","notify_failure","background","minimize","auto_open")+ARCHIVE_KEYS:
+        result[key]=bool(settings.get(key,key in ("background","minimize","notify")+ARCHIVE_KEYS))
     for key,default in (("parallel",2),("retention",60),("bandwidth",0)):
         result[key]=int(settings.get(key,default))
     result["accent"]=settings.get("accent","#64e4c1")
@@ -144,8 +147,10 @@ def portable(settings):
 def validate(data,rt):
     if not isinstance(data,dict):raise ValueError()
     if data.get("format")==1:return rt.import_settings(data)
+    if data.get("format")==2:
+        data={**dict.fromkeys(ARCHIVE_KEYS,True),**data}
     if (data!=portable(data) or type(data.get("format"))!=int or
-            any(type(data[k])!=bool for k in ("notify","notify_failure","background","minimize","auto_open")) or
+            any(type(data[k])!=bool for k in ("notify","notify_failure","background","minimize","auto_open")+ARCHIVE_KEYS) or
             any(type(data[k])!=int for k in ("parallel","bandwidth","retention")) or
             data["retention"] not in (30,60,90) or not 1<=data["parallel"]<=4 or not 0<=data["bandwidth"]<=500):
         raise ValueError()

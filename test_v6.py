@@ -122,13 +122,13 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(app.safe_archive("x/a","https://github.com/x/a/releases/download/v1/test.exe"))
 
     def test_download_controls(self):
-        with tempfile.TemporaryDirectory() as d,patch.object(app,"scan_zip") as scan, \
+        with tempfile.TemporaryDirectory() as d,\
              patch.object(app,"open_archive") as launch:
             path=Path(d)/"demo.zip"
-            scan.return_value=False
+            path.write_bytes(b"corrupt")
             with self.assertRaises(app.DownloadError):app.finish_download(path,"ZIP",True,True)
             launch.assert_not_called()
-            scan.return_value=True
+            with app.zipfile.ZipFile(path,"w") as archive:archive.writestr("data.txt","ok")
             with patch.object(app,"last_file",None):
                 app.finish_download(path,"ZIP",True,False)
                 launch.assert_not_called()
@@ -194,7 +194,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(len(app.preferences["inbox"]),1)
 
     def test_portable_copy(self):
-        with tempfile.TemporaryDirectory() as d,patch.object(app,"scan_zip",return_value=True), \
+        with tempfile.TemporaryDirectory() as d,\
              patch.object(app.os,"startfile",create=True) as launch:
             source=Path(d)/"original"
             source.mkdir()

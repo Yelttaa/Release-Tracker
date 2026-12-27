@@ -156,6 +156,7 @@ class Transfers(unittest.TestCase):
         self.assertFalse(self.module.Manager(rt,threading.Event()).snapshot())
 
     def test_resume_and_server_fallback(self):
+        rt.preferences["extract"]=False  # Exercise the supported ZIP-only workflow.
         for status in (206,200):
             m=self.manager
             m.add(self.url)
@@ -168,7 +169,7 @@ class Transfers(unittest.TestCase):
             stream.status=status
             stream.headers={"Content-Range":f"bytes 24-{len(self.raw)-1}/{len(self.raw)}"}
             with patch.object(rt,"metadata",return_value=(len(self.raw),self.digest)), \
-                 patch.object(rt,"build_opener") as client,patch.object(rt,"scan_zip",return_value=True), \
+                 patch.object(rt,"build_opener") as client,\
                  patch.object(rt,"open_archive") as launch:
                 client.return_value.open.return_value=stream
                 fresh.run_job(self.url,fresh.items[self.url])
@@ -205,7 +206,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(dict(rt.preview_files(*args)),{
                 "keep.txt":"Identique","manifest.json":"Conflit","added.txt":"Nouveau"})
             conflicts=rt.prepare_update(*args)
-            with patch.object(rt.shutil,"disk_usage",return_value=Mock(free=0)),patch.object(rt,"scan_zip",return_value=True):
+            with patch.object(rt.shutil,"disk_usage",return_value=Mock(free=0)):
                 with self.assertRaises(OSError):rt.prepare_update(*args,approved=conflicts)
             self.assertEqual(rt.local_version(base),"1.0")
             self.assertEqual(len(list(Path(d).iterdir())),2)

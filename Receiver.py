@@ -311,16 +311,6 @@ def eligible(rows, updates_only=False):
             yield name,url
 
 
-def scan_zip(path):
-    if os.name!="nt":return False
-    tool=Path(os.environ["ProgramFiles"])/"Windows Defender"/"MpCmdRun.exe"
-    try:
-        result=subprocess.run([str(tool),"-Scan","-ScanType","3","-File",str(path),"-DisableRemediation"],
-            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-            timeout=180,creationflags=subprocess.CREATE_NO_WINDOW)
-        return result.returncode==0 and path.is_file()
-    except (OSError,subprocess.TimeoutExpired):
-        return False
 
 
 def wait_transfer():
@@ -339,15 +329,16 @@ def finish_download(path,description,managed,launch):
     global label,last_file
     if managed:
         wait_transfer()
-        label="Analyse par Windows Defender"
-        if not scan_zip(path):
-            raise DownloadError("Analyse Defender non validée · ouverture bloquée")
+        if not path.is_file() or path.is_symlink():raise DownloadError("Archive non disponible")
+        import archives65
+        try:archives65.inspect(path,wait_transfer)
+        except archives65.Unsafe as exc:raise DownloadError(str(exc)) from exc
         wait_transfer()
     if launch:
         open_archive(path,description)
     else:
         last_file=path
-        label=description+" · Analyse terminée"
+        label=description+" · Transfert terminé"
     return path
 
 
@@ -428,6 +419,11 @@ def file_hash(path):
     with path.open("rb") as f:
         for block in iter(lambda:f.read(262144),b""):h.update(block)
     return "sha256:"+h.hexdigest()
+
+def open_directory(path):
+    if os.name!="nt" or not path.is_dir() or path.is_symlink():raise OSError()
+    os.startfile(str(path),"explore")
+
 
 def open_archive(path,description):
     global label,last_file
@@ -532,7 +528,7 @@ def notify(topic,text):
     with build_opener(NoRedirect).open(Request("https://ntfy.sh/",data=data,headers={"Content-Type":"application/json"}),timeout=12) as res:
         if not json.load(res).get("id"):raise ValueError()
 
-MODULES=("Receiver.py","desktop65.py","art65.py","model65.py","transfers65.py","notes65.py")
+MODULES=("Receiver.py","desktop65.py","art65.py","model65.py","transfers65.py","notes65.py","archives65.py")
 
 
 def bundle(files):
@@ -1243,7 +1239,7 @@ def prepare_update(directory,path,tag,digest,approved=None):
         originals=list(checked_files(directory))
         conflicts={str(p) for p in originals if str(p).casefold() in files}
         if approved is None:return conflicts
-        if approved!=conflicts or not scan_zip(path) or file_hash(path)!=digest:raise ValueError()
+        if approved!=conflicts or file_hash(path)!=digest:raise ValueError()
         require_space(directory.parent,2*sum((directory/p).stat().st_size for p in originals)+sum(i.file_size for _,i in files.values()))
         container=Path(tempfile.mkdtemp(prefix="RT-",dir=directory.parent))
         backup,stage=container/"Sauvegarde",container/"Préparation incomplète"

@@ -8,6 +8,7 @@ import shutil
 import threading
 import time
 import zipfile
+import archives65 as az
 from pathlib import Path
 from http.client import IncompleteRead
 from urllib.error import URLError, HTTPError
@@ -78,7 +79,7 @@ class Manager:
             key="/".join(url.split("/")[3:5]).lower()
             folder=self.rt.preferences.get("folders",{}).get(key,str(self.rt.folder))
             self.items[url]=dict(id=os.urandom(16).hex(),folder=str(folder),pause=False,
-                cancel=False,launch=launch,state="En attente",scan="En attente",speed=0,received=0,total=0)
+                cancel=False,launch=launch,state="En attente",integrity="En attente",speed=0,received=0,total=0)
             try:self.persist()
             except OSError:
                 self.items.pop(url)
@@ -147,24 +148,54 @@ class Manager:
         saved=None
         digest=""
         message="Échec du transfert"
+        success=duplicate=removed=False
+        folder,proof,count=None,"",0
+        policy=az.options(rt.preferences,az.identify(url)[0].lower())
+        j["extract"]=policy["extract"]
+        def tick():self.checkpoint(j)
         try:
             for attempt in range(3):
                 self.checkpoint(j)
                 try:
                     path,digest=self.transfer(url,j)
-                    self.checkpoint(j)
-                    j.update(state="Analyse Defender",scan="Analyse en cours",speed=0)
-                    if not rt.scan_zip(path):
-                        j["scan"]="Non validée"
-                        raise rt.DownloadError("Analyse antivirus non validée")
-                    self.checkpoint(j)
+                    if path is None:
+                        folder,proof,count=j.pop("previous")
+                        folder=Path(folder)
+                        j["integrity"]="Dossier vérifié"
+                        message="Déjà extrait • fichiers vérifiés"
+                        success=duplicate=True
+                        break
+                    tick()
+                    j.update(state="Vérification de l’intégrité",integrity="En attente",speed=0)
+                    if j.get("expected") and not hmac.compare_digest(j["expected"],digest):
+                        raise rt.DownloadError("Empreinte SHA-256 incorrecte")
+                    az.inspect(path,tick)
+                    tick()
                     if rt.file_hash(path)!=digest:raise rt.DownloadError("Fichier modifié")
-                    j["scan"]="Validée"
-                    message="Terminé • SHA-256 vérifié" if j.get("expected") else "Terminé • sans empreinte publiée"
-                    saved=path
-                    rt.last_file=path
-                    if j["launch"] or rt.preferences.get("auto_open",False):
-                        rt.open_archive(path,message)
+                    j["integrity"]="CRC et SHA-256" if j.get("expected") else "CRC vérifié"
+                    if policy["extract"]:
+                        _,base=az.location(rt,j["folder"],url)
+                        existing=az.previous(rt,url,base,digest,tick)
+                        if existing:
+                            folder,proof,count=existing
+                            duplicate=True
+                        else:
+                            folder=az.destination(base,path)
+                            proof,count=az.extract(rt,path,digest,folder,j,tick)
+                        message="Déjà extrait" if duplicate else "Extraction terminée"
+                        j.update(state=message,speed=0)
+                        if not policy["keep_versions"] and not duplicate:
+                            try:az.retire(rt,url,folder,tick)
+                            except (OSError,az.Unsafe):message+=" • anciennes versions conservées"
+                        if policy["delete_zip"]:
+                            try:removed=az.delete_owned(rt,path,j,digest,folder,proof,tick)
+                            except (OSError,az.Unsafe):removed=False
+                            message+=" • ZIP supprimé" if removed else " • ZIP conservé"
+                        if not removed:saved=path
+                    else:
+                        saved=path
+                        message="Terminé • SHA-256 vérifié" if j.get("expected") else "Terminé • sans empreinte publiée"
+                    success=True
                     break
                 except (URLError,TimeoutError,ConnectionError,IncompleteRead) as exc:
                     delay=3*(attempt+1)
@@ -185,27 +216,46 @@ class Manager:
             return
         except Cancelled:message="Annulé"
         except rt.DownloadError as exc:message=str(exc)
+        except az.Unsafe as exc:message=str(exc)
         except HTTPError as exc:message=f"Échec HTTP {exc.code}"
         except (URLError,TimeoutError,ConnectionError,IncompleteRead):
             message="Échec réseau"
         except (OSError,ValueError,zipfile.BadZipFile):
             message="Erreur de fichier ou archive incompatible"
         except Exception:message="Transfert impossible"
+        if not success:
+            folder,proof,count=None,"",0
+            if message!="Annulé" and j["state"] in ("Extraction en cours","Validation des fichiers"):
+                message="Échec de l’extraction • "+message
+        if success and folder and policy["open_folder"] and not self.stop.is_set():
+            try:
+                if az.safe_path(folder).is_dir():rt.open_directory(folder)
+            except (OSError,az.Unsafe):message+=" • ouverture impossible"
+        elif saved and not folder and (j["launch"] or rt.preferences.get("auto_open",False)):
+            rt.open_archive(saved,message)
+        if saved:rt.last_file=saved
+        retained=j.get("archive","")
         with self.cv:
             try:self.remove_part(j)
             except OSError:rt.log("Fichier partiel inaccessible")
-            self.items.pop(url,None)
-            self.persist()
-            entry=[int(time.time()),message,str(saved or ""),digest,j["received"],j["scan"],j.get("bytes",0)]
+            entry=[int(time.time()),message,str(saved or ""),digest,j["received"],j.get("integrity","Non confirmée"),j.get("bytes",0),
+                   str(folder or ""),proof,count,retained if not removed else ""]
             rt.completed.pop(url,None)
             rt.completed[url]=entry
             while len(rt.completed)>500:rt.completed.pop(next(iter(rt.completed)))
             history=rt.preferences.setdefault("transfers",[])
             history.append([url,entry])
             history[:]=history[-2000:]
+            self.items.pop(url,None)
             rt.save_desktop_settings()
-        if rt.download_topic and message!="Annulé" and rt.preferences.get("notify" if saved else "notify_failure",False):
-            try:rt.notify(rt.download_topic,"Téléchargement terminé sur le PC." if saved else "Échec du téléchargement sur le PC.")
+            self.persist()
+        if not rt.download_topic or duplicate or message=="Annulé":return
+        if (policy["notify"] if success else rt.preferences.get("notify_failure",False)):
+            if success and folder:
+                text=az.confirmation(url,j["received"],count,removed,bool(j.get("bytes")))
+            elif success:text="Archive vérifiée sur le PC."
+            else:text="Échec du téléchargement sur le PC.\n"+message
+            try:rt.notify(rt.download_topic,text)
             except Exception:rt.log("Notification de transfert indisponible")
 
     def transfer(self,url,j):
@@ -213,21 +263,36 @@ class Manager:
         j["state"]="Vérification GitHub"
         size,expected=rt.metadata(url)
         if not 0<size<=rt.cap:raise rt.DownloadError("Taille hors limite")
-        dest=Path(j["folder"])
+        dest,base_folder=az.location(rt,j["folder"],url)
         dest.mkdir(parents=True,exist_ok=True)
         base=destination_name(url)
         tmp=self.part(j)
-        if tmp.is_symlink():raise rt.DownloadError("Fichier partiel non valide")
+        if az.linked(tmp) or tmp.exists() and tmp.stat().st_nlink!=1:raise rt.DownloadError("Fichier partiel non valide")
         if tmp.exists() and (not expected or j.get("expected")!=expected or tmp.stat().st_size>size):
             self.remove_part(j)
         current=tmp.stat().st_size if tmp.exists() else 0
         with self.cv:
             j.update(total=size,expected=expected,received=current)
             self.persist()
+        if j.get("extract") and expected:
+            prior=az.previous(rt,url,base_folder,expected,lambda:self.checkpoint(j))
+            if prior:
+                j.update(previous=(str(prior[0]),*prior[1:]),received=size)
+                return None,expected
+        if j.get("archive"):
+            staged=Path(j["archive"])
+            if staged.parent==dest and staged.is_file() and az.stamp(staged)==j.get("owned"):
+                digest=rt.file_hash(staged)
+                if digest==expected or (not expected and digest==j.get("digest") and staged.stat().st_size==size):
+                    j.update(received=size)
+                    return staged,digest
+            j.pop("owned",None)
+            j.pop("archive",None)
         if expected:
             existing=dest/(base+"-"+expected[7:19]+".zip")
             if existing.is_file() and not existing.is_symlink() and existing.stat().st_size==size and rt.file_hash(existing)==expected:
-                j.update(received=size)
+                az.stamp(existing)
+                j.update(received=size,archive=str(existing))
                 return existing,expected
         if shutil.disk_usage(dest).free<size-current+32*1024**2:raise rt.DownloadError("Espace disque insuffisant")
         if current<size:
@@ -254,14 +319,13 @@ class Manager:
                         j["speed"]=(j["received"]-current)/max(.05,time.monotonic()-started)
         if tmp.stat().st_size!=size:raise IncompleteRead(b"")
         self.checkpoint(j)
-        j.update(state="Vérification du ZIP",speed=0)
+        j.update(state="Vérification de l’intégrité",speed=0)
         digest=rt.file_hash(tmp)
-        if expected and not hmac.compare_digest(digest,expected):raise rt.DownloadError("Empreinte SHA-256 incorrecte")
-        with zipfile.ZipFile(tmp) as archive:
-            if not archive.infolist():raise rt.DownloadError("Archive vide")
         target=dest/(base+"-"+digest[7:19]+".zip")
         if target.exists():
             if target.is_file() and not target.is_symlink() and rt.file_hash(target)==digest:
+                az.stamp(target)
+                j["archive"]=str(target)
                 self.remove_part(j)
                 return target,digest
             target=dest/(base+"-"+os.urandom(8).hex()+".zip")
@@ -269,4 +333,6 @@ class Manager:
         if os.name=="nt":
             try:Path(str(target)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
             except OSError:pass
+        j.update(archive=str(target),owned=az.stamp(target),digest=digest)
+        with self.cv:self.persist()
         return target,digest

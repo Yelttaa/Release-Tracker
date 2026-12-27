@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QLabel,QHBoxLayo
     QMenu,QProgressBar,QTextBrowser,QTabWidget,QCheckBox,QGraphicsOpacityEffect,QInputDialog,
     QButtonGroup,QSizePolicy,QColorDialog,QSplitter)
 import model65 as model
+import archives65 as az
 from art65 import (Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,COLORS,INK,DIM,CARD,BG)
 
 PAGES=["Vue d’ensemble","Mes dépôts","Mises à jour","Téléchargements","Notifications",
@@ -668,7 +669,7 @@ class Window(QMainWindow):
             add("Couleur principale","Choisis une couleur claire sur le thème sombre.",button("Personnaliser",choose,None,"main"))
             add("Menu compact","Afficher uniquement les icônes du menu.",Switch(not self.expanded,lambda v:self.toggle_side(),self.accent))
         elif page==2:
-            toggle("notify","Fin de téléchargement","Recevoir une confirmation privée sur l’iPhone.")
+            toggle("notify","Fin de téléchargement","Recevoir une confirmation privée sur l’iPhone.",True)
             toggle("notify_failure","Échec de transfert","Prévenir sur ntfy sans nom de fichier.")
             add("Conservation de l’historique","Durée de conservation locale des alertes.",
                 combo(["30 jours","60 jours","90 jours"],str(self.cfg.get("retention",60))+" jours",lambda s:store("retention",int(s.split()[0]))))
@@ -676,7 +677,12 @@ class Window(QMainWindow):
         elif page==3:
             number("parallel","Transferts simultanés","De 1 à 4. Les transferts actifs se terminent.",1,4,2)
             number("bandwidth","Limite globale en Mo/s","0 pour ne pas imposer de limite.",0,500,0)
-            toggle("auto_open","Ouverture des ZIP locaux","Seulement après analyse Defender. Les commandes signées du téléphone gardent leur action.")
+            toggle("extract","Extraction automatique","Décompresser les ZIP vérifiés dans un dossier par dépôt et version.",True)
+            toggle("delete_zip","Supprimer le ZIP après réussite","Uniquement les archives gérées, après validation des fichiers.",True)
+            toggle("open_folder","Ouvrir le dossier extrait","Afficher les fichiers dans l’Explorateur sans les lancer.",True)
+            toggle("notify","Confirmation sur iPhone","Un message par transfert terminé.",True)
+            toggle("keep_versions","Garder les versions précédentes","Sinon, déplacer les anciennes versions intactes dans _Archives.",True)
+            toggle("auto_open","Ouvrir le ZIP sans extraction","Uniquement si l’extraction automatique est désactivée.")
             add("Dossiers personnalisés","Configurer la destination dans le menu du dépôt.",button("Dépôts",lambda:self.navigate(1),"folder"))
         elif page==4:
             exists=not self.demo and self.rt.dispatch_file.is_file()
@@ -696,7 +702,7 @@ class Window(QMainWindow):
             add("Validation obligatoire","Aucune exécution automatique de programme téléchargé.",badge("Active",self.accent))
         elif page==7:
             add("Intégrité","Taille, structure de l’archive et SHA-256 lorsque GitHub le fournit.",badge("Active",self.accent))
-            add("Windows Defender","Une analyse non validée bloque l’ouverture.",badge("Obligatoire",self.accent))
+            add("Extraction isolée","Contrôle des chemins, du volume et des fichiers avant publication.",badge("Active",self.accent))
             add("Profil local","Chiffrement DPAPI lié à la session Windows.",badge("Simulation" if self.demo else "DPAPI",self.accent))
         elif page==8:
             issues=[] if self.demo else self.rt.diagnostics(self.rows,self.stamp,time.time())
@@ -918,6 +924,7 @@ class Window(QMainWindow):
             ("copy","Copier le lien",lambda:QApplication.clipboard().setText(url)),
             ("star","Retirer des favoris" if star else "Ajouter aux favoris",lambda:self.edit([row],"star2")),
             ("tag","Nom et catégorie",lambda:self.customize(row)),
+            ("box","Extraction des ZIP",lambda:self.archive_settings(row)),
             ("folder","Dossier des téléchargements",lambda:self.folder(row,False)),
             ("bell","Notifications",lambda:self.rules(row)),
             ("device","Associer un dossier installé",lambda:self.folder(row,True)),
@@ -1052,7 +1059,7 @@ class Window(QMainWindow):
         for url,size in files:
             if self.demo:
                 if url not in self.sim:
-                    self.sim[url]=dict(total=size or 0,received=0,speed=0,state="En attente",scan="En attente")
+                    self.sim[url]=dict(total=size or 0,received=0,speed=0,state="En attente",integrity="En attente")
                     count+=1
             elif self.rt.enqueue(url,False).startswith("ZIP ajouté"):count+=1
         self.tab(0)
@@ -1131,7 +1138,7 @@ class Window(QMainWindow):
                     url=asset.get("browser_download_url")
                     size=asset.get("size")
                     fill(assets,i,[asset["name"],size_text(size),asset.get("download_count","—"),""])
-                    if self.rt.safe_archive(name,url):
+                    if self.rt.safe_archive(name,url) and size and size<=self.rt.cap:
                         choices.append([url,size])
                         assets.setCellWidget(i,3,button("Télécharger",lambda u=url,n=size:(dlg.accept(),self.enqueue_files([(u,n)])),"down"))
                 selected[:]=[[name,star,True,dict(archives=choices,tag=record["tag_name"])]]
@@ -1185,6 +1192,37 @@ class Window(QMainWindow):
         v.addWidget(button("Enregistrer",dlg.accept,"check","main"))
         if dlg.exec():
             self.edit([row],f"prefs2:{int(not enabled.isChecked())},{hours[0].value()},{hours[1].value()},{priority.currentIndex()},{int(translate.isChecked())}")
+
+    def archive_settings(self,row):
+        key=row[0].lower()
+        dialog,v=self.dialog("Extraction des ZIP",490)
+        v.addWidget(text(self.alias(row[0]),14,self.accent,True))
+        rules=self.cfg.get("archive_rules",{})
+        use_defaults=QCheckBox("Utiliser les paramètres généraux")
+        use_defaults.setChecked(key not in rules)
+        v.addWidget(use_defaults)
+        changes=az.options(self.cfg,key)
+        fields=[]
+        for name,label in [("extract","Extraction automatique"),("delete_zip","Supprimer le ZIP après validation"),
+                           ("open_folder","Ouvrir le dossier extrait"),("notify","Confirmation sur iPhone"),
+                           ("keep_versions","Garder les versions précédentes")]:
+            bar,h=line(True)
+            h.addWidget(text(label),1)
+            toggle=Switch(changes[name],lambda value,k=name:changes.update({k:value}),self.accent)
+            fields.append(toggle)
+            h.addWidget(toggle)
+            v.addWidget(bar)
+        def enabled():
+            for field in fields:field.setEnabled(not use_defaults.isChecked())
+        use_defaults.toggled.connect(enabled)
+        enabled()
+        v.addWidget(button("Enregistrer",dialog.accept,"check","main"))
+        if dialog.exec():
+            rules=self.cfg.setdefault("archive_rules",{})
+            if use_defaults.isChecked():rules.pop(key,None)
+            else:rules[key]=changes
+            self.save()
+            self.say("Options appliquées aux prochains transferts.")
 
     def folder(self,row,installation):
         if self.demo:return self.say("Les dossiers personnels restent inaccessibles dans l’aperçu.")
@@ -1249,15 +1287,29 @@ class Window(QMainWindow):
             self.last_animation=now
             for u,j in list(jobs.items())[:self.cfg.get("parallel",2)]:
                 if j["state"]=="En pause":continue
-                speed=min(850000,int(self.cfg.get("bandwidth",0)*1048576) or 850000)
-                j.update(state="En cours",speed=speed,received=j["received"]+int(elapsed*speed))
-                if j["received"]>=j["total"]:
-                    self.past[u]=[int(time.time()),"Simulation","",None,j["total"],"Simulée"]
-                    self.sim.pop(u,None)
+                speed=min(3000000,int(self.cfg.get("bandwidth",0)*1048576) or 3000000)
+                if j["received"]<j["total"]:
+                    j.update(state="En cours",speed=speed,received=min(j["total"],j["received"]+int(elapsed*speed)))
+                    continue
+                j.setdefault("finish",now)
+                if now-j["finish"]<1.6:
+                    j.update(state="Vérification de l’intégrité",speed=0)
+                    continue
+                if az.options(self.cfg,az.identify(u)[0].lower())["extract"] and now-j["finish"]<4.8:
+                    j.update(state="Extraction en cours",expanded=j["total"]*2,
+                             unpacked=int(j["total"]*2*(now-j["finish"]-1.6)/3.2))
+                    continue
+                self.past[u]=[int(time.time()),"Extraction simulée" if "expanded" in j else "Simulation",
+                              "",None,j["total"],"Simulation",j["total"],"simulation"]
+                self.sim.pop(u,None)
+
     def draw_jobs(self):
         jobs=self.jobs()
         mode=self.transfer_tab
         history=list(self.cfg.get("transfers",[])) or list(self.past.copy().items())
+        if mode==0 and self.job_signature and self.job_signature[1] and not jobs and history:
+            self.transfer_tab=1
+            return self.navigate(3)
         options=[r for r in self.rows if model.archive_options(self.rt,r)]
         signature=(mode,tuple((url,j["state"]) for url,j in jobs.items()),len(history),len(options))
         if self.job_signature!=signature:
@@ -1299,9 +1351,16 @@ class Window(QMainWindow):
                     card.col.addWidget(bar)
                     if mode:
                         h.addWidget(text(self.rt.date_text(item[0],"%d/%m  %H:%M"),12,DIM))
-                        if item[2]:h.addWidget(button("Dossier",lambda p=item[2]:self.destination(Path(p).parent),"folder"))
-                        card.col.addWidget(text(compact(item[1],50)+"   •   "+size_text(item[4] if len(item)>4 else None)
-                            +"   •   Defender : "+(item[5] if len(item)>5 else "Inconnu"),12,self.accent if item[2] else DIM))
+                        extracted=item[7] if len(item)>7 else ""
+                        archive=item[2] or (item[10] if len(item)>10 else "")
+                        if extracted or archive:
+                            dest=extracted or str(Path(archive).parent)
+                            h.addWidget(button("Ouvrir le dossier",lambda p=dest:self.destination(p),"folder"))
+                        verified=item[5] if len(item)>5 and item[5] in ("CRC vérifié","CRC et SHA-256","Dossier vérifié") else ""
+                        msg="   •   ".join(filter(None,[item[1],size_text(item[4] if len(item)>4 else None),verified]))
+                        result=text(msg,12,self.accent if item[2] or extracted else DIM)
+                        result.setWordWrap(True)
+                        card.col.addWidget(result)
                     else:
                         paused=item["state"]=="En pause"
                         h.addWidget(badge(item["state"],COLORS["orange"] if paused else self.accent))
@@ -1326,11 +1385,17 @@ class Window(QMainWindow):
         for url,(progress,detail) in self.job_views.items():
             j=jobs[url]
             total,done=j["total"],j["received"]
+            if j["state"]=="Extraction en cours":
+                total,done=j["expanded"],j["unpacked"]
+                pct=min(100,100*done//max(1,total))
+                progress.setValue(pct)
+                detail.setText(f"{pct} %    •    {size_text(done)} / {size_text(total)} décompressés")
+                continue
             speed=j["speed"] if j["state"]=="En cours" else 0
             pct=min(100,100*done//max(1,total))
             progress.setValue(pct)
             eta=f"{max(0,int((total-done)/speed))} s" if speed else "—"
-            detail.setText(f"{pct} %    •    {size_text(done)} / {size_text(total)}    •    {speed/1048576:.1f} Mo/s    •    Temps restant {eta}    •    Defender : {j['scan']}")
+            detail.setText(f"{pct} %    •    {size_text(done)} / {size_text(total)}    •    {speed/1048576:.1f} Mo/s    •    Temps restant {eta}")
 
     def mark_all(self):
         self.read={a[0] for a in self.alerts}
@@ -1473,7 +1538,7 @@ class Window(QMainWindow):
         dlg,v=self.dialog(compact(title,40),590)
         dlg.resize(605,min(300+min(324,len(body)//2),self.height()-36))
         v.addWidget(text(category+"   ·   "+self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),13,DIM))
-        note=text(body.replace("\n"+link,"") if link else body,14)
+        note=text(body.replace("\n🔗 Publication GitHub","").replace("\n"+link,"") if link else body,14)
         note.setTextFormat(Qt.PlainText)
         note.setAlignment(Qt.AlignLeft|Qt.AlignTop)
         note.setWordWrap(True)
@@ -1538,10 +1603,11 @@ class Window(QMainWindow):
         self.canvas.addWidget(scroll(body),1)
         percent,top=model.totals(self.rows,self.period)
         entries=[r for _,r in (self.cfg.get("transfers",[]) or list(self.past.copy().items())) if
-                 time.time()-r[0]<self.period*86400 and r[2]]
+                 time.time()-r[0]<self.period*86400 and (r[2] or len(r)>7 and r[7])
+                 and (len(r)<=6 or r[6]>0)]
         volumes=[r[6] if len(r)>6 else r[4] if self.demo else None for r in entries]
         values=[("Contrôles réussis",f"{percent:.2f} %" if percent is not None else "—","ok"),
-                ("ZIP enregistrés",len(entries) if entries or self.demo else "—","down"),
+                ("Téléchargements",len(entries) if entries or self.demo else "—","down"),
                 ("Volume transféré",size_text(sum(volumes)) if volumes and None not in volumes else "—","box")]
         bar,h=line(True,14)
         for name,value,key in values:
@@ -1625,7 +1691,9 @@ class Window(QMainWindow):
         source=self.cfg.get("installations",{}).get(key)
         if self.demo:return self.plan(row,None,[["version.json","Conflit"],["ressources/notice.txt","Identique"],["guide.txt","Nouveau"]])
         if not source:return self.folder(row,True)
-        choices=[u for u,n in model.archive_options(self.rt,row) if len(self.past.get(u,[]))>=4 and self.past[u][2]]
+        def usable(entry):
+            return len(entry)>=4 and (entry[2] or (len(entry)>8 and entry[7] and entry[8]))
+        choices=[u for u,n in model.archive_options(self.rt,row) if usable(self.past.get(u,[]))]
         if not choices:return self.say("Télécharge d’abord une archive vérifiée de cette version.")
         url=choices[0]
         if len(choices)>1:
@@ -1634,9 +1702,9 @@ class Window(QMainWindow):
             if not ok:return
             url=choices[labels.index(choice)]
         entry=self.past[url]
-        args=(Path(source),Path(entry[2]),tag,entry[3])
+        args=(Path(source),Path(entry[2] or entry[7]),tag,entry[3],None if entry[2] else entry[8])
         self.say("Comparaison des fichiers en cours…")
-        self.submit("plan",lambda:self.rt.preview_files(*args),lambda files:self.plan(row,args,files))
+        self.submit("plan",lambda:az.use_verified(self.rt,self.rt.preview_files,*args),lambda files:self.plan(row,args,files))
 
     def plan(self,row,args,files):
         dlg,v=self.dialog("Avant installation",670)
@@ -1671,7 +1739,7 @@ class Window(QMainWindow):
                 self.associate_copy(name,stage,meta["tag"])
         approved={n for n,action in files if action!="Nouveau"}
         self.say("Sauvegarde et préparation de la copie…")
-        self.submit("installation",lambda:self.rt.prepare_update(*args,approved=approved),ready)
+        self.submit("installation",lambda:az.use_verified(self.rt,self.rt.prepare_update,*args,approved=approved),ready)
 
     def associate_copy(self,name,directory,version):
         self.cfg.setdefault("installations",{})[name.lower()]=str(directory)
