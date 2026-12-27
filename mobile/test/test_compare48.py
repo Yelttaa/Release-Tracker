@@ -1,6 +1,11 @@
 from pathlib import Path
 import sys
 import unittest
+import hashlib
+import io
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import compare48 as report
@@ -8,6 +13,16 @@ from migration7 import reconcile
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_protected_catalogue_collected_without_write(self):
+        def opened(url,timeout):
+            channel=url.split("/")[3]
+            tag=hashlib.sha256(b"catalogue").hexdigest()[:24]
+            event=dict(event="message",topic=channel,message="list1|"+tag+"|0|1|catalogue")
+            return io.BytesIO(json.dumps(event).encode())
+        local=SimpleNamespace(load_profile=lambda:("fixture",False),decode_list=lambda *args:(100,[]))
+        with patch.dict(sys.modules,{"Receiver":local}), patch.object(report,"build_opener",return_value=SimpleNamespace(open=opened)):
+            self.assertEqual(list(report.snapshots()),[(100,[])])
+
     def test_exact_48h_slots_and_incomplete_catalogue(self):
         data=dict(start=report.SLOT-37000,end=97*report.SLOT-37000,initial={"demo/a":[],"demo/b":[]})
         slots=report.slots(data,data["end"]+3600000)

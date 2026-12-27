@@ -210,6 +210,55 @@ class WindowsTests(unittest.TestCase):
             self.assertTrue(self.agent.valid_folder(job))
             launch.assert_called_once()
 
+    def test_title_and_zip_match_canonical_repository_and_version(self):
+        self.agent.delete = False
+        self.api.resolve = lambda cmd: ("https://github.com/demo/Atlas/releases/download/v1/download.zip", self.api.digest)
+        self.agent.can_open = True
+        with patch.object(windows.os, "startfile", create=True) as launch:
+            job = self.start()
+            directory = self.root / "files" / "Atlas - v1"
+            self.assertEqual(self.agent.folder(job), directory)
+            self.assertTrue(directory.is_dir())
+            self.assertEqual((self.root / "files" / "Atlas - v1.zip").read_bytes(), self.api.data)
+            self.assertEqual(job["command"]["file"], "download.zip")
+            launch.assert_called_once_with(str(directory))
+        self.agent.db.close()
+        self.agent = self.create()
+        self.assertTrue(self.agent.valid_folder(self.agent.jobs[job["id"]]))
+
+    def test_conflicting_titles_are_kept_intact(self):
+        parent = self.root / "files"
+        parent.mkdir()
+        (parent/"atlas - v1").mkdir()
+        other = parent/"atlas - v1 (2).zip"
+        other.write_bytes(b"existing")
+        job = self.start()
+        self.assertEqual(self.agent.folder(job).name, "atlas - v1 (3)")
+        self.assertTrue(self.agent.valid_folder(job))
+        self.assertEqual(other.read_bytes(), b"existing")
+
+    def test_old_transfer_uses_unchanged_folder(self):
+        job = dict(id=self.cmd["id"], command=self.cmd)
+        self.assertEqual(self.agent.folder(job), self.root / "files" / job["id"] / "contenu")
+
+    def test_suspicious_version_cannot_change_target_directory(self):
+        for tag in ("../escape", ".", "..", "a:b", "a\\\\b", "a\u202eb"):
+            with self.assertRaises(ValueError):
+                self.agent.accept(dict(self.cmd, tag=tag))
+        self.assertEqual(self.agent.jobs,{})
+
+    def test_new_attempt_keeps_interrupted_zip(self):
+        self.api.failure = "wrong"
+        job = self.start()
+        partial = self.root / "files" / "atlas - v1.zip"
+        self.assertEqual(partial.stat().st_size,19)
+        self.api.failure = None
+        retry = dict(self.cmd, id=str(uuid.uuid4()), target=job["id"], kind="retry")
+        self.assertTrue(self.agent.accept(retry))
+        self.assertEqual(self.start()["state"],"done")
+        self.assertEqual(self.agent.folder(job).name, "atlas - v1 (2)")
+        self.assertEqual(partial.stat().st_size,19)
+
     def assert_failed(self):
         job = self.start()
         self.assertEqual(job["state"], "error")

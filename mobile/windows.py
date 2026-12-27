@@ -105,6 +105,10 @@ class Transport:
         digest = asset.get("digest")
         if digest:
             require(re.fullmatch("sha256:[0-9a-f]{64}", digest))
+        # Reprendre la casse du nom public uniquement si le dépôt est bien le même.
+        published = urlsplit(meta.get("html_url") or "").path.split("/")
+        if len(published) >= 3 and "/".join(published[1:3]).lower() == repo:
+            repo = "/".join(published[1:3])
         return "https://github.com/" + repo + "/releases/download/" + tag + "/" + c["file"], digest
 
     def stream(self, url, offset=0):
@@ -150,8 +154,42 @@ class Agent:
         with path.open("rb") as f:
             return hashlib.file_digest(f, "sha256").hexdigest()
 
+    @staticmethod
+    def title(job):
+        cmd = job["command"]
+        name = validate_repo(cmd["repo"]).split("/")[1]
+        name = job.get("display_name", name)
+        require(name.isascii() and name.lower() == cmd["repo"].split("/")[1])
+        tag = cmd["tag"]
+        require(re.fullmatch(r"[\w.+-]{1,90}", tag, re.ASCII) and tag not in (".", ".."))
+        index = job.get("copy", 1)
+        require(type(index) is int and 1 <= index <= 1000)
+        suffix = "" if index == 1 else f" ({index})"
+        # Laisser de la place aux éléments internes de l’archive et au suffixe .zip.
+        def compact(value):
+            if len(value) > 54:
+                value = value[:42] + "-" + hashlib.sha256(value.encode()).hexdigest()[:10]
+            return archive.slug(value)
+        return archive.component(f"{compact(name)} - {compact(tag)}{suffix}")
+
     def folder(self, job):
+        require(ORDER.fullmatch(job["id"]))
+        if job.get("layout") == 2:
+            return archive.safe_path(self.root / "files" / self.title(job))
         return archive.safe_path(self.root / "files" / job["id"] / "contenu")
+
+    def assign_title(self, job):
+        pending = {self.title(j).casefold() for j in self.jobs.values()
+                   if j.get("layout") == 2 and j["state"] != "cancelled" and j["id"] != job["id"]}
+        for number in range(1,1001):
+            attempt = dict(job, layout=2, copy=number)
+            folder = self.folder(attempt)
+            if folder.name.casefold() in pending or folder.exists():
+                continue
+            if not (folder.parent / (folder.name + ".zip")).exists():
+                job.update(layout=2, copy=number)
+                return
+        raise ValueError("Aucun nom disponible")
 
     def valid_folder(self, job):
         try:
@@ -192,6 +230,7 @@ class Agent:
             require(not any(j["command"]["release"] == c["release"] and j["state"] != "cancelled"
                             for j in self.jobs.values()))
             job = dict(id=ident, command=c, state="queued", bytes=0, seq=1, speed=0)
+            self.assign_title(job)
             with self.db:
                 self.db.execute("INSERT INTO operations VALUES(?,1,?)", (ident, json.dumps(job)))
             self.jobs[ident] = job
@@ -216,6 +255,7 @@ class Agent:
             return True
         if op == "retry":
             require(j["state"] == "error" and not self.folder(j).exists())
+            self.assign_title(j)
             self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, count=0)
         elif op == "cancel":
             require(j["state"] in ("running", "queued", "paused", "checking"))
@@ -248,7 +288,13 @@ class Agent:
         require(not folder.exists())
         archive.free_space(folder.parent, c["total"])
         url, reference = self.api.resolve(c)
-        path = folder.parent / (uuid.uuid4().hex + ".zip")
+        if j.get("layout") == 2:
+            parts = urlsplit(url).path.split("/")
+            if len(parts) >= 3 and parts[2].isascii() and "/".join(parts[1:3]).lower() == c["repo"]:
+                self.update(j, display_name=parts[2])
+                folder = self.folder(j)
+                require(not folder.exists())
+        path = archive.safe_path(folder.parent / (self.title(j) + ".zip"))
         def tick():
             while j["state"] == "paused":
                 time.sleep(.1)
@@ -334,7 +380,7 @@ class Agent:
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in self.approved.items()])
         with self.lock:
-            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started", "partial", "identity")}
+            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started", "partial", "identity", "layout", "copy", "display_name")}
                        for key in list(self.dirty)[:24]]
         if self.ack:
             fields.update(ack=self.ack[0], accepted=self.ack[1])
