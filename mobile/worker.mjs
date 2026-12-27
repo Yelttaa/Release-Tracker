@@ -74,7 +74,7 @@ export class PrivateRelay extends DurableObject{
       return db.s.repos.filter(r=>r.active)
     })
     if(!repos)return
-    let failures=0
+    let failures=0,reason=''
     const results=[]
     for(let i=0;i<repos.length;i+=4){
       await Promise.all(repos.slice(i,i+4).map(async r=>{
@@ -82,7 +82,7 @@ export class PrivateRelay extends DurableObject{
           const data=await scanSource(r.owner+'/'+r.slug)
           const avatar=r.avatar||await ownerId(r.owner).catch(()=>null)
           results.push({id:r.id,avatar,data})
-        }catch{failures++}
+        }catch(e){failures++;reason=e.status?' · HTTP '+e.status:' · réseau'}
       }))
     }
     this.update((db,now)=>{
@@ -96,7 +96,7 @@ export class PrivateRelay extends DurableObject{
       }
       s.next=(Math.floor(now/intervals)+1)*intervals
       if(!failures&&repos.length)s.last=now
-      s.monitor=failures?'Sources indisponibles · '+failures:repos.length?'Active':'Aucun dépôt'
+      s.monitor=failures?'Sources indisponibles · '+failures+reason:repos.length?'Active':'Aucun dépôt'
       db.scanning=0
     })
   }

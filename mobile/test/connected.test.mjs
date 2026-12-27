@@ -86,6 +86,7 @@ test('Agent Python et relais HTTP • vrai ZIP, pause, reprise, extraction et re
   let origin
   const srv=createServer(async(req,res)=>{
     try{
+      assert.equal(req.headers['user-agent'],'Release-Tracker-Mobile')
       const data=await decode(new Request(origin+req.url,{method:req.method,headers:req.headers,body:req,duplex:'half'}),origin)
       const db=labtest.db()
       const result=route(db,data,labtest.env,Date.now())
@@ -199,4 +200,17 @@ test('QR en mémoire avec code à usage unique et sans identifiant permanent',as
   t.advance(120000)
   assert.throws(()=>t.act('pc','',true),/réservée/)
   assert.throws(()=>route(t.db(),{path:'/api/join',body:{pin}},t.env,Date.now()+121000),/expiré/)
+})
+
+test('Import initial réservé au PC, silencieux et sans écrasement ultérieur',()=>{
+  const t=lab()
+  const row={id:325,tag_name:'v3.2.5',body:'Essai',published_at:new Date(Date.now()-60000).toISOString(),
+    assets:[{id:324,name:'test.zip',size:1200}]}
+  assert.throws(()=>t.act('bootstrap','',row))
+  const first=t.pc({sources:[{repo:'demo/atlas',bootstrap:[row]}]})
+  assert.equal(first.sources[0].pending[0].id,'gh-325')
+  assert.equal(t.state().repos[0].tag,'v3.2.5')
+  assert.equal(t.state().notices.length,0)
+  t.pc({sources:[{repo:'demo/atlas',bootstrap:[{...row,id:456,tag_name:'v4.5.6'}]}]})
+  assert.equal(t.state().repos[0].tag,'v3.2.5')
 })

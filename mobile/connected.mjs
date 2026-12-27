@@ -64,7 +64,7 @@ function addSource(s,repo){
 }
 // La liste du PC initialise le profil. Ensuite les modifications mobiles font autorité.
 // Une version installée provient uniquement d’une observation locale explicite.
-function syncSources(s,items){
+function syncSources(s,items,now){
   need(Array.isArray(items)&&items.length<=20)
   for(const item of items){
     need(plain(item)&&typeof item.repo==='string'&&namePattern.test(item.repo))
@@ -72,6 +72,15 @@ function syncSources(s,items){
     if(!r){
       r=addSource(s,item.repo)
       r.star=item.star===true
+    }
+    // Amorçage en lecture seule par le PC associé, uniquement pour une liste encore vide.
+    if(!r.releases.length&&r.active&&Array.isArray(item.bootstrap)&&item.bootstrap.length){
+      const entries=item.bootstrap.slice(0,4)
+      need(entries.every(x=>plain(x)&&Number.isSafeInteger(x.id)&&typeof x.tag_name==='string'&&
+        typeof x.body==='string'&&x.body.length<=5000&&Array.isArray(x.assets)&&x.assets.length<=1&&
+        x.assets.every(a=>plain(a)&&typeof a.name==='string'&&Number.isSafeInteger(a.id))))
+      mergeFeed(s,r,entries,now)
+      if(r.releases.length&&!s.last)s.monitor='Import initial du PC'
     }
     if(Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
     if(Array.isArray(item.translations))for(const t of item.translations.slice(0,4)){
@@ -112,7 +121,7 @@ export async function scanSource(repo,send=fetch){
   const res=await send('https://api.github.com/repos/'+repo+'/releases?per_page=4',{
     headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile'},
     redirect:'error',signal:AbortSignal.timeout(9000)})
-  if(!res.ok)throw new Problem('Source indisponible',503)
+  if(!res.ok)throw new Problem('Source indisponible',res.status)
   const list=await res.json()
   need(Array.isArray(list))
   return list.filter(item=>item&&!item.draft).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))
@@ -140,7 +149,7 @@ function report(s,x,now){
 function exchange(s,b,now){
   s.seen=now;s.pc=true
   if(b.sources){
-    syncSources(s,b.sources)
+    syncSources(s,b.sources,now)
     s.machine=short(b.machine,48)?b.machine:'PC Windows'
     s.version=short(b.version,32)?b.version:null
     s.synced=now

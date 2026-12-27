@@ -82,7 +82,8 @@ class Transport:
     def send(self, **body):
         data = dict(body, stamp=time.time_ns() // 1000000, nonce=str(uuid.uuid4()))
         req = Request(self.origin + "/api/pc", data=json.dumps(data).encode(), headers={
-            "Content-Type": "application/json", "Authorization": "Bearer " + self.credential})
+            "Content-Type": "application/json", "User-Agent": "Release-Tracker-Mobile",
+            "Authorization": "Bearer " + self.credential})
         with build_opener(NoRedirect()).open(req, timeout=12) as response:
             return json.loads(response.read(1024 * 1024))
 
@@ -107,7 +108,8 @@ class Transport:
 
     def stream(self, url):
         require(urlsplit(url).netloc == "github.com" and urlsplit(url).scheme == "https")
-        return build_opener(AssetRedirect()).open(url, timeout=20)
+        req = Request(url, headers={"User-Agent": "Release-Tracker-Mobile"})
+        return build_opener(AssetRedirect()).open(req, timeout=20)
 
 
 class Cancelled(Exception):
