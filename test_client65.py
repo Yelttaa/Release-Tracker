@@ -84,6 +84,40 @@ class Client(unittest.TestCase):
         rt.startup.assert_called_with(None)
         rt.build_opener.assert_not_called()
 
+    def test_startup_switch_confirmation_after_navigation(self):
+        panel=self.panel()
+        pending=[]
+        def defer(key,work,done):
+            self.assertEqual(key,"startup")
+            panel.pending.add(key)
+            pending.append((work,done))
+        def finish():
+            work,done=pending.pop()
+            panel.pending.remove("startup")
+            done(work())
+        with patch.object(panel,"submit",side_effect=defer):
+            panel.settings(0)
+            panel.settings(1)
+            panel.settings(0)
+            self.assertEqual(len(pending),1)
+            switch,caption=panel.startup_widgets
+            self.assertFalse(switch.isEnabled())
+            finish()
+            self.assertTrue(switch.isEnabled())
+            rt.startup.return_value=True
+            switch.click()
+            self.assertFalse(switch.isChecked())
+            finish()
+            self.assertTrue(switch.isChecked())
+            self.assertTrue(panel.cfg["startup"])
+            rt.startup.side_effect=OSError()
+            switch.click()
+            finish()
+            self.assertTrue(switch.isHidden())
+            self.assertIn("non confirmé",caption.text())
+            self.assertTrue(panel.cfg["startup"])
+            self.assertEqual([c.args[0] for c in rt.startup.call_args_list],[None,True,False])
+
     def test_windows_notification_actions_and_queue(self):
         from PySide6.QtWidgets import QAbstractButton
         from test_tracker import release

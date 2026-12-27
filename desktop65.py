@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 from concurrent.futures import ThreadPoolExecutor
-from PySide6.QtCore import (Qt, QTimer, QSize, QByteArray, QEasingCurve, QPropertyAnimation,
+from PySide6.QtCore import (Qt, QTimer, QSize, QByteArray, QEasingCurve, QPropertyAnimation, QSignalBlocker,
                             QLocale, QLibraryInfo, QTranslator, QSettings, QStandardPaths)
 from PySide6.QtGui import (QColor, QPixmap, QKeySequence, QShortcut)
 from PySide6.QtWidgets import (QApplication,QMainWindow,QLabel,QVBoxLayout,
@@ -608,6 +608,34 @@ class Window(QMainWindow):
         self.settings_page=index
         self.navigate(8)
 
+    def check_startup(self,value=None):
+        switch,caption=self.startup_widgets
+        switch.setEnabled(False)
+        caption.setText("Vérification du démarrage avec Windows…")
+        if value is not None:
+            with QSignalBlocker(switch):switch.setChecked(not value)
+        if "startup" in self.pending:return
+
+        def verify():
+            try:return self.rt.startup(value)
+            except (OSError,ValueError):return None
+
+        def display(confirmed):
+            if confirmed is not None and value is not None:
+                self.cfg["startup"]=confirmed
+                self.save()
+            switch,caption=self.startup_widgets
+            if not isValid(switch) or not isValid(caption):return
+            if confirmed is None:
+                switch.hide()
+                caption.setText("Démarrage non confirmé. Vérifie les applications de démarrage dans Windows avant de réessayer.")
+                return
+            with QSignalBlocker(switch):switch.setChecked(confirmed)
+            switch.setEnabled(True)
+            caption.setText("Lancer le suivi à l’ouverture de session.")
+
+        self.submit("startup",verify,display)
+
     def preferences(self):
         layout,h=line(True,15)
         self.canvas.addWidget(layout,1)
@@ -635,12 +663,12 @@ class Window(QMainWindow):
             b.addWidget(control)
             card.col.addWidget(bar)
             area.addWidget(card)
+            return caption
         def store(key,value):
             self.cfg[key]=value
             self.save()
         def toggle(key,title,hint,default=False):
             def action(value):
-                if not self.demo and key=="startup":self.rt.startup(value)
                 if not self.demo and key=="auto_update":
                     flag=self.rt.root/"no-update"
                     if value:flag.unlink(missing_ok=True)
@@ -659,7 +687,12 @@ class Window(QMainWindow):
             field.valueChanged.connect(lambda value:store(key,value))
             add(title,hint,field)
         if page==0:
-            toggle("startup","Démarrage avec Windows","Lancer le suivi à l’ouverture de session.",True if self.demo else self.rt.startup(None))
+            if self.demo:
+                toggle("startup","Démarrage avec Windows","Lancer le suivi à l’ouverture de session.",True)
+            else:
+                switch=Switch(False,self.check_startup,self.accent)
+                self.startup_widgets=(switch,add("Démarrage avec Windows","",switch))
+                self.check_startup()
             toggle("background","Démarrage réduit","Rester dans la zone de notification au démarrage.",True)
             toggle("minimize","Réduire près de l’horloge","La croix masque toujours la fenêtre. Seul Quitter arrête le suivi.",True)
             add("Préférences sans secrets","Le profil, les noms et les chemins restent sur le PC.",

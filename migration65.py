@@ -28,7 +28,7 @@ class Startup:
     def __init__(self,rt):
         self.rt=rt
 
-    def read(self):
+    def _local(self):
         import winreg
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER,self.rt.RUN,0,winreg.KEY_READ) as key:
@@ -37,13 +37,61 @@ class Startup:
                 return value
         except FileNotFoundError:return None
 
-    def change(self,expected,desired):
-        if self.read()!=expected:raise ValueError("Le démarrage a changé pendant l’opération")
-        if expected==desired:return
+    def _confirm(self,value):
+        # A local read can see an entry that Windows cannot see at sign-in.
+        # Query only this user's Run via the system provider. Never log the command.
+        probe=r"""
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$key = @{hDefKey=[uint32]2147483651; sSubKeyName=$sid+'\'+$env:RT_RUN_KEY}
+if ($env:RT_RUN_ABSENT -eq '1') {
+    $result = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName EnumValues -Arguments $key
+    if ($result.ReturnValue -eq 0 -and $result.sNames -notcontains $env:RT_RUN_NAME) { exit 0 }
+} else {
+    $key.sValueName = $env:RT_RUN_NAME
+    $result = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments $key
+    if ($result.ReturnValue -eq 0 -and [string]::Equals($result.sValue,$env:RT_RUN_VALUE,[StringComparison]::Ordinal)) { exit 0 }
+}
+exit 1
+"""
+        system=Path(os.environ["SystemRoot"])/"System32"
+        shell=system/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+        env={k:os.environ[k] for k in ("SystemRoot","WINDIR","TEMP","TMP","USERPROFILE") if k in os.environ}
+        env.update(PATH=str(system),PSModulePath=str(shell.parent/"Modules"),
+                   RT_RUN_KEY=self.rt.RUN,RT_RUN_NAME=self.rt.NAME,
+                   RT_RUN_ABSENT=str(int(value is None)),RT_RUN_VALUE=value or "")
+        try:
+            result=subprocess.run([str(shell),"-NoProfile","-NonInteractive","-Command",probe],
+                env=env,cwd=system,timeout=8,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise OSError("Vérification du démarrage trop longue") from None
+        if result.returncode:raise OSError("Entrée de démarrage non confirmée par Windows")
+
+    def read(self):
+        value=self._local()
+        self._confirm(value)
+        return value
+
+    def _replace(self,expected,desired):
+        if self._local()!=expected:raise ValueError("Le démarrage a changé pendant l’opération")
         import winreg
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,self.rt.RUN,0,winreg.KEY_SET_VALUE) as key:
             if desired is None:winreg.DeleteValue(key,self.rt.NAME)
             else:winreg.SetValueEx(key,self.rt.NAME,0,winreg.REG_SZ,desired)
+
+    def change(self,expected,desired):
+        if self.read()!=expected:raise ValueError("Le démarrage a changé pendant l’opération")
+        if expected==desired:return
+        self._replace(expected,desired)
+        try:
+            if self.read()!=desired:raise OSError("Le démarrage a changé pendant l’opération")
+        except (OSError,ValueError):
+            # Never undo another application's intervening change.
+            if self._local()==desired:
+                self._replace(desired,expected)
+                if self.read()!=expected:raise OSError("Rétablissement du démarrage non confirmé")
+            raise
 
 
 def set_startup(rt,enabled,registry):
@@ -53,6 +101,7 @@ def set_startup(rt,enabled,registry):
     if before is not None and not active:raise ValueError("Entrée de démarrage déjà utilisée")
     value=command(rt.script,Path(sys.executable).with_name("pythonw.exe")) if enabled else None
     registry.change(before,value)
+    return enabled
 
 
 def write_new(path,content):

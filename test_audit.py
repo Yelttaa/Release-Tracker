@@ -26,6 +26,47 @@ class MemoryRun:
         self.value=desired
 
 
+class StartupChecks(unittest.TestCase):
+    def setUp(self):
+        self.registry=migration.Startup(rt)
+        self.local=MemoryRun("ancienne commande")
+        for field,fn in (("_local",self.local.read),("_replace",self.local.change)):
+            mock=patch.object(self.registry,field,side_effect=fn)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_unconfirmed_entry_never_changed(self):
+        with patch.object(self.registry,"_confirm",side_effect=OSError):
+            with self.assertRaises(OSError):self.registry.change(self.local.value,None)
+        self.registry._replace.assert_not_called()
+
+    def test_unconfirmed_write_restores_exact_previous_state(self):
+        for previous,desired in (("avant","après"),(None,"ajout"),("avant",None)):
+            with self.subTest(previous=previous,desired=desired):
+                self.local.value=previous
+                with patch.object(self.registry,"_confirm",side_effect=[None,OSError(),None]) as check:
+                    with self.assertRaises(OSError):self.registry.change(previous,desired)
+                    self.assertEqual([c.args[0] for c in check.call_args_list],[previous,desired,previous])
+                self.assertEqual(self.local.value,previous)
+
+    def test_concurrent_change_never_reverted(self):
+        def verify(value):
+            if value=="nouvelle":
+                self.local.value="tierce"
+                raise OSError()
+        with patch.object(self.registry,"_confirm",side_effect=verify):
+            with self.assertRaises(OSError):self.registry.change(self.local.value,"nouvelle")
+        self.assertEqual(self.local.value,"tierce")
+
+    def test_provider_timeout_never_reports_success(self):
+        with patch.dict(os.environ,{"SystemRoot":"Windows","UNRELATED":"ignored"}), \
+             patch.object(subprocess,"run",side_effect=subprocess.TimeoutExpired("probe",8)) as run:
+            with self.assertRaises(OSError):self.registry.read()
+        self.assertNotIn("UNRELATED",run.call_args.kwargs["env"])
+        self.assertNotIn(self.local.value,str(run.call_args.args))
+        self.assertEqual(run.call_args.kwargs["stdout"],subprocess.DEVNULL)
+
+
 @unittest.skipUnless(os.name=="nt","DPAPI et lancement isolé Windows")
 class Migration(unittest.TestCase):
     def setUp(self):

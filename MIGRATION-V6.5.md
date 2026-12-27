@@ -65,12 +65,14 @@ Depuis le dossier de livraison du client validé, sans autre récepteur actif, l
 
 Le client prépare le paquet dans un répertoire temporaire, contrôle Qt et les fichiers chiffrés, puis crée le profil séparé `%LOCALAPPDATA%\ReleaseTrackerPC-V6`. Le profil précédent reste disponible. Le reçu `Activation.dat` permet de rétablir le démarrage précédent. Le démarrage désactivé reste désactivé. En cas d’interruption après préparation, relancer la même commande uniquement avec les mêmes fichiers et la même configuration. Un conflit de profil, d’empreinte ou de démarrage impose un diagnostic avant toute autre tentative.
 
+Le contrôle du démarrage compare la valeur du registre avec celle que Windows lit via son fournisseur système. Il utilise Windows PowerShell et CIM en lecture seule. Si les lectures divergent ou si la vérification est indisponible, suspendre la bascule. En cas d’échec après écriture, le client tente de rétablir l’ancienne valeur uniquement si la sienne est toujours présente ou si la suppression attendue est toujours constatée. Vérifier le résultat avec la sauvegarde avant de relancer un client.
+
 ## 5. Contrôles de réception
 
 - Confirmer une seule icône active, un double-clic ouvrant Qt, une fermeture qui masque la fenêtre et un second lancement qui réaffiche la même fenêtre.
 - Vérifier le protocole 65 dans **Paramètres → Diagnostic**, l’état de ntfy, les favoris, le nombre de dépôts actifs, le dernier contrôle et les versions connues. Comparer aux relevés privés. Un résultat absent ou ancien demande une vérification du moniteur.
 - Contrôler une notification identifiée comme test, les deux commandes, une seule extraction et une seule confirmation. Ne jamais lancer les fichiers téléchargés pendant ce contrôle.
-- Vérifier après redémarrage le profil, les modifications et l’historique. Observer au moins deux cycles programmés. En cas de doublons, d’erreur de démarrage, de perte de suivi ou de confirmation absente, revenir à la procédure suivante.
+- Si le démarrage est activé, vérifier après redémarrage et avant tout lancement manuel que le récepteur est actif. Contrôler le profil, les modifications et l’historique. Observer au moins deux cycles programmés. En cas de doublons, d’erreur de démarrage, de perte de suivi ou de confirmation absente, revenir à la procédure suivante.
 
 ## 6. Revenir à la 5.4
 

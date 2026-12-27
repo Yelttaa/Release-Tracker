@@ -4,7 +4,7 @@
 
 ## Contrôles effectués
 
-Les 133 tests locaux ont réussi sous Windows. Les essais utilisent des identifiants fictifs, un profil temporaire et des doubles pour les services externes. Le contrôle complémentaire de la suite interdit les connexions réseau, l’ouverture de fichiers et les modifications des valeurs de démarrage depuis le processus de test.
+Les 140 tests locaux ont réussi sous Windows. Les essais utilisent des identifiants fictifs, un profil temporaire et des doubles pour les services externes. Le contrôle complémentaire de la suite interdit les connexions réseau, le lancement de fichiers et les modifications des valeurs de démarrage depuis le processus de test.
 
 | Domaine | Résultat et portée |
 | --- | --- |
@@ -38,9 +38,16 @@ Médianes de trois processus neufs par version, par phases d’environ quatre se
 
 Le CPU mesuré sur un cœur s’affiche à 0,0 % sur les deux séries. La durée et la résolution de ces mesures ne permettent pas de conclure à une baisse de CPU. Les écarts de mémoire sont faibles. Une fenêtre masquée conserve Qt en mémoire.
 
+## Essais complémentaires sur appareils réels
+
+- La liste chiffrée du moniteur en production a été lue dans un profil de recette isolé. Les publications ont été recoupées avec GitHub. Le moniteur de la branche de développement n’a pas été activé sur ces données.
+- Sur iPhone, un appui sur la bannière de test ouvre ntfy. Le lien GitHub reste distinct. Les deux commandes signées ont ouvert la publication sur le PC et déclenché un seul transfert. La traduction automatique a été relue et corrigée pour cet essai.
+- Le transfert réel a été vérifié, le dossier ouvert et l’archive téléchargée supprimée. Un autre ZIP livré dans l’archive a été conservé. Le banc de test a envoyé la confirmation après vérification séparée de cette distinction. Un test local couvre ce cas dans le gestionnaire automatique.
+- Le profil reste lisible et ses paramètres sont conservés après redémarrage. Le lancement automatique de la recette n’a pas été constaté. Le registre local et le fournisseur système ont donné des résultats différents. Les inscriptions temporaires ont été retirées. La V6 vérifie désormais les deux lectures et signale les divergences sans valider le réglage. Ce contrôle ne prouve pas l’exécution à la prochaine session.
+
 ## Validation encore requise
 
-1. Sur un compte Windows de recette, vérifier une ouverture de session réelle, l’icône native, son double-clic, la reconnexion, puis le retour arrière décrit dans le [guide](V6.md). Vérifier que le démarrage antérieur reste identique.
+1. Sur un compte Windows de recette, confirmer le lancement automatique après ouverture de session, l’icône native, son double-clic, la reconnexion, puis le retour arrière décrit dans le [guide](MIGRATION-V6.5.md). Vérifier que le démarrage antérieur reste identique.
 2. Sur un canal de recette indépendant, confirmer un cycle GitHub Actions, ntfy, iPhone et Windows avec réception effective, appuis répétés, PC arrêté puis rallumé et transfert complet. Éviter un deuxième planificateur sur les données de production.
 3. Vérifier la distribution avec une version supérieure signée et autorisée, la mise à jour depuis un poste sans Qt, puis le démarrage de la version installée à la session suivante. Mesurer la mémoire et le CPU pendant une session prolongée.
 4. Obtenir la validation de la bascule avant toute opération sur la branche stable ou l’installation active. Le retour arrière local ne restaure pas l’état du moniteur distant.
