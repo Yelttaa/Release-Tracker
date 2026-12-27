@@ -19,6 +19,7 @@ if not owner.primary:
     owner.close()
     sys.exit(0)
 try:
+    rt.taskbar_identity(True)
     from desktop65 import application
     from atelier65 import Atelier
     app=application()

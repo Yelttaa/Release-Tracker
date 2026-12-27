@@ -10,17 +10,17 @@ from pathlib import Path
 from urllib.parse import unquote
 from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import (Qt, QTimer, QSize, QByteArray, QEasingCurve, QPropertyAnimation, QSignalBlocker,
-                            QLocale, QLibraryInfo, QTranslator, QSettings, QStandardPaths)
-from PySide6.QtGui import (QColor, QPixmap, QKeySequence, QShortcut)
+                            QLocale, QLibraryInfo, QTranslator, QSettings, QStandardPaths, QEvent, QRect)
+from PySide6.QtGui import (QColor, QPixmap, QKeySequence, QShortcut, QPainter)
 from PySide6.QtWidgets import (QApplication,QMainWindow,QLabel,QVBoxLayout,
     QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDialog,
-    QFileDialog,QMessageBox,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,
+    QFileDialog,QMessageBox,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QStyleFactory,
     QMenu,QProgressBar,QTextBrowser,QTabWidget,QCheckBox,QGraphicsOpacityEffect,QInputDialog,
     QColorDialog)
 from shiboken6 import isValid
 import model65 as model
 import archives65 as az
-from art65 import (Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,COLORS,INK,DIM)
+from art65 import (Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,set_avatar,COLORS,INK,DIM)
 
 PAGES=["Vue d’ensemble","Mes dépôts","Mises à jour","Téléchargements","Notifications",
        "Historique","Sauvegardes","Statistiques","Paramètres"]
@@ -44,6 +44,7 @@ def application():
             for name in ("segoeui","seguisb","segoeuib","seguiemj","seguisym"):
                 QFontDatabase.addApplicationFont(str(Path(os.environ["SystemRoot"])/"Fonts"/(name+".ttf")))
             app.setFont(QFont("Segoe UI",10))
+        app.setApplicationDisplayName("Release Tracker")
         app.setQuitOnLastWindowClosed(False)
         app.setWindowIcon(icon("logo"))
         app.translator=QTranslator(app)
@@ -69,15 +70,53 @@ def size_text(n):
     return f"{n/1048576:.1f} Mo" if n>=1048576 else f"{n/1024:.1f} Ko"
 
 
+class RowTable(QTableWidget):
+    """One subtle hover across the row, including cells with child widgets."""
+    hover_y=-1
+
+    def viewportEvent(self,event):
+        kind=event.type()
+        if kind in (QEvent.HoverMove,QEvent.HoverEnter,QEvent.HoverLeave):
+            old=self.rowAt(self.hover_y)
+            self.hover_y=-1 if kind==QEvent.HoverLeave else int(event.position().y())
+            new=self.rowAt(self.hover_y) if self.hover_y>=0 else -1
+            if old!=new:
+                for row in (old,new):
+                    if row>=0:self.viewport().update(self.row_rect(row))
+        return super().viewportEvent(event)
+
+    def row_rect(self,row):
+        return QRect(0,self.rowViewportPosition(row),self.viewport().width(),self.rowHeight(row)-1)
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        row=self.rowAt(self.hover_y) if self.hover_y>=0 else -1
+        if row>=0 and not self.selectionModel().isRowSelected(row):
+            with QPainter(self.viewport()) as painter:
+                painter.fillRect(self.row_rect(row),QColor(255,255,255,8))
+
+    def scrollContentsBy(self,dx,dy):
+        super().scrollContentsBy(dx,dy)
+        if dy and self.hover_y>=0:self.viewport().update()
+
+
 def table(headers):
-    t=QTableWidget(0,len(headers))
+    t=RowTable(0,len(headers))
+    # Windows 11 paints a native accent in every selected cell, even with no grid.
+    # Keep the application style intact and let the table stylesheet own selection.
+    style=QStyleFactory.create("Fusion")
+    style.setParent(t)
+    t.setStyle(style)
+    t.setMouseTracking(True)
+    t.viewport().setAttribute(Qt.WA_Hover)
     t.setHorizontalHeaderLabels(headers)
     t.verticalHeader().hide()
-    t.verticalHeader().setDefaultSectionSize(54)
+    t.verticalHeader().setDefaultSectionSize(58)
     t.setSelectionBehavior(QAbstractItemView.SelectRows)
     t.setEditTriggers(QAbstractItemView.NoEditTriggers)
     t.setSelectionMode(QAbstractItemView.ExtendedSelection)
     t.setShowGrid(False)
+    t.horizontalHeader().setHighlightSections(False)
     t.horizontalHeader().setDefaultAlignment(Qt.AlignLeft|Qt.AlignVCenter)
     t.horizontalHeader().setMinimumSectionSize(38)
     t.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -89,8 +128,16 @@ def fill(t,r,values):
     t.insertRow(r)
     for i,value in enumerate(values):
         item=QTableWidgetItem(str(value))
+        item.setTextAlignment(Qt.AlignLeft|Qt.AlignVCenter)
         item.setToolTip(str(value))
         t.setItem(r,i,item)
+
+
+def cell_control(control):
+    wrapper,layout=line(True,0,(0,0,0,1))
+    layout.setSizeConstraint(layout.SizeConstraint.SetNoConstraint)
+    layout.addWidget(control,0,Qt.AlignCenter)
+    return wrapper
 
 
 def scroll(body):
@@ -457,7 +504,7 @@ class Window(QMainWindow):
         owner=name.split("/")[0].lower()
         def paint():
             if owner in self.pictures:
-                label.setPixmap(self.pictures[owner].scaled(size,size,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                set_avatar(label,self.pictures[owner])
             else:
                 value=name.split("/")[-1]
                 color=list(COLORS.values())[sum(map(ord,value))%5]
@@ -472,8 +519,7 @@ class Window(QMainWindow):
                 self.pictures[owner]=pix
                 for item in self.findChildren(QLabel):
                     if item.property("owner")==owner:
-                        item.setStyleSheet("")
-                        item.setPixmap(pix.scaled(item.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                        set_avatar(item,pix)
             self.submit("avatar"+owner,lambda:model.avatar(self.rt,name),loaded,True)
         return label
 
@@ -850,7 +896,7 @@ class Window(QMainWindow):
         h.addWidget(button("",self.refresh,"update"))
         self.canvas.addWidget(bar)
         self.tree=table(["","Dépôt","Installée","Disponible","Publication","Contrôle","État"])
-        for i,width in enumerate([46,207,96,109,107,112,185]):
+        for i,width in enumerate([46,207,98,110,111,118,181]):
             self.tree.setColumnWidth(i,width)
         self.tree.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
         self.table_size()
@@ -925,15 +971,17 @@ class Window(QMainWindow):
         t.horizontalHeader().setSortIndicator(self.order[0],Qt.DescendingOrder if self.order[1] else Qt.AscendingOrder)
         for i,row in enumerate(self.visible):
             name,star,active,m=row
-            fill(t,i,["","",m.get("local") or "Inconnue",m.get("tag","—"),rt.date_text(rt.publication(m)),
+            fill(t,i,["","",m.get("local") or "—",m.get("tag","—"),rt.date_text(rt.publication(m)),
                       rt.date_text(m.get("checked"),"%d/%m %H:%M"),""])
             b=button("",lambda r=row:self.edit([r],"star2"),"star","quiet")
             b.setIcon(icon("star",COLORS["orange"] if star else DIM,star))
             b.setToolTip("Retirer des favoris" if star else "Ajouter aux favoris")
-            t.setCellWidget(i,0,b)
-            bar,h=line(True,9,(5,0,2,0))
-            h.addWidget(self.avatar(name))
-            info,v=line(False,1)
+            b.setFixedHeight(34)
+            t.setCellWidget(i,0,cell_control(b))
+            bar,h=line(True,10,(2,0,2,1))
+            h.addWidget(self.avatar(name),0,Qt.AlignVCenter)
+            info,v=line(False,2)
+            v.setAlignment(Qt.AlignVCenter)
             v.addWidget(text(compact(self.alias(name),19),13,INK,True))
             v.addWidget(text(compact(name.split("/")[0]+"   "+self.cfg.get("categories",{}).get(name.lower(),""),32),11,DIM))
             bar.setToolTip(name)
@@ -943,8 +991,9 @@ class Window(QMainWindow):
             t.setCellWidget(i,1,bar)
             title,color=model.status(rt,row,running)
             if name.lower() in self.edits:title,color="En attente","orange"
-            bar,h=line(True,1)
-            h.addWidget(badge(title,COLORS[color]))
+            elif title=="Version inconnue":title="Non détectée"
+            bar,h=line(True,1,(2,0,0,1))
+            h.addWidget(badge(title,COLORS[color]),0,Qt.AlignVCenter)
             h.addStretch()
             bar.setAttribute(Qt.WA_TransparentForMouseEvents)
             t.setCellWidget(i,6,bar)
@@ -1122,7 +1171,7 @@ class Window(QMainWindow):
         h.addWidget(self.avatar(name,44))
         title,b=line(False,3)
         b.addWidget(text(name,14,INK,True))
-        b.addWidget(text("Installée   "+(m.get("local") or "Inconnue")+"     •     Disponible   "+m.get("tag","—")+
+        b.addWidget(text("Installée   "+(m.get("local") or "—")+"     •     Disponible   "+m.get("tag","—")+
                          "     •     Publiée le "+self.rt.date_text(self.rt.publication(m)),12,DIM))
         h.addWidget(title,1)
         h.addWidget(button("GitHub",lambda:self.open_url(model.release_link(self.rt,row)),"open"))
@@ -1189,7 +1238,8 @@ class Window(QMainWindow):
                     fill(assets,i,[asset["name"],size_text(size),asset.get("download_count","—"),""])
                     if self.rt.safe_archive(name,url) and size and size<=self.rt.cap:
                         choices.append([url,size])
-                        assets.setCellWidget(i,3,button("Télécharger",lambda u=url,n=size:(dlg.accept(),self.enqueue_files([(u,n)])),"down"))
+                        action=button("Télécharger",lambda u=url,n=size:(dlg.accept(),self.enqueue_files([(u,n)])),"down")
+                        assets.setCellWidget(i,3,cell_control(action))
                 selected[:]=[[name,star,True,dict(archives=choices,tag=record["tag_name"])]]
                 dl.setEnabled(bool(choices))
             for record in releases:
@@ -1568,13 +1618,15 @@ class Window(QMainWindow):
             i=t.rowCount()
             fill(t,i,["","",body.split("\n")[0],self.rt.date_text(stamp,"%d/%m/%y  %H:%M"),""])
             t.item(i,0).setIcon(icon("dot" if unread else "down" if not key else "ok",self.accent if unread else DIM, bool(unread)))
-            box,b=line(False,3,(5,6,0,6))
+            box,b=line(False,3,(2,0,2,1))
+            b.setAlignment(Qt.AlignVCenter)
             b.addWidget(text(compact(self.alias(name),20),14,INK,bool(unread)))
             b.addWidget(text(category,12,self.accent if unread else DIM))
             box.setAttribute(Qt.WA_TransparentForMouseEvents)
             t.setCellWidget(i,1,box)
             t.item(i,2).setToolTip(body)
-            controls,h=line(True,2)
+            controls,h=line(True,2,(0,0,0,1))
+            h.setAlignment(Qt.AlignCenter)
             h.addWidget(button("",lambda entry=e:self.open_event(entry),"right","quiet"))
             if link:h.addWidget(button("",lambda url=link:self.open_url(url),"open","quiet",DIM))
             t.setCellWidget(i,4,controls)

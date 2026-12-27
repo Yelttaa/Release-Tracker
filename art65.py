@@ -59,7 +59,7 @@ def icon(key,color=DIM,filled=False):
         f'stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="{color if filled else "none"}"/></svg>')
     renderer=QSvgRenderer(QByteArray(svg.encode()))
     result=QIcon()
-    for size in ([24,48,96,192] if key=="logo" else [20,32,48,72]):
+    for size in ([16,20,24,32,40,48,64,96,192,256] if key=="logo" else [20,32,48,72]):
         pix=QPixmap(size,size)
         pix.fill(Qt.transparent)
         p=QPainter(pix)
@@ -84,6 +84,26 @@ def text(value,size=13,color=INK,bold=False):
     return w
 
 
+def set_avatar(label,source):
+    """Clip both cached and asynchronously loaded portraits at screen resolution."""
+    dpr=label.devicePixelRatioF()
+    side=round(label.width()*dpr)
+    image=source.scaled(side,side,Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation)
+    image.setDevicePixelRatio(1)
+    result=QPixmap(side,side)
+    result.fill(Qt.transparent)
+    mask=QPainterPath()
+    radius=side*.22
+    mask.addRoundedRect(0,0,side,side,radius,radius)
+    with QPainter(result) as painter:
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setClipPath(mask)
+        painter.drawPixmap((side-image.width())//2,(side-image.height())//2,image)
+    result.setDevicePixelRatio(dpr)
+    label.setStyleSheet("background:transparent")
+    label.setPixmap(result)
+
+
 def glyph(key,color=DIM,size=18,filled=False):
     w=QLabel()
     w.setFixedSize(size,size)
@@ -94,6 +114,7 @@ def glyph(key,color=DIM,size=18,filled=False):
 def badge(title,color):
     w=text(title)
     w.setStyleSheet(f"font-size:12px;font-weight:600;color:{color};background:{color.replace('#','#19')};border-radius:10px;padding:3px 9px")
+    w.setAlignment(Qt.AlignCenter)
     w.setFixedHeight(24)
     w.setSizePolicy(QSizePolicy.Maximum,QSizePolicy.Fixed)
     return w
@@ -252,10 +273,11 @@ QMenu {padding:6px}
 QMenu::item {padding:7px 22px 7px 12px}
 QMenu::item:selected {background:#30404c;border-radius:5px}
 QMenu::separator {height:1px;background:#303a45;margin:4px}
-QTableWidget {background:#161b22;alternate-background-color:#181e27;gridline-color:#28303b;selection-background-color:#213d42}
-QTableView::item {border-bottom:1px solid #242d38;padding:4px}
-QHeaderView::section {color:#a7b5c8;background:#1a222e;font-weight:600;border:0;padding:10px 6px}
-QHeaderView {background:transparent}
+QTableWidget {background:#161b22;selection-background-color:transparent;selection-color:#edf2f8}
+QTableWidget::item {border:0;border-bottom:1px solid #242b34;padding:0 7px;background:transparent}
+QTableWidget::item:selected {background:rgba(100,228,193,14)}
+QTableWidget QHeaderView::section {color:#a7b5c8;background:#1a222e;font-weight:600;border:0;border-bottom:1px solid #2a333f;padding:10px 8px}
+QTableWidget QHeaderView {background:transparent;border:0}
 QProgressBar {background:#293443;border:0;border-radius:4px;max-height:8px}
 QProgressBar::chunk {background:ACCENT;border-radius:4px}
 QScrollBar:vertical,QScrollBar:horizontal {background:transparent;border:0;width:9px;height:9px}

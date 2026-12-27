@@ -194,7 +194,7 @@ class Receiver:
             pause=min(60,pause*2)
 
 # Distinct marker so the legacy single-file updater cannot install one module alone.
-VERSION=650
+VERSION=651
 import queue,hashlib
 from urllib.parse import quote,unquote
 import base64, datetime, zipfile, tempfile
@@ -1199,8 +1199,19 @@ def start(preview):
 instance=None
 
 
+def taskbar_identity(preview):
+    """Identify the hosted app before either the native tray or Qt creates a window."""
+    if sys.platform!="win32":return
+    name="ReleaseTracker.Windows.Preview" if preview else "ReleaseTracker.Windows.Desktop"
+    setter=c.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+    setter.argtypes=[c.c_wchar_p]
+    setter.restype=c.c_long
+    return setter(name)==0
+
+
 def desktop(stop,topic=None):
     preview=topic is None
+    taskbar_identity(preview)
     requests=queue.Queue()
     def run_tray():
         try:tray(stop,requests,preview)
