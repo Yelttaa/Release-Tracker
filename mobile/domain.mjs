@@ -1,0 +1,228 @@
+import sample from './sample.json' with {type:'json'}
+// Machine d’états du banc local. Les cibles sont des identifiants, jamais des chemins.
+import {randomUUID} from 'node:crypto'
+export const id=()=>randomUUID()
+const day=86400000
+export class Problem extends Error {
+  constructor(msg,status=400){super(msg);this.status=status}
+}
+export function need(ok,msg='Action invalide',status=400){if(!ok)throw new Problem(msg,status)}
+function activity(s,text,icon,at){
+  s.activity.unshift({text,icon,at})
+  s.activity.length=Math.min(60,s.activity.length)
+}
+export function quiet(p,now){
+  if(!p.quiet)return false
+  const t=new Date(now).toLocaleTimeString('fr-FR',{timeZone:'Europe/Paris',hour:'2-digit',minute:'2-digit'})
+  return p.quiet && (p.start<p.end ? t>=p.start&&t<p.end : t>=p.start||t<p.end)
+}
+export function find(s,key,active=true){
+  const r=s.repos.find(repo=>(!active||repo.active)&&repo.releases.some(v=>v.id===key))
+  return r && {r,p:r.releases.find(v=>v.id===key)}
+}
+function alert(s,release,text,now){
+  if(!s.prefs.alerts)return
+  const deferred=quiet(s.prefs,now)
+  s.notices.unshift({id:id(),release,text,at:now,deferred})
+  s.notices=s.notices.slice(0,40)
+}
+function check(s,now){
+  s.last=now
+  activity(s,'Vérification terminée','check',now)
+}
+const actions=['open','download','pause','resume','cancel']
+const finished=j=>['done','cancelled'].includes(j.state)
+function can(s,kind,target) {
+  if(['open','download'].includes(kind)){
+    const item=find(s,target)
+    if(!item||item.r.ignore===item.p.tag)return false
+    return kind==='open'||(item.p.file?.endsWith('.zip')&&item.p.size>0&&
+      !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'))
+  }
+  const j=s.jobs.find(job=>job.id===target)
+  if(!j||finished(j))return false
+  if(kind==='pause')return ['queued','running'].includes(j.state)
+  if(kind==='resume')return j.state==='paused'
+  return kind==='cancel' && j.state!=='extracting'
+}
+// Remplace le PC Windows uniquement pour l’essai. Aucun appel au système.
+function nextOrder(s){
+  s.order=(s.order||0)+1
+  return s.order
+}
+function consume(s,now){
+  for(const cmd of s.commands){
+    if(cmd.expires<=now){activity(s,'Commande expirée','clock',now);continue}
+    if(!s.pc)continue
+    const {kind,target}=cmd
+    if(!can(s,kind,target)){activity(s,'Commande devenue sans objet','mute',now);continue}
+    if(kind==='open')activity(s,'Ouverture simulée sur le PC','pc',now)
+    else if(kind==='download'){
+      s.jobs.unshift({id:cmd.id,release:target,state:'queued',percent:0,at:now,order:nextOrder(s)})
+      activity(s,'Archive ajoutée à la file','download',now)
+    }else{
+      const j=s.jobs.find(v=>v.id===target)
+      if(kind==='resume')j.order=nextOrder(s)
+      j.state={pause:'paused',resume:'queued',cancel:'cancelled'}[kind]
+      j.at=now
+    }
+  }
+  s.commands=s.commands.filter(v=>!s.pc&&v.expires>now)
+}
+function progress(s,now) {
+  if(!s.pc)return
+  let j=s.jobs.find(v=>['running','checking','extracting'].includes(v.state))
+  if(!j){
+    j=s.jobs.filter(v=>v.state==='queued').sort((a,b)=>(a.order||0)-(b.order||0))[0]
+    if(!j)return
+    j.state='running'
+    j.at=now
+  }
+  const {p,r}=find(s,j.release,false)
+  const elapsed=Math.max(0,now-j.at)
+  if(j.state==='running'&&elapsed>=250){
+    j.percent=Math.min(100,j.percent+elapsed/1000*3.2/p.size*100)
+    j.at=now
+    if(j.percent===100)j.state='checking'
+  }else if(j.state==='checking'&&elapsed>=1600){
+    j.state='extracting'
+    j.at=now
+  }else if(j.state==='extracting'&&elapsed>=3000){
+    j.state='done'
+    j.at=now
+    activity(s,r.name+' '+p.tag+' extrait sur le PC','check',now)
+    alert(s,p.id,'Extraction simulée terminée',now)
+  }
+}
+export function tick(s,now){
+  if(now>=s.next){
+    check(s,now)
+    s.next+=1800000*(1+Math.floor((now-s.next)/1800000))
+  }
+  for(const reminder of s.reminders){
+    if(reminder.due>now)continue
+    const item=find(s,reminder.release)
+    if(!item||item.r.ignore===item.p.tag)continue
+    item.p.read=false
+    activity(s,'Rappel · '+item.r.name,'bell',now)
+    alert(s,item.p.id,'Rappel de publication',now)
+  }
+  s.reminders=s.reminders.filter(v=>v.due>now)
+  if(!quiet(s.prefs,now))for(const item of s.notices)if(item.deferred){item.deferred=false;item.at=now}
+  consume(s,now)
+  progress(s,now)
+}
+// La publication et les rappels appartiennent au moniteur et restent indépendants du PC.
+export function ingest(s,record,now){
+  const r=s.repos.find(repo=>repo.id===record.source&&repo.active)
+  need(r,'Dépôt de démonstration non suivi')
+  if(find(s,record.id,false)||r.releases.some(v=>v.tag===record.tag))return false
+  need(/^[a-zA-Z0-9_-]{1,60}$/.test(record.id)&&/^v?[0-9]+(?:[.][0-9]+){1,3}$/.test(record.tag))
+  need(Array.isArray(record.notes)&&record.notes.every(g=>Array.isArray(g)&&g.every(line=>typeof line==='string'&&line.length<=1200)))
+  need(!record.file||(/^[a-z0-9_.-]+[.]zip$/i.test(record.file)&&record.size>0&&record.size<=1024))
+  const {id,tag,notes,file,size,beta}=record
+  r.releases.unshift({id,tag,notes,file,size,beta,at:now,read:false})
+  r.tag=tag
+  activity(s,r.name+' '+tag+' disponible','box',now)
+  alert(s,id,'Nouvelle publication · '+r.name+' '+tag,now)
+  return true
+}
+
+export function act(s,{kind,target,value},device,now){
+  if(actions.includes(kind)){
+    need(can(s,kind,target),'Action indisponible ou archive déjà demandée',409)
+    need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
+    need(s.commands.length<50,'File de commandes pleine',409)
+    s.commands.push({id:id(),device,kind,target,expires:now+21600000})
+    consume(s,now)
+    progress(s,now)
+    return s.pc?(kind==='open'?'Ouverture simulée sur le PC':'File mise à jour'):'Commande en attente du PC'
+  }
+  if(kind==='withdraw'){
+    const index=s.commands.findIndex(c=>c.id===target)
+    need(index>=0,'Commande déjà traitée',409)
+    s.commands.splice(index,1)
+    activity(s,'Commande retirée de la file','cross',now)
+    return 'Commande annulée'
+  }
+  if(kind==='publish'){
+    need(ingest(s,sample,now),'Publication déjà reçue',409)
+    return 'Publication fictive synchronisée'
+  }
+  if(kind==='check'){
+    need(now-s.checked>=10000,'Contrôle déjà effectué',429)
+    check(s,now);s.checked=now
+    return 'Vérification simulée terminée'
+  }
+  if(kind==='pc'){
+    need(typeof value==='boolean')
+    if(s.pc!==value) {
+      s.pc=value
+      activity(s,value?'PC reconnecté':'PC hors ligne','pc',now)
+      for(const j of s.jobs)if(!finished(j))j.at=now
+      tick(s,now)
+    }
+    return value?'PC simulé en ligne':'PC simulé hors ligne'
+  }
+  if(kind==='add'){
+    const match=typeof value==='string' && /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9_][a-z0-9_.-]{0,99})\/?$/i.exec(value)
+    need(match,'Adresse attendue au format https://github.com/auteur/dépôt')
+    const [,owner,slug]=match
+    need(!s.repos.some(r=>(r.owner+'/'+r.slug).toLowerCase()===(owner+'/'+slug).toLowerCase()),'Ce dépôt figure déjà dans la liste',409)
+    need(s.repos.length<80,'Limite de démonstration atteinte')
+    s.repos.unshift({id:id(),name:slug,slug,owner,local:null,tag:null,art:'mountain',active:true,star:false,releases:[]})
+    activity(s,'Dépôt ajouté à la démonstration','repo',now)
+    return 'Dépôt ajouté localement'
+  }
+  if(['star','follow'].includes(kind)){
+    const r=s.repos.find(v=>v.id===target)
+    need(r&&typeof value==='boolean')
+    if(kind==='star')r.star=value
+    else {
+      r.active=value
+      if(!value){
+        const ids=r.releases.map(p=>p.id)
+        s.commands=s.commands.filter(c=>!ids.includes(c.target))
+        s.reminders=s.reminders.filter(v=>!ids.includes(v.release))
+        s.notices=s.notices.filter(v=>!ids.includes(v.release))
+      }
+    }
+    return
+  }
+  if(kind==='readAll'){
+    for(const r of s.repos)if(r.active)for(const p of r.releases)p.read=true
+    return 'Toutes les alertes sont lues'
+  }
+  if(['read','ignore','remind','test'].includes(kind)){
+    const item=find(s,target)
+    need(item,'Publication indisponible')
+    const {r,p}=item
+    if(kind==='read'){need(typeof value==='boolean');p.read=value;return}
+    if(kind==='test'){
+      need(s.prefs.alerts,'Notifications désactivées')
+      alert(s,p.id,'Test de notification · '+r.name,now)
+      return quiet(s.prefs,now)?'Test différé par le mode silencieux':'Notification locale de test'
+    }
+    s.reminders=s.reminders.filter(v=>v.release!==target)
+    if(kind==='ignore'){
+      s.commands=s.commands.filter(v=>v.target!==target)
+      s.notices=s.notices.filter(v=>v.release!==target||!v.deferred)
+      r.ignore=r.ignore===p.tag?null:p.tag;p.read=true
+      return r.ignore?'Version ignorée':'Version réactivée'
+    }
+    need(r.ignore!==p.tag)
+    s.reminders.push({release:target,due:now+day})
+    return 'Rappel programmé dans 24 heures'
+  }
+  if(kind==='pref'){
+    const valid=['alerts','quiet','sync'].includes(target)?typeof value==='boolean':
+      target==='color'?['menthe','bleu','lilas'].includes(value):
+      ['start','end'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
+    need(valid)
+    need(!['start','end'].includes(target)||value!==s.prefs[target==='start'?'end':'start'],'Choisis deux heures différentes')
+    s.prefs[target]=value
+    if(target==='alerts'&&!value)s.notices=[]
+    return
+  }
+  throw new Problem('Commande non autorisée',403)
+}

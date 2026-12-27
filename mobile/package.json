@@ -1,0 +1,20 @@
+{
+  "name": "release-tracker-mobile",
+  "version": "7.0.0-dev.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.14.0"
+  },
+  "scripts": {
+    "dev": "node dev.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:ui": "node test/visual.mjs"
+  },
+  "dependencies": {
+    "web-push": "4.0.0"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

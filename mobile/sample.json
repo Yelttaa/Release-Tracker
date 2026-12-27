@@ -1,0 +1,27 @@
+{
+  "id": "sample250",
+  "source": "r0",
+  "tag": "v2.5.0",
+  "file": "orbite-v2.5.0.zip",
+  "size": 41.8,
+  "beta": false,
+  "notes": [
+    [
+      "Instructions d’installation",
+      "Conservez le fichier settings.json pendant la mise à jour."
+    ],
+    [
+      "Nouveautés",
+      "Ajout d'un support pour plusieurs profils."
+    ],
+    [
+      "Corrections de bugs",
+      "Correction des plantages au démarrage.",
+      "La fenêtre conserve sa position après un changement de profil."
+    ],
+    [
+      "Performances",
+      "Les dossiers déjà analysés sont chargés depuis le cache local."
+    ]
+  ]
+}
