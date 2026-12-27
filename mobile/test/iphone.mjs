@@ -1,0 +1,52 @@
+import {webkit} from 'playwright'
+import {local} from '../dev.mjs'
+import {mkdir} from 'node:fs/promises'
+import {once} from 'node:events'
+import assert from 'node:assert/strict'
+
+// Reproduire les deux hauteurs fournies par WebKit en mode installé avec zone de sécurité.
+await mkdir('.local',{recursive:true})
+let srv
+const browser=await webkit.launch()
+try{
+  for(const [width,height,missing,top,bottom] of [[402,874,0,62,34],[402,874,62,62,34],[390,844,0,47,34],[375,667,0,20,0]]){
+    srv=local({hot:false}).listen(0,'127.0.0.1')
+    await once(srv,'listening')
+    const page=await browser.newPage({viewport:{width,height:height-missing},screen:{width,height},
+      hasTouch:true,isMobile:true,serviceWorkers:'block',reducedMotion:'reduce',
+      userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'})
+    page.setDefaultTimeout(4500)
+    await page.addInitScript(()=>Object.defineProperty(navigator,'standalone',{value:true}))
+    await page.route('**/style.css',async route=>{
+      const response=await route.fetch()
+      const body=(await response.text()).replace(/env\(safe-area-inset-bottom(?:,0px)?\)/g,bottom+'px')
+        .replaceAll('env(safe-area-inset-top)',top+'px')
+      await route.fulfill({response,body})
+    })
+    await page.goto('http://127.0.0.1:'+srv.address().port)
+    await page.locator('header').waitFor()
+    for(const id of ['home','repo','bell','download','settings']){
+      const tab=page.locator('nav [data-id="'+id+'"]')
+      // Le morceau masqué artificiellement n’est pas cliquable dans une fenêtre raccourcie.
+      if(missing)await tab.evaluate(el=>el.click())
+      else await tab.tap()
+      await page.waitForSelector('nav [aria-current][data-id="'+id+'"]')
+      const metrics=await page.evaluate(()=>{
+        const pane=document.querySelector('#phone')
+        const nav=document.querySelector('nav')
+        const rect=nav.getBoundingClientRect()
+        const previous=pane.scrollTop
+        pane.scrollTop=pane.scrollHeight
+        const fixed=nav.getBoundingClientRect().top===rect.top
+        pane.scrollTop=previous
+        return {gap:screen.height-rect.bottom,space:rect.top-pane.getBoundingClientRect().bottom,fixed,
+          taps:[...nav.querySelectorAll('button')].filter(el=>el.clientHeight>=44&&el.clientWidth>=44).length}
+      })
+      assert.deepEqual(metrics,{gap:Math.max(10,bottom-14),space:12,fixed:true,taps:5})
+      if(!missing&&width===402)await page.screenshot({path:'.local/iphone-'+id+'.png'})
+    }
+    await page.close()
+    srv.close()
+    console.log('WebKit installé',width,height,'écart de viewport',missing,'✓ cinq onglets')
+  }
+}finally{await browser.close();if(srv?.listening)srv.close()}

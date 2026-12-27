@@ -1,0 +1,23 @@
+# Progression de Release Tracker V7 Mobile
+
+## Cadre de la recette
+
+Branche exclusive `v7-mobile`. Le profil V7, son agent Windows et son relais de test sont indépendants. Aucun changement de la version stable, de ses paramètres, de ses notifications ou du contrôle toutes les 30 minutes. Ne jamais embarquer de profil privé, de contenu de publication réel, de code d’association ou de capture authentifiée dans Git.
+
+## Dernière étape vérifiée
+
+- Déploiement HTTPS de test sur Workers Free avec Durable Object SQLite. Autorisation Cloudflare et validation du compte effectuées.
+- Installation sur l’écran d’accueil et autorisation des notifications confirmées par le propriétaire. Une association mobile en plus de la session de contrôle. PC joignable et quatre publications publiques importées sans alerte, trois avec des sections traduites.
+- Le premier contrôle distant n’a pas abouti. L’import du PC ne prouve pas le fonctionnement autonome PC éteint. Diagnostiquer le prochain contrôle planifié.
+- En cours de validation, ancrage de la barre sur iPhone et accord du compteur au singulier.
+
+## À poursuivre
+
+1. Vérifier les cinq onglets en WebKit et Chrome, y compris avec une hauteur de fenêtre réduite en mode installé.
+2. Examiner synchronisation, files hors ligne, reprise, notifications, traduction, sécurité et performances. Relancer les tests, contrôler les différences et la confidentialité avant chaque publication.
+3. Déployer uniquement dans l’environnement de test existant, conserver les clés et associations. Vérifier l’accès HTTPS et le rejet des requêtes anonymes.
+4. Mettre à jour la documentation et le bilan de recette avec les captures fictives.
+
+## À valider physiquement au retour
+
+Relancer l’icône existante, contrôler la position de la barre et tester la réception iOS, le toucher de la bannière et le téléchargement sur le PC de test. Ne pas réinstaller ni réassocier un appareil qui fonctionne. Ne pas interrompre la surveillance stable.

@@ -57,7 +57,7 @@ strong{font-weight:620;letter-spacing:-.32px}
 .history{font-size:14px;letter-spacing:-.2px;gap:10px;font-weight:500}
 time{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .foot{text-align:center;margin:24px 0 0;font-size:12px}
-nav{display:flex;position:fixed;bottom:var(--bottom);left:50%;transform:translateX(-50%);width:min(calc(100% - 28px),472px);z-index:3;border-radius:29px;padding:6px 5px;background:#1a1d21ed;-webkit-backdrop-filter:blur(25px) saturate(145%);backdrop-filter:blur(25px) saturate(145%);box-shadow:0 10px 24px #0009,inset 0 1px 0 #ffffff17,inset 0 0 0 1px #ffffff0e}
+nav{display:flex;position:absolute;bottom:var(--bottom);left:50%;transform:translateX(-50%);width:min(calc(100% - 28px),472px);z-index:3;border-radius:29px;padding:6px 5px;background:#1a1d21ed;-webkit-backdrop-filter:blur(25px) saturate(145%);backdrop-filter:blur(25px) saturate(145%);box-shadow:0 10px 24px #0009,inset 0 1px 0 #ffffff17,inset 0 0 0 1px #ffffff0e}
 body:after{content:"";position:fixed;inset:auto 0 0;pointer-events:none;background:linear-gradient(transparent,var(--bg) 90%);height:calc(88px + var(--bottom));z-index:2}
 nav button{flex:1;flex-direction:column;min-width:0;min-height:57px;gap:5px;font-weight:550;font-size:11px;color:#a6adb7;letter-spacing:-.24px;border-radius:22px}
 nav button[aria-current]{color:var(--a)}
@@ -148,8 +148,8 @@ dialog #toast{bottom:calc(18px + var(--bottom))}
 #offline{font-size:13px;color:#ffca91;background:#392a1e;padding:10px 14px;border-radius:13px;margin:0 0 10px;text-align:center}
 .pincode{display:block;font:15px monospace;user-select:all;overflow-wrap:anywhere;background:#22282c;padding:18px 10px;text-align:center;margin:15px 0;color:var(--a);border-radius:15px}
 .spinning svg{animation:rotate .7s linear infinite}
-#phone:has(nav[hidden]){padding-top:15dvh}
-#phone:has(nav[hidden]) .muted{margin:20px 0}
+body:has(nav[hidden]) #phone{padding-top:15dvh}
+body:has(nav[hidden]) #phone .muted{margin:20px 0}
 @keyframes rotate{to{transform:rotate(360deg)}}
 @keyframes slide{from{transform:translateY(60px);opacity:0}}
 @keyframes appearToast{from{opacity:0;transform:translate(-50%,6px)}}
@@ -167,10 +167,11 @@ nav .grow{line-height:normal}
 @media(max-width:350px){.status{font-size:10px;padding:0 7px}.publication .version{max-width:37%;font-size:11px}.row .sub{font-size:12px}.avatar{width:39px;height:39px}.history{font-size:13px}}
 
 /* La barre flotte dans un espace réservé, sans recouvrir les actions de fin de page. */
-:root{--dock:calc(87px + var(--bottom))}
-html{height:100%;overflow:hidden}
-body{min-height:0;height:100dvh;overflow:hidden}
-#phone{height:calc(100dvh - var(--dock));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:24px;scroll-padding-bottom:16px}
+:root{--app-height:100dvh;--dock:calc(81px + var(--bottom))}
+:root[data-iphone]{--bottom:max(10px,calc(env(safe-area-inset-bottom,0px) - 14px))}
+html{height:var(--app-height);overflow:hidden}
+body{position:relative;min-height:0;height:var(--app-height);overflow:hidden}
+#phone{height:calc(var(--app-height) - var(--dock));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding-bottom:24px;scroll-padding-bottom:16px}
 body:after{display:none}
 body:has(dialog[open]) #phone{overflow:hidden}
 body.typing nav{display:none}

@@ -32,9 +32,10 @@ export const pcButton=(s,offline)=>btn('connection','<i></i>'+pcLabel(s,offline)
 export const urlFor=(r,p)=>'https://github.com/'+encodeURIComponent(r.owner)+'/'+encodeURIComponent(r.slug)+(p?'/releases/tag/'+encodeURIComponent(p.tag):'')
 export function home(s,offline){
   const n=s.repos.filter(hasUpdate).length
+  const tracked=s.repos.filter(r=>r.active).length
   const head=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker',pcButton(s,offline))
   const hero=`<article class="hero">${silk()}
-  <button data-action="tracked" class="tracked">${icon('repo',17)}${s.repos.filter(r=>r.active).length} dépôts suivis</button>
+  <button data-action="tracked" class="tracked">${icon('repo',17)}${tracked} ${tracked===1?'dépôt suivi':'dépôts suivis'}</button>
   ${btn('updates',n?'<em>'+n+'</em> mise'+(n>1?'s':'')+' à jour':'Tout est à jour','updates')}
   ${btn('check',icon('refresh',19)+'Vérifier maintenant','primary wide')}
   <div class="timing"><span>${icon('check',14)} ${s.last?'Vérifié à '+clock(s.last):'Aucun contrôle'}</span><span>${icon('clock',14)} <span id="next"></span></span></div>

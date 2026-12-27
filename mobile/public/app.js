@@ -2,6 +2,22 @@ import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,
 import {repos,alerts,transfers,settings,sheet,repoList} from './pages.js'
 import {icon} from './art.js'
 
+// En mode installé, le viewport fixe de WebKit peut perdre la hauteur de la barre d’état.
+// La barre est une sœur du panneau défilant et se positionne dans le plein écran iPhone.
+function alignDock(){
+  const root=document.documentElement
+  const installed=navigator.standalone||matchMedia('(display-mode: standalone)').matches
+  if(!installed||!/iPhone/.test(navigator.userAgent))return
+  root.dataset.iphone=''
+  const portrait=matchMedia('(orientation: portrait)').matches
+  const height=portrait?Math.max(screen.height,screen.width):Math.min(screen.height,screen.width)
+  if(Math.abs(height-innerHeight)<132&&height>=innerHeight){
+    root.style.setProperty('--app-height',height+'px')
+  }else root.style.removeProperty('--app-height')
+}
+alignDock()
+for(const event of ['pageshow','resize','orientationchange'])window.addEventListener(event,alignDock)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)alignDock()})
 const $=sel=>document.querySelector(sel)
 const view=$('#view'),nav=$('nav'),dlg=$('dialog'),toast=$('#toast')
 const tabs=['home','repo','bell','download','settings']
