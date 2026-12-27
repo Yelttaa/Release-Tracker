@@ -51,15 +51,23 @@ Get-ChildItem -LiteralPath $source -File -Recurse -Force | ForEach-Object {
 
 ## 3. Préparer le client et le moniteur
 
-1. Conserver un répertoire de livraison durable et distinct de l’atelier. Vérifier que Python 64 bits, pip et pythonw sont présents. Les commandes utilisent un environnement virtuel dédié. Ne jamais réutiliser l’environnement de la 5.4 pour installer Qt.
+1. Conserver un répertoire de livraison durable et distinct de l’atelier. Pour une livraison en archive, vérifier son empreinte avant extraction, puis extraire dans un dossier vide. Vérifier que Python 64 bits, pip et pythonw sont présents. Les commandes utilisent un environnement virtuel dédié. Ne jamais réutiliser l’environnement de la 5.4 pour installer Qt.
 2. Vérifier le client hors écran. La liste de dépendances Windows est verrouillée par empreintes. En cas d’échec, conserver l’ancienne installation et arrêter la procédure.
 3. Après autorisation de publication stable, déployer ensemble le workflow et ses modules compatibles. Garder les secrets, le cache chiffré et le planificateur existants. Éviter tout second planificateur ou nouvelle initialisation du suivi. Attendre le prochain contrôle normal et vérifier les deux formats de liste.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -I -m pip install --require-hashes --only-binary=:all: -r requirements-windows.txt
+if ($LASTEXITCODE -ne 0) { throw 'Environnement indisponible' }
+$sourceQt = @()
+if (Test-Path -LiteralPath '.\wheels' -PathType Container) {
+    $sourceQt = @('--no-index', '--find-links', '.\wheels')
+}
+.\.venv\Scripts\python.exe -I -m pip install @sourceQt --require-hashes --only-binary=:all: -r requirements-windows.txt
+if ($LASTEXITCODE -ne 0) { throw 'Installation de Qt interrompue' }
 .\.venv\Scripts\python.exe -I -m pip check
+if ($LASTEXITCODE -ne 0) { throw 'Dépendances incompatibles' }
 .\.venv\Scripts\python.exe -I -B -c "from PySide6 import QtCore, QtWidgets, QtSvg; import shiboken6"
+if ($LASTEXITCODE -ne 0) { throw 'Chargement de Qt impossible' }
 ```
 
 ## 4. Activer le client après validation
@@ -75,6 +83,8 @@ Le client prépare le paquet dans un répertoire temporaire, contrôle Qt et les
 Le contrôle du démarrage compare la valeur du registre avec celle que Windows lit via son fournisseur système. Il utilise Windows PowerShell et WMI en lecture seule. Si les lectures divergent ou si la vérification est indisponible, suspendre la bascule. En cas d’échec après écriture, le client tente de rétablir l’ancienne valeur uniquement si la sienne est toujours présente ou si la suppression attendue est toujours constatée. Vérifier le résultat avec la sauvegarde avant de relancer un client.
 
 ## 5. Contrôles de réception
+
+La recette de redémarrage réel utilisait un raccourci temporaire indépendant. Ne pas le recréer pour la migration. Après la bascule, vérifier que Windows ne référence que la commande du client installé dans Run. En cas de divergence, interrompre la migration et contrôler le rétablissement du démarrage précédent avant toute relance.
 
 - Confirmer une seule icône active, un double-clic ouvrant Qt, une fermeture qui masque la fenêtre et un second lancement qui réaffiche la même fenêtre.
 - Vérifier le protocole 65 dans **Paramètres → Diagnostic**, l’état de ntfy, les favoris, le nombre de dépôts actifs, le dernier contrôle et les versions connues. Comparer aux relevés privés. Un résultat absent ou ancien demande une vérification du moniteur.

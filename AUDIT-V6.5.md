@@ -1,6 +1,6 @@
 # Audit de Release Tracker 6.5
 
-**Décision de recette** — La branche `v6` est utilisable en aperçu et en recette isolée. Garder la 5.4 en production jusqu’à validation des scénarios réels ci-dessous.
+**Décision de recette** — La préparation de la migration est validée. Conserver la 5.4 jusqu’à l’autorisation explicite de la bascule. Vérifier séparément le démarrage du client installé et la compatibilité du moniteur lors de la mise en service.
 
 ## Contrôles effectués
 
@@ -57,9 +57,17 @@ La [recette GitHub Actions du commit 08cd42d](https://github.com/Yelttaa/Release
 | Traduction | La publication de référence archivée a produit dix points en français avec le modèle local, sans retouche ni envoi. Le contrôle a retrouvé les termes techniques, les avertissements et les deux actions. Les changements de version, les marqueurs manquants ou inversés et certaines pertes de négation ou d’ordre temporel entraînent un retour à la phrase source. Il reste impossible de garantir la qualité de toutes les traductions futures. |
 | Régressions | Les dossiers temporaires de tests utilisent leur chemin Windows résolu. Les protections contre les liens et jonctions restent actives. Les neuf pages Qt ont été rendues hors écran. |
 
+## Redémarrage réel de Windows
+
+Un profil temporaire chiffré contenant uniquement des données fictives a été lancé par un raccourci indépendant du dossier Démarrage de l’utilisateur. Après redémarrage, l’Explorateur Windows a lancé une seule instance en arrière-plan. Un second processus a confirmé que le verrou de cette instance était déjà pris.
+
+La barre des tâches a reconnu l’icône native. Un double-clic simulé sur le gestionnaire de cette icône a ouvert la fenêtre Qt. Sa fermeture a laissé le même processus actif. Le test excluait le récepteur réseau et la mise à jour automatique. La création de sockets Python était bloquée. Les contrôles avant et après ouverture de la fenêtre n’ont relevé aucune connexion TCP ni aucun point de terminaison UDP pour le processus.
+
+Le processus a été arrêté normalement. Le raccourci et le profil de test ont été supprimés. L’inscription initiale est restée en place. Ce test prouve le lancement automatique **par raccourci**. L’installation définitive emploie la clé **Run**. L’inscription dans cette clé a été vérifiée sur le serveur Windows jetable. Son exécution à la prochaine session du poste reste à confirmer après activation.
+
 ## Validation encore requise
 
-1. Sur un compte Windows de recette, confirmer le lancement automatique après ouverture de session, l’icône native, son double-clic, la reconnexion, puis le retour arrière décrit dans le [guide](MIGRATION-V6.5.md). Vérifier que le démarrage antérieur reste identique.
+1. Après accord, vérifier la sauvegarde et l’inscription Run avant de lancer le client. Si la vue locale diffère de celle de Windows, suspendre la bascule. À l’ouverture de session suivante, confirmer le lancement unique du client installé. En cas d’échec, suivre le [guide de retour arrière](MIGRATION-V6.5.md).
 2. À la bascule autorisée, contrôler le premier cycle réel du moniteur compatible, ntfy et le récepteur Windows, puis le deuxième contrôle à la cadence habituelle. Le test GitHub isolé ne contacte jamais le téléphone. Éviter tout deuxième planificateur sur les données de production.
 3. Lors de la première diffusion d’une véritable version supérieure, contrôler la signature GitHub du commit attribué au propriétaire et le démarrage du nouveau paquet à la session suivante. Une version fictive ne doit pas être publiée pour ce contrôle.
 4. Obtenir la validation de la bascule avant toute opération sur la branche stable ou l’installation active. Le retour arrière local ne restaure pas l’état du moniteur distant.
