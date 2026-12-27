@@ -4,14 +4,14 @@ import {find,need} from './domain.mjs'
 import {versions,counts} from './public/versions.js'
 
 export function downloaded(s,j,automatic=false){
-  if(j.state!=='done'||!j.verified||!j.extracted||!j.count||!j.total||j.bytes!==j.total)return
+  if(j.state!=='done'||!j.verified||(!j.zipOnly&&(!j.extracted||!j.count))||!j.total||j.bytes!==j.total)return
   const source=find(s,j.release,false)
   const at=j.completedAt||j.at
   if(!source||!Number.isSafeInteger(at)||at<=(source.r.downloadedAt||0))return
-  Object.assign(source.r,{downloaded:source.p.tag,downloadedAt:at,downloadedRelease:j.release,extracted:true,
+  Object.assign(source.r,{downloaded:source.p.tag,downloadedAt:at,downloadedRelease:j.release,extracted:!!j.extracted,
     dateSource:j.completedAt?'journal':'relay'})
   const r=source.r
-  if(automatic&&(r.installAfter??s.prefs.installAfter)){
+  if(automatic&&j.extracted&&!j.zipOnly&&(r.installAfter??s.prefs.installAfter)){
     r.local=r.downloaded;r.localOrigin='policy'
   }
 }
@@ -21,12 +21,12 @@ export function desktop(s){
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
     commands:s.commands.map(({target,kind})=>({target,kind})),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,
-      summary:versions(r),mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,installAfter:r.installAfter,ignore:r.ignore,
+      summary:versions(r),mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
       releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,file:p.file,size:p.size,
         notes:i<4?(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,1700):''}))})),
-    jobs:s.jobs.map(({id,release,at,state,percent,verified,extracted,count,speed,bytes,total,extraction})=>
-      ({id,release,at,state,percent,verified,extracted,count,speed,bytes,total,extraction})),
+    jobs:s.jobs.map(({id,release,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})=>
+      ({id,release,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
       .map(({id,release,at,type,text})=>({id,release,at,type,text}))}
 }

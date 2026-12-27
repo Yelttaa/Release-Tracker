@@ -304,6 +304,13 @@ class Unified(Window):
         bar,h=line(True)
         h.addWidget(text("Marquer comme installée après extraction"),1);h.addWidget(select)
         v.addWidget(bar)
+        mode=QComboBox()
+        mode.addItems(["Réglage global","ZIP seul","Extraire"])
+        mode.setCurrentIndex([None,True,False].index(r.get("zipOnly")))
+        mode.activated.connect(lambda i:set_value("zipOnly",[None,True,False][i]))
+        bar,h=line(True)
+        h.addWidget(text("Après le téléchargement"),1);h.addWidget(mode)
+        v.addWidget(bar)
         body,items=line(False,10,(2,2,12,2))
         area=scroll(body)
         area.setMinimumHeight(245)
@@ -393,7 +400,7 @@ class Unified(Window):
             r,p=publications[j["release"]]
             url=f"https://github.com/{r['repo']}/releases/download/{p['tag']}/{p.get('file') or 'archive.zip'}"
             total=j.get("total") or round(p.get("size",0)*1048576)
-            state=names[j["state"]]
+            state="ZIP vérifié" if j.get("zipOnly") and j["state"]=="done" else names[j["state"]]
             if j["state"] in windows.END:
                 done=j["state"]=="done"
                 history.append((url,[j["at"]//1000,state,"","",total,"CRC vérifié" if j.get("verified") else "",
@@ -434,7 +441,7 @@ class Unified(Window):
             folder=windows.archive.safe_path(windows.Path(key))
             if folder.is_dir():windows.os.startfile(str(folder))
             return
-        if any(j["id"]==key and j.get("extracted") for j in self.data["jobs"]):
+        if any(j["id"]==key and (j.get("extracted") or j.get("zipOnly") and j["state"]=="done") for j in self.data["jobs"]):
             self.send(action("folder",key))
 
     def preferences(self):
@@ -445,6 +452,7 @@ class Unified(Window):
         area.addWidget(text("Préférences communes",18,INK,True))
         prefs=self.data.get("prefs",{})
         for key,label,description in (
+            ("zipOnly","Télécharger uniquement le ZIP","Vérifier et conserver l’archive sans l’extraire ni déclarer une installation."),
             ("installAfter","Marquer comme installée après extraction","Désactivé par défaut. Ne lance aucun fichier et ne déplace rien dans les jeux."),
             ("keepZip","Conserver le ZIP après extraction","Les archives en échec sont toujours conservées."),
             ("alerts","Alertes de publication","Gérer les notifications de la V7 sur les appareils associés."),

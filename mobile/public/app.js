@@ -111,7 +111,7 @@ function tick(){
 function readOnly(){
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
-    if(['star','follow','followBeta','policy','installed','markDownloaded','read','pref','sourceMute','sourceAlert','sourceTranslate'].includes(name)&&
+    if(['star','follow','followBeta','policy','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert','sourceTranslate'].includes(name)&&
       (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
     if(!name||['sourceMute','sourceTranslate','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
@@ -375,9 +375,10 @@ document.addEventListener('click',async ev=>{
     const field={sourceMute:'mute',sourceAlert:'transferAlert',sourceTranslate:'translate'}[k]
     return change(r,field,field==='mute'?!r.mute:r[field]===false)
   }
-  if(k==='followBeta'||k==='policy'){
+  if(k==='followBeta'||k==='policy'||k==='sourceZip'){
     const r=state.repos.find(r=>r.id===id)
     if(k==='followBeta')await change(r,'followBeta',!r.followBeta)
+    else if(k==='sourceZip')await change(r,'zipOnly',r.zipOnly==null?true:r.zipOnly?false:null)
     else await change(r,'installAfter',r.installAfter==null?true:r.installAfter?false:null)
     return
   }

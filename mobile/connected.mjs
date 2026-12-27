@@ -198,17 +198,18 @@ function report(s,x,now){
   need(Number.isSafeInteger(x.seq)&&['running','checking','extracting','paused','queued','done','error','cancelled'].includes(x.state))
   need(!['done','cancelled'].includes(j.state))
   need(Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=j.total&&Number.isFinite(x.speed)&&x.speed>=0)
-  if(x.state==='done')need(x.verified===true&&x.extracted===true&&x.bytes===j.total&&Number.isSafeInteger(x.count)&&x.count>0)
+  if(x.state==='done')need(x.verified===true&&x.bytes===j.total&&
+    (j.zipOnly?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
   Object.assign(j,{seq:x.seq,bytes:x.bytes,speed:x.speed,state:x.state,percent:x.bytes*100/j.total,
     extraction:Number.isFinite(x.extraction)?Math.max(0,Math.min(x.extraction,100)):0,
-    verified:x.verified===true,extracted:x.state==='done',removed:x.state==='done'&&x.removed===true,
+    verified:x.verified===true,extracted:x.state==='done'&&!j.zipOnly,removed:x.state==='done'&&x.removed===true,
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
-  if(j.extracted){
+  if(j.state==='done'){
     // Une coupure après extraction peut différer la réception du rapport.
     if(Number.isSafeInteger(x.completedAt)&&x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
     downloaded(s,j,true)
-    activity(s,'Extraction terminée · '+find(s,j.release,false).r.name,'check',now)
-    alert(s,j.release,'Téléchargement et extraction terminés',now,'transfer')
+    activity(s,(j.zipOnly?'ZIP vérifié · ':'Extraction terminée · ')+find(s,j.release,false).r.name,'check',now)
+    alert(s,j.release,j.zipOnly?'ZIP vérifié':'Téléchargement et extraction terminés',now,j.zipOnly?'zip':'transfer')
   }
 }
 function exchange(s,b,now){
@@ -225,7 +226,7 @@ function exchange(s,b,now){
       s.commands.shift()
       if(b.accepted===true&&c.kind==='download'){
         const {p}=find(s,c.target,false)
-        s.jobs.unshift({id:c.id,release:p.id,state:'queued',seq:0,total:Math.round(p.size*1048576),bytes:0,
+        s.jobs.unshift({id:c.id,release:p.id,zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(p.size*1048576),bytes:0,
           speed:0,percent:0,at:now,order:now})
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
@@ -245,9 +246,13 @@ function exchange(s,b,now){
     const source=find(s,job?.release||c.target,false)
     if(source){
       const {r,p}=source
+      if(c.kind==='download'&&!c.sent){
+        c.zipOnly=!!(r.zipOnly??s.prefs.zipOnly)
+        c.keepZip=!!s.prefs.keepZip
+      }
       c.sent=true
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
-        release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576),repeat:!!c.repeat,keepZip:!!s.prefs.keepZip}
+        release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576),repeat:!!c.repeat,keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
     }
   }
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,

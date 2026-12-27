@@ -134,7 +134,7 @@ def options(win,row,archive=False):
         if not default.isChecked():state["keepZip"]=keep.isChecked()
         win.cfg.setdefault("archive71",{})[name]=state
         win.save()
-        win.say("Extraction et contrôle des fichiers toujours actifs.")
+        win.say("Options enregistrées. Le mode ZIP seul conserve toujours l’archive vérifiée.")
     else:
         changes=[]
         for field,value,initial in (("mute",not alerts.isChecked(),False),("transferAlert",confirm.isChecked(),True),

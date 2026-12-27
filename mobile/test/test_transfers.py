@@ -76,6 +76,32 @@ class WindowsTests(unittest.TestCase):
             self.agent.run_job(job)
         return job
 
+    def test_zip_only_checked_and_reopened(self):
+        self.cmd.update(zipOnly=True)
+        self.agent.can_open=True
+        with patch("windows.os.startfile",create=True) as launch:
+            j=self.start()
+            directory=self.agent.folder(j)
+            launch.assert_called_once_with(str(directory.parent))
+        self.assertFalse(directory.exists())
+        self.assertFalse(j["removed"] or j["extracted"])
+        self.assertEqual(j["state"],"done")
+        self.assertTrue(j["verified"])
+        path=directory.parent / "atlas - v1.zip"
+        self.assertEqual(path.read_bytes(),self.api.data)
+        new=self.create()
+        new.can_open=True
+        self.assertEqual(new.checked_destination(new.jobs[j["id"]]),str(path.parent))
+        path.write_bytes(b"remplacement")
+        with self.assertRaises(ValueError):new.checked_destination(j)
+
+    def test_zip_only_block_unsafe(self):
+        self.cmd.update(zipOnly=True)
+        self.api=Transport(makezip("../sortie"))
+        self.agent.api=self.api
+        self.cmd["total"]=len(self.api.data)
+        self.assertEqual(self.start()["state"],"error")
+
     def test_disconnect_resume_verified_boundary(self):
         self.api.failure = "break"
         job = self.start()

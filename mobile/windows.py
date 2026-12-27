@@ -217,9 +217,13 @@ class Agent:
             return False
 
     def checked_destination(self, job):
-        require(self.can_open and job["state"] == "done" and job["verified"] and job["extracted"])
+        require(self.can_open and job["state"] == "done" and job["verified"])
         require(job["command"]["repo"] in self.approved and ORDER.fullmatch(job["id"]))
-        require(self.valid_folder(job))
+        if job["command"].get("zipOnly"):
+            path = archive.safe_path(self.folder(job).parent / (self.title(job)+".zip"))
+            require(path.is_file() and self.file_hash(path)==job.get("archiveHash"))
+            return str(path.parent)
+        require(job.get("extracted") and self.valid_folder(job))
         return str(self.folder(job))
 
     def show_completed(self, job):
@@ -341,7 +345,17 @@ class Agent:
         archive.inspect(path, tick)
         with self.lock:
             tick()
-            self.update(j, verified=True, state="extracting", extraction=0)
+            if not c.get("zipOnly"):
+                self.update(j, verified=True, state="extracting", extraction=0)
+        policy=self.settings.get("archive71",{}).get(c["repo"],{})
+        if c.get("zipOnly"):
+            require(archive.stamp(path)==original and self.file_hash(path)==digest and archive.stamp(path)==original)
+            with self.lock:
+                tick()
+                self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False,
+                            archiveHash=digest,completedAt=int(time.time()*1000))
+            return self.open_result(j,policy)
+
         meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié")
 
         def progress():
@@ -356,7 +370,6 @@ class Agent:
         proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
         require(archive.fingerprint(folder) == proof)
         removed = False
-        policy=self.settings.get("archive71",{}).get(c["repo"],{})
         if (self.delete and not policy.get("keepZip",c.get("keepZip")) and j.get("identity") == original[:2] and archive.stamp(path) == original
                 and self.file_hash(path) == digest and archive.stamp(path) == original):
             try:
@@ -366,7 +379,10 @@ class Agent:
                 pass
         self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False,
                     completedAt=int(time.time()*1000), extractedPath=str(folder))
-        # Effet unique à la fin de cette extraction, jamais lors de la relecture du journal.
+        self.open_result(j,policy)
+
+    def open_result(self,j,policy):
+        # Effet unique à la fin du transfert, jamais lors de la relecture du journal.
         if self.can_open and policy.get("open",True):
             try:
                 self.show_completed(j)

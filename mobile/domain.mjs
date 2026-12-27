@@ -23,7 +23,7 @@ export function find(s,key,active=true){
 export function alert(s,release,text,now,type="release",recipient){
   if(!s.prefs.alerts)return
   const source=find(s,release,false)?.r
-  if(type==='release'&&source?.mute||type==='transfer'&&source?.transferAlert===false)return
+  if(type==='release'&&source?.mute||['transfer','zip'].includes(type)&&source?.transferAlert===false)return
   const deferred=quiet(s.prefs,now)
   s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient})
   s.notices=s.notices.slice(0,40)
@@ -42,7 +42,7 @@ export function can(s,kind,target,repeat=false) {
       !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'&&!(repeat&&j.state==='done')))
   }
   const j=s.jobs.find(job=>job.id===target)
-  if(kind==='folder')return j?.state==='done'&&!!j.extracted
+  if(kind==='folder')return j?.state==='done'&&(!!j.extracted||!!j.zipOnly&&!!j.verified)
   if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)
   if(!j||finished(j))return false
   if(kind==='pause')return ['queued','running'].includes(j.state)
@@ -63,7 +63,7 @@ function consume(s,now){
     if(kind==='open')activity(s,'Ouverture simulée sur le PC','pc',now)
     else if(kind==='folder')activity(s,'Ouverture simulée du dossier','pc',now)
     else if(kind==='download'){
-      s.jobs.unshift({id:cmd.id,release:target,state:'queued',percent:0,at:now,order:nextOrder(s)})
+      s.jobs.unshift({id:cmd.id,release:target,zipOnly:!!(find(s,target).r.zipOnly??s.prefs.zipOnly),state:'queued',percent:0,at:now,order:nextOrder(s)})
       activity(s,'Archive ajoutée à la file','download',now)
     }else{
       const j=s.jobs.find(v=>v.id===target)
@@ -92,14 +92,19 @@ function progress(s,now) {
     if(j.percent===100)j.state='checking'
   }else if(j.state==='checking'&&elapsed>=1600){
     j.verified=true
-    j.state='extracting'
     j.at=now
+    if(j.zipOnly){
+      Object.assign(j,{state:'done',extracted:false,removed:false,count:0})
+      Object.assign(r,{downloaded:p.tag,downloadedAt:now,downloadedRelease:p.id,extracted:false})
+      activity(s,r.name+' '+p.tag+' · ZIP vérifié','check',now)
+      alert(s,p.id,'ZIP vérifié',now,'zip')
+    }else j.state='extracting'
   }else if(j.state==='extracting'&&elapsed<3000){
     j.extraction=elapsed/30
   }else if(j.state==='extracting'&&elapsed>=3000){
     Object.assign(j,{state:'done',extracted:true,removed:true,verified:true,extraction:100})
     j.at=now
-    r.downloaded=p.tag;r.downloadedAt=now;r.downloadedRelease=p.id
+    r.extracted=true;r.downloaded=p.tag;r.downloadedAt=now;r.downloadedRelease=p.id
     if(r.installAfter??s.prefs.installAfter){r.local=p.tag;r.localOrigin='policy'}
     activity(s,r.name+' '+p.tag+' extrait sur le PC','check',now)
     alert(s,p.id,'Extraction simulée terminée',now)
@@ -148,8 +153,8 @@ export function ingest(s,record,now){
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
-    const allowed=['star','active','category','followBeta','installAfter','local','read','ignore','mute','transferAlert','translate']
-    const preference=['alerts','quiet','sync','installAfter','keepZip','color','start','end'].includes(field)&&target==='global'
+    const allowed=['star','active','category','followBeta','installAfter','zipOnly','local','read','ignore','mute','transferAlert','translate']
+    const preference=['alerts','quiet','sync','installAfter','keepZip','zipOnly','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
     need(r,'Élément introuvable',404)
@@ -165,7 +170,7 @@ export function act(s,{kind,target,value},device,now){
       need(next===null||r.releases.some(p=>p.tag===next))
       const p=r.releases.find(p=>p.tag===(next||r.ignore))
       if(p)return act(s,{kind:'ignore',target:p.id},device,now)
-    }else need(typeof next==='boolean'||(field==='installAfter'&&next===null))
+    }else need(typeof next==='boolean'||(['installAfter','zipOnly'].includes(field)&&next===null))
     r[field]=next
     return
   }
@@ -283,7 +288,7 @@ export function act(s,{kind,target,value},device,now){
     return 'Rappel programmé dans 24 heures'
   }
   if(kind==='pref'){
-    const valid=['alerts','quiet','sync','cache','installAfter','keepZip'].includes(target)?typeof value==='boolean':
+    const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly'].includes(target)?typeof value==='boolean':
       target==='color'?['menthe','bleu','lilas'].includes(value):
       ['start','end'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)

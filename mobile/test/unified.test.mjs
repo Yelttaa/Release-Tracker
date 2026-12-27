@@ -192,3 +192,26 @@ test('Préférences par dépôt pour les alertes et la traduction partagées par
   assert.equal(t.state().notices.filter(n=>n.type==='transfer').length,0)
   assert.equal(t.state().repos[0].downloaded,'v2.0.0')
 })
+
+test('ZIP seul vérifié, réglage figé à la prise en charge et aucun marquage automatique',()=>{
+  const t=devices()
+  t.win('change','global',{field:'installAfter',before:null,next:true})
+  t.mobile('change',t.id,{field:'zipOnly',before:null,next:true})
+  t.mobile('download','gh-7')
+  const c=t.pc('poll').command
+  assert.equal(c.zipOnly,true)
+  t.win('change',t.id,{field:'zipOnly',before:true,next:null})
+  assert.equal(t.pc('poll').command.zipOnly,true)
+  t.pc('poll',{ack:c.id,accepted:true})
+  const report={id:c.id,state:'done',seq:4,verified:true,extracted:false,removed:false,count:0,bytes:10,speed:0}
+  assert.throws(()=>t.pc('poll',{reports:[{...report,removed:true}]}))
+  t.pc('poll',{reports:[report]})
+  t.pc('poll',{reports:[report]})
+  const r=t.pc('desktop').repos[0]
+  assert.equal(r.downloaded,'v2.0.0')
+  assert.ok(!r.local)
+  assert.equal(t.state().repos[0].extracted,false)
+  assert.equal(t.state().notices.filter(n=>n.type==='zip').length,1)
+  t.mobile('folder',c.id)
+  assert.equal(t.pc('poll').command.target,c.id)
+})
