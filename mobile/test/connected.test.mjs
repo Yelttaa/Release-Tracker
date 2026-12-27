@@ -306,3 +306,22 @@ test('Le relais refuse une redirection GitHub sans interroger la nouvelle destin
   }),e=>e.status===302)
   assert.equal(calls,1)
 })
+
+test('Le secret facultatif reste réservé aux lectures GitHub et ne modifie pas le délai de reprise',async()=>{
+  const credential=secret().replace(/[-]/g,'a')
+  let calls=0
+  const send=async(url,init)=>{
+    assert.equal(new URL(url).origin,'https://api.github.com')
+    assert.equal(init.redirect,'manual')
+    assert.ok(init.headers.Authorization==='Bearer '+credential)
+    calls++
+    return Response.json([])
+  }
+  await scanSource('demo/atlas',send,{},credential)
+  await assert.rejects(scanSource('https://example.invalid',send,{},credential))
+  assert.equal(calls,1)
+  const t=lab()
+  t.db().throttled=Date.now()+3600000
+  assert.throws(()=>t.act('check'),/Quota GitHub/)
+  assert.equal(t.db().s.checked,0)
+})

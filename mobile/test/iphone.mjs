@@ -45,6 +45,29 @@ try{
       assert.deepEqual(metrics,{gap:Math.max(10,bottom-14),space:12,fixed:true,taps:5})
       if(!missing&&width===402)await page.screenshot({path:'.local/iphone-'+id+'.png'})
     }
+    if(!missing){
+      await page.route('**/api/state',async route=>{
+        const response=await route.fetch()
+        const data=await response.json()
+        const repo={...data.repos[0],local:null}
+        await route.fulfill({json:{...data,repos:[repo],monitor:'Quota GitHub temporairement atteint',last:0,activity:[]}})
+      })
+      await page.goto('http://127.0.0.1:'+srv.address().port+'/#home')
+      await page.reload()
+      await page.locator('.monitor').waitFor()
+      assert.match(await page.locator('.tracked').innerText(),/1 dépôt suivi$/)
+      assert.doesNotMatch(await page.locator('.updates').innerText(),/Tout est à jour/)
+      assert.equal(await page.locator('.updates').getAttribute('data-action'),'tracked')
+      // La vague décorative dépasse volontairement de 2 %. Vérifier les contrôles et les horaires.
+      assert.ok(await page.locator('.hero').evaluate(el=>{
+        const box=el.getBoundingClientRect()
+        return [...el.querySelectorAll('button,.timing,.timing>span')].every(control=>{
+          const rect=control.getBoundingClientRect()
+          return rect.left>=box.left&&rect.right<=box.right&&control.scrollWidth<=control.clientWidth+1
+        })
+      }))
+      if(width===402)await page.screenshot({path:'.local/iphone-quota.png'})
+    }
     await page.close()
     srv.close()
     console.log('WebKit installé',width,height,'écart de viewport',missing,'✓ cinq onglets')

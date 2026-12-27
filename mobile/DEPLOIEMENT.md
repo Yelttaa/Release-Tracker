@@ -108,3 +108,11 @@ Edge affiche le QR local temporaire. Ne pas le partager. Sa valeur est placée d
 | Retour arrière | Rétablir la dernière version vérifiée du Worker sur le même compte, en conservant la base et ses secrets. Relancer le client V7 compatible depuis une copie de travail séparée. Ne jamais réinitialiser une identité ou une base pour contourner une erreur. |
 
 Le journal de reprise est dans [PROGRESSION-V7.md](PROGRESSION-V7.md). Les captures de recette sont locales et contiennent exclusivement des données fictives.
+
+## Quota GitHub et lecture facultative dédiée
+
+Le relais fonctionne par défaut sans identifiant GitHub. Les appels publics ont une [limite de 60 requêtes par heure et par adresse IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Sur un hébergement partagé, cette limite peut être atteinte même si le profil surveille peu de dépôts. Le message sur l’accueil indique une nouvelle tentative automatique au créneau autorisé. Les fiches déjà présentes restent consultables. Aucun changement de fréquence et aucune relance forcée ne sont nécessaires.
+
+Si le quota reste épuisé pendant plusieurs contrôles et **uniquement sur décision du propriétaire**, le relais accepte un secret facultatif `V7_PUBLIC_GITHUB_READ`. Sur GitHub, utiliser un jeton à durée limitée, indépendant de la production, en choisissant la lecture seule des dépôts publics. L’API [Lister les publications](https://docs.github.com/en/rest/releases/releases#list-releases) ne nécessite aucun accès en écriture. Ne pas donner accès à un dépôt privé, aux workflows ou à l’administration. Ne pas réutiliser le jeton du poste, de l’outil Git ou de l’automatisation stable.
+
+Dans le compte Cloudflare de test, sélectionner le Worker de recette, puis ajouter une variable de **type Secret** sous ce nom selon le [guide des secrets Workers](https://developers.cloudflare.com/workers/configuration/secrets/). Saisir la valeur directement dans le formulaire sécurisé. Ne jamais la placer dans un message, le terminal en clair, un fichier suivi, le code de la PWA ou une URL. Enregistrer et attendre le contrôle normal. Si ce secret est retiré, le relais revient aux lectures publiques. Le client ne le reçoit jamais. Cette option ne doit pas servir à ignorer un délai de reprise imposé par GitHub.

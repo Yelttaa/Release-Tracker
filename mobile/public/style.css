@@ -234,3 +234,7 @@ body.typing dialog{max-height:calc(var(--visible,100dvh) - env(safe-area-inset-t
 .job .profile .sub{display:block}
 .job .profile>svg{color:var(--sub)}
 @media(max-height:400px){#phone:has(input:focus){height:100dvh}body:has(input:focus) nav{display:none}#toast{display:none}}
+
+.monitor{display:flex;align-items:center;gap:10px;font-size:14px;line-height:1.4;padding:12px 14px;border:1px solid #ffc87830;border-radius:16px;background:#ffc8780c;color:#ffd594;margin:14px 0 0}
+.monitor svg{flex:none}
+@media(max-width:365px){.hero .timing{gap:4px;flex-wrap:wrap}}

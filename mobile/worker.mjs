@@ -92,7 +92,7 @@ export class PrivateRelay extends DurableObject{
       await Promise.all(repos.slice(i,i+4).map(async r=>{
         const cache={tag:r.tag}
         try{
-          const data=await scanSource(r.owner+'/'+r.slug,fetch,cache)
+          const data=await scanSource(r.owner+'/'+r.slug,fetch,cache,this.env.V7_PUBLIC_GITHUB_READ)
           const avatar=r.avatar||await ownerId(r.owner).catch(()=>null)
           results.push({id:r.id,avatar,data,tag:cache.tag})
         }catch(e){failures++;throttled=Math.max(throttled,cache.wait||0);reason=e.status?' · HTTP '+e.status:' · réseau'}

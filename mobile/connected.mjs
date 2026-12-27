@@ -120,11 +120,14 @@ export function mergeFeed(s,r,items,now){
   for(const entry of items.slice(0,4).reverse())recordRelease(s,r,entry,now,first)
   r.scanned=true
 }
-export async function scanSource(repo,send=fetch,cache={}){
+export async function scanSource(repo,send=fetch,cache={},credential){
   need(namePattern.test(repo))
+  // Secret optionnel propre à la recette. Aucune reprise d’un jeton du PC ou d’une variable CI.
+  if(credential)need(typeof credential==='string'&&/^[a-zA-Z0-9_]{20,255}$/.test(credential),'Accès de lecture invalide',403)
   const res=await send('https://api.github.com/repos/'+repo+'/releases?per_page=4',{
     headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
-      ...(cache.tag?{'If-None-Match':cache.tag}:{})},
+      ...(cache.tag?{'If-None-Match':cache.tag}:{}),
+      ...(credential?{Authorization:'Bearer '+credential}:{})},
     redirect:'manual',signal:AbortSignal.timeout(9000)})
   if(res.status===304&&cache.tag)return null
   if(!res.ok){
@@ -288,6 +291,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       delete dev.delivery
       return {message:'Notifications désactivées'}
     case 'check':
+      need(!(db.throttled>now),'Quota GitHub atteint · Reprise au prochain contrôle autorisé',429)
       need(now-s.checked>=1800000,'Contrôle déjà demandé dans les 30 dernières minutes',429)
       s.checked=now
       return {scan:true,message:'Vérification demandée'}
