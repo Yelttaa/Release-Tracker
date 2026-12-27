@@ -62,3 +62,13 @@ Les transferts horodatés gardent la date de réussite même si le rapport parvi
 Les contrôles ont réussi sur 52 tests Python V7, 48 tests JavaScript et deux intégrations SQLite locales. Les 152 tests Windows existants ont réussi avant les derniers ajustements du module Unified. La suite Qt et mobile couplée a été rejouée hors écran. La validation privée en lecture seule a produit une sauvegarde DPAPI vérifiée et un rapprochement local. Aucune valeur personnelle n’est reportée ici.
 
 Pour la suite, consulter [le guide de validation, de migration et de retour arrière](UNIFIED.md). Ne pas lancer la migration avant le bilan de comparaison et l’autorisation. Le Worker Unified a seulement été compilé localement. Le contrôle final sur un appareil iOS associé, les mesures du relais réel et un redémarrage Windows autorisé restent à faire après déploiement.
+
+### V7.1 · détection des installations et recette HTTPS
+
+La fiche commune distingue une déclaration manuelle, une déclaration après extraction et une vérification par fichiers datée. Les associations et références restent sur le PC. Les dossiers choisis pour les transferts, l’ouverture du dossier, la conservation de l’archive et les préférences de notification par dépôt sont pris en compte. Le démarrage de fond charge Qt uniquement à l’ouverture de la fenêtre.
+
+Le nouveau Worker de recette possède une base SQLite et une identité dédiées. Il ne planifie aucun contrôle. Les opérations d’import du catalogue réel et les lectures GitHub y sont bloquées. Le client de recette ne fournit que des fichiers texte fictifs. L’appairage à usage unique, la déconnexion, la persistance des préférences, la commande mobile et la lecture croisée du tag par Qt et WebKit ont été vérifiés. Les clients automatiques ont été déconnectés. L’assistant local se lance avec `pythonw -B iphone71.py` dans le dossier préparé.
+
+Sur la même révision applicative, les 152 tests Windows, 62 tests Python V7, 52 tests JavaScript et deux intégrations SQLite ont réussi. Les parcours couplés, les gestes et les quatre configurations WebKit ont été rejoués. La sonde Windows a vérifié la commande d’autodémarrage dans une clé temporaire distincte, l’instance unique, l’initialisation de l’icône et le client de fond sur le relais fictif.
+
+Reste à valider sur matériel physique la PWA installée, Web Push et une véritable ouverture de session Windows. Consulter les écarts de parité dans [le guide](UNIFIED.md). La recette est indépendante de la campagne en cours. Ne pas utiliser ses clés ni sa base pour une migration et ne pas retirer les services existants sans validation.

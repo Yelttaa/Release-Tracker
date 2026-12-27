@@ -22,6 +22,8 @@ export function find(s,key,active=true){
 }
 export function alert(s,release,text,now,type="release",recipient){
   if(!s.prefs.alerts)return
+  const source=find(s,release,false)?.r
+  if(type==='release'&&source?.mute||type==='transfer'&&source?.transferAlert===false)return
   const deferred=quiet(s.prefs,now)
   s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient})
   s.notices=s.notices.slice(0,40)
@@ -146,7 +148,7 @@ export function ingest(s,record,now){
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
-    const allowed=['star','active','category','followBeta','installAfter','local','read','ignore']
+    const allowed=['star','active','category','followBeta','installAfter','local','read','ignore','mute','transferAlert','translate']
     const preference=['alerts','quiet','sync','installAfter','keepZip','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)

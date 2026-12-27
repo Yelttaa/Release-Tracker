@@ -111,9 +111,9 @@ function tick(){
 function readOnly(){
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
-    if(['star','follow','followBeta','policy','installed','markDownloaded','read','pref'].includes(name)&&
+    if(['star','follow','followBeta','policy','installed','markDownloaded','read','pref','sourceMute','sourceAlert','sourceTranslate'].includes(name)&&
       (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
-    if(!name||['again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
+    if(!name||['sourceMute','sourceTranslate','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -186,6 +186,7 @@ function show(type,id=''){
   popup=type;item=id
   const content=sheet(state,type,id,offline)
   if(content)modal(...content)
+  if(type==='repoInfo'&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
 }
 function go(name){
   if(!state||!tabs.includes(name))return
@@ -255,7 +256,7 @@ function apply(value){
   }
 }
 function plan(){
-  const moving=state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+  const moving=popup==='repoInfo'&&state?.prefs.sync||state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
   nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
@@ -368,6 +369,11 @@ document.addEventListener('click',async ev=>{
     const v=k==='installed'?r.releases.find(p=>p.id===id).tag:r.downloaded
     if(await change(r,'local',v))show('repoInfo',r.id)
     return
+  }
+  if(['sourceMute','sourceAlert','sourceTranslate'].includes(k)){
+    const r=state.repos.find(r=>r.id===id)
+    const field={sourceMute:'mute',sourceAlert:'transferAlert',sourceTranslate:'translate'}[k]
+    return change(r,field,field==='mute'?!r.mute:r[field]===false)
   }
   if(k==='followBeta'||k==='policy'){
     const r=state.repos.find(r=>r.id===id)

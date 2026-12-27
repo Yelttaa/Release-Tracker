@@ -1,4 +1,4 @@
-import {versions,compare,counts} from './versions.js'
+import {versions,compare,counts,installation} from './versions.js'
 import {icon,avatar} from './art.js'
 import {escape as e,btn,clock,short,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
 
@@ -13,7 +13,7 @@ const active=j=>!['done','cancelled','error'].includes(j.state)
 const states={error:'Échec',queued:'En attente',running:'Téléchargement',checking:'Vérification',extracting:'Extraction en cours',paused:'En pause',done:'Extraction terminée',cancelled:'Annulé'}
 function versionLine(r){
   if(!r.active)return 'Suivi suspendu'
-  const value=r.local?'Installée · '+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non détectée'
+  const value=r.local?(r.verifiedTag===r.local?'Vérifiée · ':'Déclarée · ')+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non détectée'
   return value+(hasUpdate(r)?' → <b>'+e(versions(r).tag)+'</b>':!r.local&&!r.downloaded&&r.tag?' · '+e(r.tag):'')
 }
 export function repoList(s,filter,query){
@@ -116,7 +116,7 @@ function publication(s,key,offline){
   const archive=s.jobs.find(j=>j.release===p.id&&j.state!=='cancelled')
   const waiting=s.commands.some(c=>c.kind==='download'&&c.target===p.id)
   const opening=s.commands.some(c=>c.kind==='open'&&c.target===p.id)
-  const notes=p.notes.map(([category,...lines])=>'<h3>'+icon(/install/i.test(category)?'box':/perform/i.test(category)?'activity':/correct/i.test(category)?'check':/avert|incomp|import/i.test(category)?'warning':'plus',17)+e(category)+'</h3><ul>'+lines.map(l=>'<li>'+e(l)+'</li>').join('')+'</ul>').join('')
+  const notes=(r.translate===false?[]:p.notes).map(([category,...lines])=>'<h3>'+icon(/install/i.test(category)?'box':/perform/i.test(category)?'activity':/correct/i.test(category)?'check':/avert|incomp|import/i.test(category)?'warning':'plus',17)+e(category)+'</h3><ul>'+lines.map(l=>'<li>'+e(l)+'</li>').join('')+'</ul>').join('')
   const when=new Date(p.at).toLocaleString('fr-FR',{timeZone:'Europe/Paris',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})
   const queue=!s.pc
   const dl=archive||waiting?action('go','download','download',waiting?'En attente du PC':states[archive.state],'primary'):
@@ -124,7 +124,7 @@ function publication(s,key,offline){
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
     ${r.extracted!==false&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
-    <div class="notes">${notes||(p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
+    <div class="notes">${notes||(r.translate===false&&p.original?'':p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
     ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
     ${p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
@@ -178,17 +178,24 @@ export function sheet(s,type,key,offline){
       if(!r)return ['Dépôt',empty('Dépôt indisponible')]
       const v=versions(r)
       const policy=r.installAfter==null?'Global · '+(s.prefs.installAfter?'oui':'non'):r.installAfter?'Oui':'Non'
-      const badges=p=>[[compare(r.local,p.tag)===0,'Installée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
+      const badges=p=>[[compare(r.local,p.tag)===0,r.verifiedTag===r.local?'Vérifiée':'Déclarée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
         .filter(([yes])=>yes).map(([,label])=>'<span>'+label+'</span>').join('')
       return ['Dépôt','<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(r.owner)+'</span></span></div>'+
-        panel(field('État',v.status)+field('Installée',r.local)+field('Téléchargée sur PC',r.downloaded)+
+        panel(field('État',v.status)+field('Installée',r.local)+field('Installation',installation(r))+
+          (r.verifiedTag&&r.verifiedTag!==r.local?field('Fichiers identifiés',r.verifiedTag):'')+
+          (r.verifiedAt?field(r.verifiedTag?'Vérifiée le':'Contrôle sans preuve',date(r.verifiedAt)):'')+
+          field('Téléchargée sur PC',r.downloaded)+
           field('Dernière stable',v.stable)+field('Dernière préversion',v.beta)+field(r.dateSource==='extraction'?'Dernière extraction':r.dateSource==='relay'?'Confirmation du transfert':'Dernier téléchargement',r.downloadedAt?date(r.downloadedAt):'—'))+
-        (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):'')+
-        action('editVersion',r.id,'box','Modifier la version installée','row')+
+        (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):
+          !r.local?action('editVersion',r.id,'check','Marquer comme installée','primary wide space'):'')+
+        action('editVersion',r.id,'box',r.local?'Modifier la version installée':'Choisir une version','row')+
         (r.active&&r.releases.length?group('Versions',panel(r.releases.map(p=>releaseRow({r,p})+'<div class="tags71">'+badges(p)+'</div>').join(''))):'')+
         group('Suivi',panel(toggle('Favori','star',r.star,r.id,'star')+
           action('editCategory',r.id,'repo','Catégorie · '+e(r.category||'Aucune'),'row')+
           toggle('Suivre les préversions','followBeta',!!r.followBeta,r.id,'activity')+
+          toggle('Alertes de publication','sourceMute',!r.mute,r.id,'bell')+
+          toggle('Confirmer les transferts','sourceAlert',r.transferAlert!==false,r.id,'check')+
+          toggle('Traduire les notes','sourceTranslate',r.translate!==false,r.id,'repo')+
           action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))+
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }

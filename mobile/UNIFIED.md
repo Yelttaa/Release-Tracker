@@ -41,3 +41,29 @@ En cas de divergence, arrêter l’envoi de nouvelles commandes. Attendre la fin
 ## Limites de validation
 
 Les fenêtres de démonstration utilisent des données fictives. Les opérations du PC et les bannières y sont simulées. Les contrôles réels du profil n’effectuent aucune migration, aucune modification de jeu et aucune notification. Le budget des requêtes dépend du nombre d’appareils ouverts et de la durée des transferts. Les tests de SQLite locaux ne démontrent pas à eux seuls le respect du plafond CPU en production. Vérifier les mesures Cloudflare avant la bascule avec les [limites Workers](https://developers.cloudflare.com/workers/platform/limits/) et les [limites Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/).
+
+## Installation déclarée ou vérifiée
+
+Dans la fiche Windows, **Associer un dossier** désigne le répertoire où les fichiers du dépôt sont installés. Sélectionner la racine qui correspond au contenu du dossier extrait. Le bouton **Comparer** relance le contrôle et **Dissocier** retire le lien sans supprimer de fichier. La démonstration et la recette guidée n’ouvrent aucun dossier personnel.
+
+Le client examine les références d’extractions conservées dans les journaux V6 et V7. Il contrôle l’intégrité du dossier extrait puis retrouve uniquement les chemins attendus dans le dossier associé. La comparaison vérifie les tailles, les condensats et le manifeste complet. Les fichiers personnels supplémentaires ne sont pas parcourus. Si les fichiers attendus manquent, ont été modifiés ou désignent plusieurs tags différents, le logiciel s’abstient de certifier la version. Les liens, les jonctions, les fichiers liés en dur et les emplacements confondus sont refusés. Une correspondance atteste les fichiers connus à l’instant affiché. Elle ne prouve ni le chargement dans un jeu ni le fonctionnement du logiciel.
+
+L’association, le lancement du client et la fin d’un transfert déclenchent un contrôle lorsque des références sont disponibles. La révision associée au contrôle protège la dernière déclaration si un autre appareil intervient. Les choix explicites et les résultats de comparaison restent distingués. Le relais reçoit les tags, les identifiants internes et les dates nécessaires. Aucun chemin d’installation et aucune empreinte de fichier ne sont transmis.
+
+**Marquer comme installée** reprend le tag téléchargé ou ouvre le sélecteur. **Modifier la version installée** permet de choisir une autre publication ou de saisir le tag. Sur les nouveaux profils, la déclaration après extraction reste facultative. Un choix explicite peut être préparé localement sous DPAPI pour une campagne précise. Il sera appliqué à l’initialisation du profil Unified, sans réinterprétation rétroactive des extractions. Le réglage d’un dépôt est prioritaire.
+
+Le dossier de téléchargement est configurable depuis le menu du dépôt sur Windows. Les nouvelles archives vont dans le sous-dossier ReleaseTracker de l’emplacement choisi. Les anciens emplacements restent associés aux transferts existants. Choisir un répertoire distinct de toute installation personnelle. Depuis une fiche ouverte, la consultation automatique du relais vise environ 3,5 secondes. La livraison effective dépend du réseau et de l’état de l’application.
+
+## Recette iPhone isolée
+
+Lancer `pythonw -B iphone71.py` avec le profil de recette déjà configuré. Le premier QR sert à ouvrir l’adresse HTTPS dans Safari. Choisir **Partager → Sur l’écran d’accueil** puis ouvrir **Test RT 7.1**. Le second QR est généré à la demande sur le PC. Il est valable deux minutes et utilisable une seule fois. Si Safari s’ouvre au lieu de l’app installée, copier le code dans la PWA de test. Ne transmettre ni le code ni une capture. Cliquer sur **Ouvrir le client de test Windows** et le garder ouvert pendant les transferts. Fermer cette fenêtre pour arrêter uniquement l’agent de recette.
+
+Comparer une version vérifiée et une déclaration manuelle, puis essayer un favori dans les deux sens. Choisir un dépôt fictif sans transfert, télécharger et vérifier l’état. Le client de recette reçoit les commandes par le véritable relais. Il produit localement une petite archive de fichiers texte, sans exécutable ni accès aux dossiers personnels. Le test ne valide donc pas un téléchargement GitHub public. Pour les notifications sur iOS, autoriser Web Push uniquement dans l’icône de recette, puis effectuer le contrôle sur l’appareil. Révoquer l’accès de test à la fin.
+
+## Écarts à lever avant retrait de la V6
+
+- Le démarrage réel après ouverture de session nécessite une validation autorisée. Le test technique utilise une clé de registre jetable distincte de la clé Run. Il ne programme aucune nouvelle exécution automatique.
+- L’ancien mécanisme de mise à jour Windows lié à la branche stable, ses opérations de gestion du jeton et le canal ntfy restent dans la V6. La recette ne doit pas les modifier. La distribution de mises à jour Unified devra être validée sur une cible dédiée.
+- Les commandes de synchronisation Unified consultent le catalogue du relais. Le déclenchement GitHub Actions de la V6 reste indépendant. La recette ne comporte aucun contrôle GitHub planifié, aucune clé de production et aucun accès à la liste surveillée.
+- L’extraction vérifiée reste obligatoire dans le flux Unified. Le mode ZIP seul, le classement automatisé des anciennes versions, la gestion fine du débit et la reprise de toutes les règles horaires ou de priorité V6 n’ont pas une parité complète. Les destinations historiques ne sont pas reconduites automatiquement comme autorisation d’écriture.
+- Les versions antérieures sont rapprochées pour retrouver le dernier téléchargement et les références d’extraction. Le journal complet de la V6 n’est pas chargé sur le serveur. Les originaux et leurs sauvegardes restent à conserver.

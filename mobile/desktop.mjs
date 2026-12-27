@@ -21,10 +21,10 @@ export function desktop(s){
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
     commands:s.commands.map(({target,kind})=>({target,kind})),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,
-      summary:versions(r),days:r.days,category:r.category,followBeta:r.followBeta,installAfter:r.installAfter,ignore:r.ignore,
-      local:r.local,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
+      summary:versions(r),mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,installAfter:r.installAfter,ignore:r.ignore,
+      local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
       releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,file:p.file,size:p.size,
-        notes:i<4?(p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,1700):''}))})),
+        notes:i<4?(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,1700):''}))})),
     jobs:s.jobs.map(({id,release,at,state,percent,verified,extracted,count,speed,bytes,total,extraction})=>
       ({id,release,at,state,percent,verified,extracted,count,speed,bytes,total,extraction})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
@@ -32,7 +32,7 @@ export function desktop(s){
 }
 
 // Import ponctuel par le client Windows. Ne jamais écraser une saisie récente.
-export function seed(db,items,now){
+export function seed(db,items,now,declare){
   need(!db.trial||db.trial.end<=now,'Comparaison en cours',409)
   need(Array.isArray(items)&&items.length<=20)
   const s=db.s
@@ -61,5 +61,25 @@ export function seed(db,items,now){
     }
     r.migrated71=true
   }
+  if(declare===true&&items.length&&!db.profile71Initialized&&s.prefs.installAfter==null)s.prefs.installAfter=true
+  if(items.length)db.profile71Initialized=true
+  return {ok:true}
+}
+
+// Seul le client PC authentifié peut produire une vérification par fichiers.
+// Une déclaration concurrente est conservée, même en cas de divergence.
+export function files(s,b,now){
+  const r=s.repos.find(v=>v.id===b.target&&v.active&&v.approved)
+  need(r,'Dépôt non autorisé',403)
+  const tag=b.tag
+  need(tag===null||typeof tag==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}$/.test(tag))
+  need((r.local??null)===b.before&&(r.verifiedAt??null)===b.previous,'État modifié',409)
+  if(tag&&(!r.local||r.localOrigin==='files')){
+    r.local=tag;r.localOrigin='files'
+  }else if(!tag&&r.localOrigin==='files'){
+    r.local=null;r.localOrigin='cleared'
+  }
+  r.verifiedTag=tag
+  r.verifiedAt=now
   return {ok:true}
 }

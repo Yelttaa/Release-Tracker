@@ -126,7 +126,8 @@ class Cancelled(Exception):
 
 
 class Agent:
-    def __init__(self, root, api, approved, delete=True, can_open=False):
+    def __init__(self, root, api, approved, delete=True, can_open=False, settings=None):
+        self.settings=settings if settings is not None else {}
         self.root = archive.safe_path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.api, self.delete, self.can_open = api, delete, can_open
@@ -179,10 +180,20 @@ class Agent:
             return archive.slug(value)
         return archive.component(f"{compact(name)} - {compact(tag)}{suffix}")
 
+    def download_root(self, key):
+        # Aucune destination du PC n’est acceptée depuis une commande réseau.
+        target=archive.safe_path(Path(self.settings["locations71"][key]))
+        require(target.name=="ReleaseTracker" and target.parent.is_dir())
+        for forbidden in (self.root,HERE,*self.settings.get("installations",{}).values()):
+            base=Path(forbidden).resolve()
+            require(not target.is_relative_to(base) and not base.is_relative_to(target))
+        return target
+
     def folder(self, job):
         require(ORDER.fullmatch(job["id"]))
         if job.get("layout") == 2:
-            return archive.safe_path(self.root / "files" / self.title(job))
+            base=self.download_root(job["location71"]) if job.get("location71") else self.root / "files"
+            return archive.safe_path(base / self.title(job))
         return archive.safe_path(self.root / "files" / job["id"] / "contenu")
 
     def assign_title(self, job):
@@ -238,6 +249,8 @@ class Agent:
                             and not (c.get("repeat") is True and j["state"]=="done")
                             for j in self.jobs.values()))
             job = dict(id=ident, command=c, state="queued", bytes=0, seq=1, speed=0)
+            location=self.settings.get("selected71",{}).get(c["repo"])
+            if location:job["location71"]=location
             self.assign_title(job)
             with self.db:
                 self.db.execute("INSERT INTO operations VALUES(?,1,?)", (ident, json.dumps(job)))
@@ -343,7 +356,8 @@ class Agent:
         proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
         require(archive.fingerprint(folder) == proof)
         removed = False
-        if (self.delete and not c.get("keepZip") and j.get("identity") == original[:2] and archive.stamp(path) == original
+        policy=self.settings.get("archive71",{}).get(c["repo"],{})
+        if (self.delete and not policy.get("keepZip",c.get("keepZip")) and j.get("identity") == original[:2] and archive.stamp(path) == original
                 and self.file_hash(path) == digest and archive.stamp(path) == original):
             try:
                 path.unlink()
@@ -353,7 +367,7 @@ class Agent:
         self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False,
                     completedAt=int(time.time()*1000), extractedPath=str(folder))
         # Effet unique à la fin de cette extraction, jamais lors de la relecture du journal.
-        if self.can_open:
+        if self.can_open and policy.get("open",True):
             try:
                 self.show_completed(j)
             except (OSError, ValueError, NotImplementedError, AttributeError):

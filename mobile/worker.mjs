@@ -83,6 +83,7 @@ export class PrivateRelay extends DurableObject{
     })
   }
   async scan(scheduled=0){
+    if(this.env.LAB71==='isolated')return
     const repos=this.update((db,now)=>{
       advance(db,now)
       updateAccess(db,this.env,now)
@@ -157,9 +158,14 @@ export class PrivateRelay extends DurableObject{
       const data=await decode(req,this.env.PUBLIC_ORIGIN)
       const result=this.update((db,now)=>{
         updateAccess(db,this.env,now)
+        if(this.env.LAB71==='isolated'){
+          need(!['adopt','restore'].includes(data.body?.op)&&!['add','check'].includes(data.body?.kind),
+            'Recette isolée · catalogue fictif uniquement',403)
+        }
         return route(db,data,this.env,now)
       })
       if(result.scan)this.ctx.waitUntil(this.scan())
+      if(this.env.LAB71==='isolated'&&result.avatar)return new Response(null,{status:404})
       return result.avatar?await photo(result.avatar):answer(result,req)
     }catch(error){return failure(error)}
   }

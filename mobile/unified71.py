@@ -38,10 +38,14 @@ class Client:
         self.path=agent.root/"pending71.dpapi"
         self.lock=threading.RLock()
         self.pending=read_private(self.path,[])
-        self.settings=read_private(agent.root/"settings71.dpapi",{})
+        self.settings=getattr(agent,"settings",None)
+        if self.settings is None:self.settings=read_private(agent.root/"settings71.dpapi",{})
         self.conflict=None
         self.idle=True
         self.previous={}
+        self.recheck=threading.Event()
+        self.recheck.set()
+        self.review_lock=threading.Lock()
 
     def remember(self):
         save_private(self.agent.root/"settings71.dpapi",self.settings)
@@ -88,6 +92,33 @@ class Client:
             self.store(changes)
             self.flush()
 
+    def verify(self,r,detach=False):
+        import installation71 as audit
+        name=r["repo"].lower()
+        with self.review_lock:
+            if detach:tag,result=None,"dissocié"
+            else:
+                path=self.settings.get("installations",{}).get(name)
+                windows.require(path)
+                try:
+                    folder=audit.directory(path,self.agent.root)
+                    refs=audit.sources(self.agent,self.settings,name)
+                    tag,result=audit.identify(folder,refs)
+                except (ValueError,OSError):
+                    tag,result=None,"indisponible"
+            # La clé de comparaison protège aussi les changements intervenus pendant la lecture du disque.
+            if tag or r.get("verifiedTag"):
+                self.api.send(op="desktop-files",target=r["id"],before=r.get("local"),
+                              previous=r.get("verifiedAt"),tag=tag)
+            return tag,result
+
+    def review(self):
+        if not self.settings.get("installations"):return
+        snapshot=self.load()
+        for r in snapshot["repos"]:
+            if r.get("active") and r.get("approved") and self.settings["installations"].get(r["repo"].lower()):
+                self.verify(r)
+
     def authorize(self,name):
         name=windows.validate_repo(name.lower())
         with self.agent.lock:
@@ -112,11 +143,29 @@ class Client:
 
 def work(agent,stop,wake,client):
     delay=2
+    last=None
+    def audit():
+        try:client.review()
+        except (OSError,ValueError,TypeError,KeyError):
+            client.recheck.set()
+    reviewer=None
+    retry_at=0
     while not stop.is_set():
         try:
             if client.pending and not client.conflict:
                 with client.lock:client.flush()
             pause=agent.poll()
+            with agent.lock:
+                completed=sum(j["state"]=="done" for j in agent.jobs.values())
+            if last!=completed:
+                client.recheck.set()
+                last=completed
+            if (client.recheck.is_set() and time.monotonic()>=retry_at and
+                    (not reviewer or not reviewer.is_alive())):
+                client.recheck.clear()
+                reviewer=threading.Thread(target=audit,daemon=True)
+                reviewer.start()
+                retry_at=time.monotonic()+30
             rt.online.set()
             delay=2
         except (OSError,ValueError,KeyError,TypeError,sqlite3.Error):
@@ -141,8 +190,17 @@ def register():
         windows.require(winreg.QueryValueEx(key,"ReleaseTrackerUnified71")[0]==value)
 
 
+def tray_logo():
+    # Charger le PNG de l’application sans initialiser le moteur Qt dans la zone de notification.
+    png=(windows.HERE/"public"/"192.png").read_bytes()
+    create=ctypes.windll.user32.CreateIconFromResourceEx
+    create.restype=ctypes.c_void_p
+    create.argtypes=[ctypes.c_char_p,ctypes.c_ulong,ctypes.c_int,ctypes.c_ulong,
+                     ctypes.c_int,ctypes.c_int,ctypes.c_uint]
+    return create(png,len(png),1,0x30000,32,32,0)
+
+
 def loop(agent,background):
-    import desk71
     stop,wake=threading.Event(),threading.Event()
     client=Client(agent,wake)
     requests=queue.Queue()
@@ -153,17 +211,21 @@ def loop(agent,background):
         while not stop.is_set():
             if rt.instance.requested(400):requests.put(0)
     rt.label="V7.1 Unified"
-    for target in (tray,listen,lambda:work(agent,stop,wake,client)):
-        threading.Thread(target=target,daemon=True).start()
+    try:rt.tray_image=tray_logo()
+    except OSError:rt.tray_image=None
+    threads=[threading.Thread(target=target,daemon=True) for target in (tray,listen,lambda:work(agent,stop,wake,client))]
+    for thread in threads:thread.start()
     if not background:requests.put(0)
     while requests.empty() and not stop.wait(.2):pass
     if not stop.is_set():
+        import desk71
         app=desk71.application()
         win=desk71.Unified(client,stop,requests)
         win.reveal()
         app.exec()
     stop.set()
     wake.set()
+    for thread in threads:thread.join(1)
 
 
 def run():
@@ -189,7 +251,8 @@ def run():
         with windows.archive.safe_path(root/"client.lock").open("a+b") as lock:
             lock.seek(0)
             msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-            agent=windows.Agent(root,api,allowed,can_open=True)
+            settings=read_private(root/"settings71.dpapi",{})
+            agent=windows.Agent(root,api,allowed,can_open=True,settings=settings)
             loop(agent,background)
     finally:rt.instance.close()
 

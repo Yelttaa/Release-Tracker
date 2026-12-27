@@ -22,6 +22,12 @@ export function compare(a,b){
   return Math.sign(p.length-q.length)
 }
 export const preview=p=>!!p.beta||!!parse(p.tag)?.[1].length
+export function installation(r){
+  if(r.local&&r.verifiedTag===r.local)return 'Vérifiée par fichiers'
+  if(r.localOrigin==='policy'&&r.local)return 'Déclarée après extraction'
+  if(r.local)return 'Déclarée'
+  return 'Non renseignée'
+}
 export function versions(r){
   const releases=r.releases||[]
   const stable=releases.find(p=>!preview(p)),beta=releases.find(preview)
@@ -34,7 +40,7 @@ export function versions(r){
     r.local&&difference===0?(candidate&&preview(candidate)?'À jour (préversion)':'À jour (stable)'):
     r.local?'Installée':r.downloaded?(r.extracted!==false&&r.downloadedAt?'Extraite':'Téléchargée'):
     !tag&&beta?'Préversion disponible':tag?'Disponible':'Version inconnue'
-  return {stable:stable?.tag,beta:beta?.tag,tag,update,status}
+  return {stable:stable?.tag,beta:beta?.tag,tag,update,status,installation:installation(r)}
 }
 export function counts(s){
   const a=s.repos.filter(r=>r.active)

@@ -25,6 +25,12 @@ def seed_items(snap,found):
     return result
 
 
+def declaration(plan):
+    # Choix privé, lié à la campagne du propriétaire. Aucun changement de la V6 ou du relais actuel.
+    option=read_private(windows.ROOT/"declaration71.dpapi",{})
+    return bool(plan and option.get("plan")==plan and option.get("installAfter") is True)
+
+
 def stage(base):
     import msvcrt
     base=windows.archive.safe_path(base.resolve())
@@ -43,13 +49,16 @@ def stage(base):
                 {r["repo"]:r["star"] for r in trial["sources"]})
         items=seed_items(snap,found)
         require(len(items)==len(trial["sources"]))
-        require(api.send(op="desktop-seed",items=items)["ok"])
+        require(api.send(op="desktop-seed",items=items,declare=declaration(trial["plan"]))["ok"])
         save_private(base/"approved71.dpapi",trial["sources"])
         settings=base/"settings71.dpapi"
         if not settings.exists():
             profile=read_private(legacy.root/"Desktop.dat")["preferences"]
-            save_private(settings,{k:profile[k] for k in ("geometry","accent","collapsed","installations",
-                "installed","folders","snapshots","aliases") if k in profile})
+            from installation71 import legacy_sources
+            state={k:profile[k] for k in ("geometry","accent","collapsed","installations",
+                "installed","folders","snapshots","aliases") if k in profile}
+            state["references71"]=legacy_sources(read_private(legacy.root/"Desktop.dat"))
+            save_private(settings,state)
         windows.ROOT.mkdir(exist_ok=True,parents=True)
         save_private(windows.ROOT/"profile71.dpapi",{"root":str(base),"plan":trial["plan"]})
 

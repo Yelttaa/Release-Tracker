@@ -128,7 +128,7 @@ class Unified(Window):
         if data is None:return
         self.last_sync=time.time()
         if not self.client.preview:
-            self.sync_timer.setInterval(10000 if self.client.idle else 4000)
+            self.sync_timer.setInterval(3500 if self.detail_key else 10000 if self.client.idle else 4000)
         if data==self.data:return
         old_detail=next((x for x in self.data.get("repos",[]) if x["id"]==self.detail_key),None)
         self.data=data
@@ -229,13 +229,35 @@ class Unified(Window):
         return next((j for j in self.data.get("jobs",[]) if j["release"]==p["id"] and j["state"]!="cancelled"),None)
 
     def customize(self,row):
-        self.detail(row)
+        r=row[3]["source"]
+        box,v=self.dialog("Personnaliser ce dépôt")
+        alias=QLineEdit(self.alias(row[0]))
+        category=QLineEdit(r.get("category") or "")
+        for title,field,limit in (("Nom local sur le PC",alias,48),("Catégorie commune",category,40)):
+            field.setMaxLength(limit)
+            v.addWidget(text(title,13,DIM))
+            v.addWidget(field)
+        v.addWidget(button("Enregistrer",box.accept,"check","main"))
+        if box.exec():
+            self.cfg.setdefault("aliases",{})[row[0].lower()]=alias.text().strip()
+            self.save()
+            self.send(patch(r,"category",category.text().strip()))
+            self.navigate(self.page)
+
+    def rules(self,row):
+        from inspect_ui71 import options
+        options(self,row)
+
+    def archive_settings(self,row):
+        from inspect_ui71 import options
+        options(self,row,True)
 
     def detail(self,row):
         r=row[3]["source"]
         box,v=self.dialog(self.alias(row[0]),670)
         self.details=box
         self.detail_key=r["id"]
+        if not self.client.preview:self.sync_timer.setInterval(3500)
         box.finished.connect(lambda *args:self.forget(box))
         if not self.client.preview and not r.get("approved"):
             def allow():
@@ -243,7 +265,11 @@ class Unified(Window):
                     self.client.authorize(r["repo"])
                     box.accept()
             v.addWidget(button("Autoriser ce dépôt sur le PC",allow,"shield"))
-        v.addWidget(text(r["summary"]["status"],14,self.accent,True))
+        from inspect_ui71 import evidence_bar
+        v.addWidget(text(r["summary"]["status"]+"   ·   "+r["summary"].get("installation",""),14,self.accent,True))
+        if r.get("verifiedAt"):
+            proof=("Fichiers identifiés • "+r["verifiedTag"]) if r.get("verifiedTag") else "Contrôle sans preuve"
+            v.addWidget(text(proof+"   ·   "+timestamp(r["verifiedAt"]),12,DIM))
         stamp={"extraction":"Dernière extraction","relay":"Confirmation du transfert"}.get(r.get("dateSource"),"Dernier téléchargement")
         for title,val in (("Installée",r.get("local")),("Téléchargée",r.get("downloaded")),
                           ("Dernière stable",r["summary"].get("stable")),("Dernière préversion",r["summary"].get("beta")),
@@ -264,6 +290,7 @@ class Unified(Window):
         def category():
             value,ok=QInputDialog.getText(box,"Catégorie","Catégorie commune",text=r.get("category",""))
             if ok:set_value("category",value.strip())
+        evidence_bar(self,box,v,row,installed,lambda:set_value("local",r["downloaded"]))
         bar,h=line(True)
         h.addWidget(button("Modifier la version",installed,"repos"))
         h.addWidget(button("Catégorie",category,"box"))
@@ -285,7 +312,7 @@ class Unified(Window):
             card=Card(pad=13)
             bar,h=line(True)
             h.addWidget(text(p["tag"],15,INK,True),1)
-            for label,flag in (("Installée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
+            for label,flag in (("Vérifiée" if r.get("verifiedTag")==p["tag"] else "Déclarée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
                     ("Dernière stable",r["summary"].get("stable")==p["tag"]),("Préversion",p.get("beta"))):
                 if flag:h.addWidget(badge(label,self.accent))
             card.col.addWidget(bar)
@@ -310,7 +337,9 @@ class Unified(Window):
         box.open()
 
     def forget(self,box):
-        if self.details is box:self.details=self.detail_key=None
+        if self.details is box:
+            self.details=self.detail_key=None
+            if not self.client.preview:self.sync_timer.setInterval(10000 if self.client.idle else 4000)
 
     def notes(self,p):
         message=QMessageBox(self)
@@ -394,17 +423,10 @@ class Unified(Window):
 
     def folder(self,row,installation):
         if not installation:
-            return self.say("Les extractions Unified restent dans le dossier dédié au client Windows.")
-        super().folder(row,True)
-        folder=self.cfg.get("installations",{}).get(row[0].lower())
-        if folder and not self.client.preview:
-            from prepare71 import installed_version
-            source=row[3]["source"]
-            v=installed_version(folder,None,{p["tag"] for p in source["releases"]})
-            if v:
-                if QMessageBox.question(self,"Version locale",f"Version détectée • {v}. La synchroniser ?")==QMessageBox.Yes:
-                    self.send(patch(source,"local",v))
-            else:self.detail(row)
+            from inspect_ui71 import downloads
+            return downloads(self,row)
+        from inspect_ui71 import associate
+        associate(self,row)
 
     def destination(self,key):
         if not self.client.preview and (any(str(key)==record[3] for record in self.cfg.get("snapshots",[]))

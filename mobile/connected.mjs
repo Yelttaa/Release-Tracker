@@ -1,4 +1,4 @@
-import {downloaded,desktop,seed} from './desktop.mjs'
+import {downloaded,desktop,seed,files} from './desktop.mjs'
 import {preview} from './public/versions.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
@@ -251,7 +251,7 @@ function exchange(s,b,now){
     }
   }
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
-    pending:r.active&&r.approved!==false?r.releases.filter(p=>p.original&&(b.summaryRevision===2?p.summaryRevision!==2:!p.translated)).slice(0,1).map(({id,tag,original})=>({id,tag,original})):[]})):undefined}
+    pending:r.active&&r.approved!==false&&r.translate!==false?r.releases.filter(p=>p.original&&(b.summaryRevision===2?p.summaryRevision!==2:!p.translated)).slice(0,1).map(({id,tag,original})=>({id,tag,original})):[]})):undefined}
 }
 export function advance(db,now){
   const {s}=db
@@ -272,7 +272,8 @@ export function route(db,{path,body:b,session,auth},env,now){
     agentAuth(auth,env)
     replay(db,b,now)
     if(['adopt','evidence','restore'].includes(b.op))return comparison(db,b,now,addSource)
-    if(b.op==='desktop-seed')return seed(db,b.items,now)
+    if(b.op==='desktop-seed')return seed(db,b.items,now,b.declare)
+    if(b.op==='desktop-files')return files(s,b,now)
     if(b.op==='desktop'){
       const view=desktop(s)
       const revision=hash(JSON.stringify(view))

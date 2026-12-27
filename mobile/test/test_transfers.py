@@ -296,6 +296,34 @@ class WindowsTests(unittest.TestCase):
         self.assertTrue(name.endswith(" - "+tag))
         self.assertLessEqual(len(name),140)
 
+    def test_custom_path_only_from_pc_and_no_leak_after_restart(self):
+        target=self.root/"custom"/"ReleaseTracker"
+        target.parent.mkdir()
+        # Un emplacement distinct du profil est nécessaire.
+        separate=tempfile.TemporaryDirectory()
+        self.addCleanup(separate.cleanup)
+        target=Path(separate.name)/"ReleaseTracker"
+        settings={"locations71":{"sample":str(target)},"selected71":{"demo/atlas":"sample"},
+                  "archive71":{"demo/atlas":{"open":False,"keepZip":True}}}
+        self.agent.settings=settings
+        self.agent.can_open=True
+        with patch.object(self.agent,"show_completed") as opened:
+            job=self.start()
+            opened.assert_not_called()
+        self.assertEqual(self.agent.folder(job).parent,target)
+        self.assertFalse(job["removed"])
+        keep=self.agent.folder(job)
+        settings["selected71"].clear()
+        self.assertEqual(self.agent.folder(job),keep)
+        self.assertTrue(self.agent.valid_folder(job))
+        settings["installations"]={"demo/atlas":str(target)}
+        with self.assertRaises(ValueError):self.agent.download_root("sample")
+
+    def test_network_cannot_choose_the_windows_folder(self):
+        self.cmd.update(location71="sample",extractedPath="outside")
+        job=self.start()
+        self.assertEqual(self.agent.folder(job).parent,self.root/"files")
+
     def assert_failed(self):
         job = self.start()
         self.assertEqual(job["state"], "error")
