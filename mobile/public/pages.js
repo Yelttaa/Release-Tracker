@@ -28,7 +28,7 @@ export function repos(s,f,q){
 export function alerts(s,f,q='',source=''){
   const list=releases(s).filter(({p,r})=>!p.dismissed&&(!source||source===r.id)&&
     (f==='all'||(f==='new'?!p.read:p.beta))&&
-    [r.name,p.tag,...p.notes.flat()].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+    [r.name,p.tag,p.original||'',...p.notes.flat()].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
   const days=new Map()
   for(const entry of list){
     const day=new Date(entry.p.at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris',weekday:'long',day:'numeric',month:'long',year:'numeric'})
@@ -77,7 +77,7 @@ export function transfers(s,offline){
     const release=s.jobs.find(j=>j.id===c.target)?.release||c.target
     const source=s.repos.find(r=>r.releases.some(v=>v.id===release))
     return '<div class="row"><div class="grow"><strong>'+name+' · '+e(source?.name)+'</strong><span class="sub">Expire à '+clock(c.expires)+'</span></div>'+
-      btn('withdraw',icon('cross',18),'round control','Retirer la commande',c.id)+'</div>'
+      (c.sent?'<span class="sub">Transmise</span>':btn('withdraw',icon('cross',18),'round control','Retirer la commande',c.id))+'</div>'
   }).join('')
   return title('Téléchargements',btn(s.demo?'devices':'connection',icon('pc'),'fab','État du PC'))+
     '<p class="muted">'+(offline?'Hors ligne · Progression non actualisée':s.pc?(s.demo?'PC simulé en ligne':'PC connecté'):'PC hors ligne · Commandes conservées 6 h')+'</p>'+
@@ -116,11 +116,11 @@ function publication(s,key,offline){
     action('download',p.id,'download',queue?'Mettre le ZIP en attente':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
-    <div class="notes">${notes||(p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
+    <div class="notes">${notes||(p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
     ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
     ${p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
-    ${!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
+    ${r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
     <a class="row" href="${urlFor(r,p)}" rel="noopener noreferrer" target="_blank">${icon('link',18)} Publication GitHub</a>
     ${panel(action('copy',p.id,'copy','Copier le lien','row')+action('share',p.id,'share','Partager la publication','row')+
       (ignored?'':action('remind',p.id,'clock',reminder?'Rappel le '+date(reminder.due):'Rappel dans 24 h','row'))+action('ignore',p.id,'mute',ignored?'Réactiver la version':'Ignorer cette version','row')+action('read',p.id,'bell',p.read?'Marquer comme non lue':'Marquer comme lue','row')+(!p.dismissed?action('dismiss',p.id,'trash','Supprimer la notification','row red') : ''))}`
@@ -164,7 +164,7 @@ export function sheet(s,type,key,offline){
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']
     case 'history':return ['Activité récente',activity(s,40)]
     case 'devices':return ['Appareils',panel((s.demo?toggle('PC Windows simulé','pc',s.pc,'','pc'):'')+(s.devices||[]).map((d,i)=>'<div class="row">'+icon('phone')+'<span class="grow">'+(d.self?'Cet appareil':'Appareil '+(i+1))+'</span>'+btn('revoke','Révoquer','red','',d.id)+'</div>').join(''))+(s.demo?'<p class="muted space">Désactive le PC pour tester la file hors ligne. Les commandes sont simulées.</p>'+btn('pair','Associer un navigateur local','primary wide space'):'<p class="muted space">Utilise le QR temporaire du client Windows pour associer un autre appareil.</p>')]
-    case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+field('Commandes',offline?'—':String(s.commands.length))+field('Cache',localStorage.getItem('rt-demo')?'Disponible':'Indisponible')+field('Web Push',!s.demo?(s.subscribed?'Activé':'Inactif'):s.notices.some(n=>n.prepared)?'Chiffrement validé':'Essai local'))+(s.demo?'<p class="muted space">La démonstration n’accède ni au PC réel, ni à GitHub, ni à ntfy.</p>':'')]
+    case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+field('Commandes',offline?'—':String(s.commands.length))+field('Cache',localStorage.getItem('rt-demo')?'Disponible':'Indisponible')+field('Web Push',!s.demo?(s.subscribed?'Activé':'Inactif'):s.notices.some(n=>n.prepared)?'Chiffrement validé':'Essai local')+(s.delivery?field('Dernier envoi',({accepted:'Accepté par Apple',expired:'Abonnement expiré',failed:'Échec',retry:'Nouvelle tentative prévue'})[s.delivery.status]+' · '+clock(s.delivery.at)) :''))+(s.demo?'<p class="muted space">La démonstration n’accède ni au PC réel, ni à GitHub, ni à ntfy.</p>':'')]
     case 'logout':case 'revoke':return ['Révoquer cet accès ?', '<p class="muted">La session et ses commandes en attente seront annulées. Un nouveau code sera nécessaire.</p>'+btn('confirm',type==='logout'?'Se déconnecter':'Révoquer','danger wide space','',key)]
     case 'cancel':return ['Annuler le transfert ?',btn('confirm','Confirmer l’annulation','danger wide space','',key)]
   }

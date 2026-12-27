@@ -20,10 +20,10 @@ export function find(s,key,active=true){
   const r=s.repos.find(repo=>(!active||repo.active)&&repo.releases.some(v=>v.id===key))
   return r && {r,p:r.releases.find(v=>v.id===key)}
 }
-export function alert(s,release,text,now){
+export function alert(s,release,text,now,type="release",recipient){
   if(!s.prefs.alerts)return
   const deferred=quiet(s.prefs,now)
-  s.notices.unshift({id:id(),release,text,at:now,deferred})
+  s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient})
   s.notices=s.notices.slice(0,40)
 }
 function check(s,now){
@@ -35,7 +35,7 @@ const finished=j=>['done','cancelled','error'].includes(j.state)
 export function can(s,kind,target) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
-    if(!item||item.r.ignore===item.p.tag)return false
+    if(!item||item.r.approved===false||item.r.ignore===item.p.tag)return false
     return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
       !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'))
   }
@@ -112,11 +112,16 @@ export function tick(s,now){
     if(!item||item.r.ignore===item.p.tag)continue
     item.p.read=false
     activity(s,'Rappel · '+item.r.name,'bell',now)
-    alert(s,item.p.id,'Rappel de publication',now)
+    alert(s,item.p.id,'Rappel de publication',now,'reminder')
   }
   s.reminders=s.reminders.filter(v=>v.due>now)
   if(!quiet(s.prefs,now))for(const item of s.notices)if(item.deferred){item.deferred=false;item.at=now}
-  if(s.live){s.commands=s.commands.filter(c=>c.expires>now);return}
+  if(s.live){
+    const waiting=s.commands.filter(c=>c.expires>now)
+    if(waiting.length<s.commands.length)activity(s,'Commande expirée sans confirmation du PC','clock',now)
+    s.commands=waiting
+    return
+  }
   consume(s,now)
   progress(s,now)
 }
@@ -150,6 +155,7 @@ export function act(s,{kind,target,value},device,now){
   if(kind==='withdraw'){
     const index=s.commands.findIndex(c=>c.id===target)
     need(index>=0,'Commande déjà traitée',409)
+    need(!s.commands[index].sent,'Commande déjà transmise au PC',409)
     s.commands.splice(index,1)
     activity(s,'Commande retirée de la file','cross',now)
     return 'Commande annulée'
@@ -183,8 +189,8 @@ export function act(s,{kind,target,value},device,now){
     need(!s.repos.some(r=>(r.owner+'/'+r.slug).toLowerCase()===(owner+'/'+slug).toLowerCase()),'Ce dépôt figure déjà dans la liste',409)
     need(s.repos.length<80,'Limite de démonstration atteinte')
     s.repos.unshift({id:id(),name:slug,slug,owner,local:null,tag:null,art:'mountain',active:true,star:false,releases:[]})
-    activity(s,'Dépôt ajouté à la démonstration','repo',now)
-    return 'Dépôt ajouté localement'
+    activity(s,s.live?'Dépôt ajouté au suivi':'Dépôt ajouté à la démonstration','repo',now)
+    return s.live?'Suivi ajouté · Premier contrôle à la prochaine vérification':'Dépôt ajouté localement'
   }
   if(['star','follow'].includes(kind)){
     const r=s.repos.find(v=>v.id===target)
@@ -225,7 +231,7 @@ export function act(s,{kind,target,value},device,now){
     if(kind==='read'){need(typeof value==='boolean');p.read=value;return}
     if(kind==='test'){
       need(s.prefs.alerts,'Notifications désactivées')
-      alert(s,p.id,'Test de notification · '+r.name,now)
+      alert(s,p.id,'Test de notification · '+r.name,now,'test',s.live?device:undefined)
       return quiet(s.prefs,now)?'Test différé par le mode silencieux':'Notification locale de test'
     }
     s.reminders=s.reminders.filter(v=>v.release!==target)

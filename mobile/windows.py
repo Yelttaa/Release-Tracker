@@ -293,33 +293,28 @@ class Agent:
         self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False)
 
     def refresh_profile(self, sources):
-        import notes65
+        import summary7
         self.translations = {}
         for r in sources:
             name = validate_repo(r["repo"])
             with self.lock, self.db:
                 self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?)", (name, r["star"], r["active"]))
-            if name not in self.approved:
+            if name not in self.approved or not r["active"]:
                 continue
             for pub in r["pending"]:
                 try:
-                    result, _ = notes65.details(dict(tag_name=pub["tag"], body=pub["original"]), True)
-                except (ValueError, OSError, RuntimeError):
+                    entry = summary7.summarize(pub)
+                except (ValueError, OSError, RuntimeError, KeyError, TypeError):
                     continue
-                notes = []
-                for block in result.split("\n\n"):
-                    heading, *lines = block.split("\n")
-                    if heading in notes65.SECTIONS and lines:
-                        notes.append([heading.split(" ", 1)[1], *(v.removeprefix("• ") for v in lines)])
-                if notes:
-                    if len(notes) <= 10 and all(0 < len(s) <= 1300 for g in notes for s in g):
-                        self.translations[name] = [{"id": pub["id"], "notes": notes}]
+                groups = entry["notes"]
+                if len(groups) <= 10 and all(0 < len(s) <= 1300 for g in groups for s in g):
+                    self.translations[name] = [entry]
 
     def poll(self):
         full = time.monotonic() >= self.sync_at
         fields = {}
         if full:
-            fields.update(machine="PC Windows", version="7.0 (client autonome)", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.0 (client autonome)", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in self.approved.items()])
         with self.lock:

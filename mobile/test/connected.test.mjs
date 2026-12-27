@@ -25,7 +25,7 @@ function lab(){
   const state=()=>call('state',{},cookie)
   const release=(size=40,id=101)=>recordRelease(db.s,db.s.repos[0],{id,tag_name:'v'+id,
     published_at:new Date(now).toISOString(),body:'Contenu fictif',assets:[{id:1011,name:'data.zip',size}]},now)
-  return {act,state,pc,release,credential,env,db:()=>db,advance(ms){now+=ms;advance(db,now)}}
+  return {call,act,state,pc,release,credential,env,db:()=>db,advance(ms){now+=ms;advance(db,now)}}
 }
 test('PC absent, commande persistante, expiration, retrait et aucun avancement par le relais',()=>{
   const t=lab()
@@ -213,4 +213,69 @@ test('Import initial réservé au PC, silencieux et sans écrasement ultérieur'
   assert.equal(t.state().notices.length,0)
   t.pc({sources:[{repo:'demo/atlas',bootstrap:[{...row,id:456,tag_name:'v4.5.6'}]}]})
   assert.equal(t.state().repos[0].tag,'v3.2.5')
+})
+
+test('Le test Web Push reste sur son appareil, réessaie sans doublon et distingue une acceptation',async()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  const key=createECDH('prime256v1')
+  key.generateKeys()
+  const vapid=webPush.generateVAPIDKeys()
+  Object.assign(t.env,{VAPID_PUBLIC:vapid.publicKey,VAPID_PRIVATE:vapid.privateKey,VAPID_SUBJECT:'https://example.invalid'})
+  const sub=()=>({endpoint:'https://web.push.apple.com/'+secret(),keys:{auth:randomBytes(16).toString('base64url'),p256dh:key.getPublicKey().toString('base64url')}})
+  const first=sub()
+  t.act('subscribe','',first)
+  const {cookie}=t.call('join',t.pc({op:'pair'}))
+  t.call('action',{kind:'subscribe',value:sub()},cookie)
+  t.act('test','gh-101')
+  assert.throws(()=>t.act('test','gh-101'),/30 secondes/)
+  assert.equal(t.call('state',{},cookie).notices.length,0)
+  const db=t.db(),now=Date.now()
+  collect(db,now)
+  collect(db,now)
+  assert.equal(db.out.length,1)
+  assert.equal(db.out[0].type,'test')
+  await dispatchPush(db,t.env,now,async()=>{throw Error('interruption')})
+  assert.equal(db.devices[0].delivery.status,'retry')
+  let calls=0
+  const ok=async(url)=>{assert.equal(url,first.endpoint);calls++;return {status:201}}
+  await dispatchPush(db,t.env,now+1000,ok)
+  assert.equal(calls,0)
+  await dispatchPush(db,t.env,now+60000,ok)
+  assert.equal(calls,1)
+  assert.equal(db.out.length,0)
+  assert.equal(t.state().delivery.status,'accepted')
+  assert.equal(t.pc({op:'status'}).subscriptions,2)
+})
+
+test('Un dépôt mobile doit être autorisé sur Windows et une commande transmise ne peut plus être retirée',()=>{
+  const t=lab()
+  t.act('add','','https://github.com/demo/atlas')
+  t.release()
+  assert.throws(()=>t.act('download','gh-101'),/indisponible/)
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.act('download','gh-101')
+  const {command}=t.pc()
+  assert.equal(t.state().commands[0].sent,true)
+  assert.throws(()=>t.act('withdraw',command.id),/transmise/)
+  t.pc({ack:command.id,accepted:true})
+  t.pc({ack:command.id,accepted:true})
+  assert.equal(t.state().jobs.length,1)
+  t.pc({sources:[]})
+  assert.throws(()=>t.act('open','gh-101'),/indisponible/)
+})
+
+test('Les notes vides ou non interprétables ne bloquent pas les autres traductions',()=>{
+  const t=lab()
+  const profile={repo:'demo/atlas'}
+  t.pc({sources:[profile]})
+  t.release()
+  t.release(50,102)
+  const poll=translations=>t.pc({sources:[{...profile,translations}],summaryRevision:2}).sources[0].pending
+  assert.equal(poll([])[0].id,'gh-102')
+  assert.equal(poll([{id:'gh-102',notes:[],revision:2}])[0].id,'gh-101')
+  assert.equal(poll([{id:'gh-101',notes:[['Installation','Préserver le dossier.']],revision:2}]).length,0)
+  assert.ok(t.state().repos[0].releases[0].original)
+  assert.equal(t.state().repos[0].releases[0].translated,undefined)
 })

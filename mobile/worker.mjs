@@ -33,11 +33,11 @@ export class PrivateRelay extends DurableObject{
     const body=JSON.stringify(db)
     need(new TextEncoder().encode(body).length<1650000,'Profil plein',507)
     if(body!==prior)this.sql.exec('INSERT OR REPLACE INTO profile(id,body) VALUES(1,?)',body)
-    if(db.out.length)this.schedule(db)
+    if(db.out.length||db.s.reminders.length)this.schedule(db)
     return result
   }
   schedule(db){
-    const next=Math.min(...db.out.map(x=>Math.max(Date.now()+250,x.due)))
+    const next=Math.max(Date.now()+250,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due)))
     if(Number.isFinite(next))this.ctx.waitUntil(this.ctx.storage.setAlarm(next))
   }
   async alarm(){
@@ -59,10 +59,13 @@ export class PrivateRelay extends DurableObject{
     this.update(db=>{
       const dev=db.devices.find(d=>d.id===device)
       const next=batch.devices.find(d=>d.id===device)
-      if(dev?.subscription?.endpoint===endpoint&&dev&&!next?.subscription)delete dev.subscription
+      if(dev&&dev.subscription?.endpoint===endpoint){
+        if(!next?.subscription)delete dev.subscription
+        if(next?.delivery)dev.delivery=next.delivery
+      }
       const i=db.out.findIndex(x=>x.id===id)
       if(i>=0)db.out.splice(i,1,...batch.out)
-      if(batch.s.activity[0]?.icon==='warning')db.s.activity=[batch.s.activity[0],...db.s.activity].slice(0,60)
+      if(next?.delivery&&['failed','expired'].includes(next.delivery.status)&&batch.s.activity[0]?.icon==='warning')db.s.activity=[batch.s.activity[0],...db.s.activity].slice(0,60)
     })
   }
   async scan(){

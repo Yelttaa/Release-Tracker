@@ -9,7 +9,10 @@ Branche exclusive `v7-mobile`. Le profil V7, son agent Windows et son relais de 
 - Déploiement HTTPS de test sur Workers Free avec Durable Object SQLite. Autorisation Cloudflare et validation du compte effectuées.
 - Installation sur l’écran d’accueil et autorisation des notifications confirmées par le propriétaire. Une association mobile en plus de la session de contrôle. PC joignable et quatre publications publiques importées sans alerte, trois avec des sections traduites.
 - Le premier contrôle distant n’a pas abouti. L’import du PC ne prouve pas le fonctionnement autonome PC éteint. Diagnostiquer le prochain contrôle planifié.
-- En cours de validation, ancrage de la barre sur iPhone et accord du compteur au singulier.
+- Correctif de la barre et accord du compteur déployés. WebKit installé simulé sur quatre géométries, Chrome et WebKit tactiles sur quatre tailles, rechargement et gestes validés.
+- Contrôle npm sans vulnérabilité connue signalée. Le test Push cible l’appareil demandeur. Une réponse d’acceptation du service de transport est distincte de la réception sur le téléphone. La fiche de la dernière stable est choisie en priorité.
+- Vérification GitHub du nom, de la taille et de la présence du SHA-256 de l’archive stable. Lecture partielle confirmée par HTTP 206. ZIP synthétique réellement extrait sur Windows dans le test local.
+- Le moteur de résumé V7 traite désormais un titre abrégé de type 2.3 pour 2.3.0. Les quatre fiches donnent des groupes de notes localement. Le contrôle PC en ligne reste à refaire après la mise à jour de l’agent.
 
 ## À poursuivre
 

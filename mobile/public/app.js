@@ -24,7 +24,7 @@ const tabs=['home','repo','bell','download','settings']
 const pane=$('#phone'),positions={}
 let alertQuery='',alertSource=''
 const cacheKey='rt-demo'
-let etag='',lastSync=0
+let etag='',lastSync=0,failures=0
 let state,page='home',filter='all',query='',alertFilter='all',popup='',item='',busy=false
 let lastSheet,lastBody,revision,offline=false,nextSync=0,stamp='',timer,toastTimer,noticeTimer,sequence=0
 let lastNotice=localStorage.getItem('rt-notice')
@@ -53,7 +53,7 @@ function tick(){
 function readOnly(){
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
-    if(!name||['subscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
+    if(!name||['subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -191,14 +191,14 @@ function apply(value){
 }
 function plan(){
   const moving=state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
-  nextSync=Date.now()+(offline?4500:moving?950:state?.prefs.sync?15000:60000)
+  nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?1000:state?.prefs.sync?15000:60000)
 }
 async function sync(force=false){
   const seq=++sequence
   try{
     const answer=await request('state',null,state&&!offline?etag:'')
     if(seq!==sequence)return false
-    lastSync=Date.now()
+    lastSync=Date.now();failures=0
     if(!answer.same&&(force||!state||state.prefs.sync||offline)){
       etag=answer.tag
       apply(answer.value)
@@ -211,8 +211,10 @@ async function sync(force=false){
     return true
   }catch(err){
     if(seq!==sequence||err.status===401)return false
+    if(offline)failures++
     if(!state){
-      const cached=JSON.parse(localStorage.getItem(cacheKey)||'null')
+      let cached
+      try{cached=JSON.parse(localStorage.getItem(cacheKey)||'null')}catch{localStorage.removeItem(cacheKey)}
       lastSync=Math.max(cached?.saved||0,Number(localStorage.getItem('rt-contact'))||0)
       if((cached?.demo||cached?.prefs?.cache)&&Date.now()>=lastSync&&Date.now()-lastSync<86400000)state=cached
       else localStorage.removeItem(cacheKey)
@@ -220,7 +222,7 @@ async function sync(force=false){
     offline=true
     if(state)render()
     else{
-      view.innerHTML=title('Release Tracker')+'<p class="muted">Serveur local indisponible. Reconnexion en cours…</p>'
+      view.innerHTML=title('Release Tracker')+'<p class="muted">Connexion indisponible. Reconnexion en cours…</p>'
       $('#splash').hidden=true;nav.hidden=true
     }
     return false
@@ -253,7 +255,8 @@ async function act(kind,target,value){
 async function detail(id){
   const v=releases(state).find(({p})=>p.id===id)
   $('#notice')?.remove()
-  if(v&&!v.p.read&&!offline)await act('read',id,true)
+  if(!v){message('Cette publication n’est plus disponible');return}
+  if(!v.p.read&&!offline)await act('read',id,true)
   if(state)show('detail',id)
 }
 function route(){
@@ -296,7 +299,8 @@ document.addEventListener('click',async ev=>{
   if(k==='pref')return act(k,id,!state.prefs[id])
   if(k==='color')return act('pref','color',id)
   if(k==='test'){
-    const newest=releases(state)[0]
+    const available=releases(state).filter(({p})=>!p.dismissed)
+    const newest=(!state.demo&&available.find(({p})=>!p.beta))||available[0]
     return newest?act('test',newest.p.id):message('Aucune publication à tester')
   }
   if(k==='subscribe')return subscribe()

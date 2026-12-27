@@ -1,4 +1,4 @@
-const cache='tracker-shell-v1'
+const cache='tracker-shell-v2'
 const assets=['/','/style.css','/app.js','/art.js','/ui.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
@@ -29,10 +29,13 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   try{data=event.data.json()}catch{data={}}
   const release=valid(data?.release)?data.release:null
   const badge=Number.isSafeInteger(data?.unread)&&data.unread>=0?data.unread:null
-  await self.registration.showNotification('Release Tracker',{
-    body:'Une nouvelle alerte est disponible.',icon:'/192.png',tag:release||'inbox',data:{release}
+  const type=['test','transfer','reminder'].includes(data?.type)?data.type:'release'
+  const body={test:'Touche pour ouvrir la fiche de la publication.',transfer:'Téléchargement et extraction terminés sur le PC.',
+    reminder:'Rappel de publication disponible.',release:'Une nouvelle alerte est disponible.'}[type]
+  await self.registration.showNotification(type==='test'?'[TEST V7] Release Tracker':'Release Tracker',{
+    body,icon:'/192.png',tag:type+'-'+(release||'inbox'),data:{release}
   })
-  if(badge!==null)await self.navigator.setAppBadge?.(badge)
+  if(badge!==null)try{await self.navigator.setAppBadge?.(badge)}catch{}
 })()))
 self.addEventListener('notificationclick',event=>{
   event.notification.close()

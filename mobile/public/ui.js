@@ -24,7 +24,7 @@ export function navigation(s,page){
   }).join('')
 }
 export function activity(s,limit=12) {
-  return panel(s.activity.slice(0,limit).map(a=>`<div class="row history"><span class="symbol">${icon(a.icon,18)}</span><div class="grow">${escape(a.text)}</div><time>${clock(a.at)}</time></div>`).join(''))
+  return !s.activity.length?empty('Aucune activité pour le moment','activity'):panel(s.activity.slice(0,limit).map(a=>`<div class="row history"><span class="symbol">${icon(a.icon,18)}</span><div class="grow">${escape(a.text)}</div><time>${clock(a.at)}</time></div>`).join(''))
 }
 export const releaseRow=({p,r},withRead=false)=>btn('detail',`${avatar(r)}<span class="grow"><strong>${escape(r.name)} ${withRead&&!p.read?'<i class="unread"></i>':''}</strong><span class="sub">${ago(p.at)}${withRead?' · '+(p.beta?'Préversion':'Stable'):''}</span></span><span class="version ${p.beta?'beta':''}">${escape(p.tag)}</span>${icon('right',17)}`,'row publication','',p.id)
 export const pcLabel=(s,offline)=>offline||s.pc==null?'État inconnu':s.pc?'PC connecté':'PC déconnecté'
@@ -33,14 +33,16 @@ export const urlFor=(r,p)=>'https://github.com/'+encodeURIComponent(r.owner)+'/'
 export function home(s,offline){
   const n=s.repos.filter(hasUpdate).length
   const tracked=s.repos.filter(r=>r.active).length
+  const compared=s.repos.some(r=>r.active&&r.local&&r.tag)
+  const status=!tracked?'Aucun dépôt':!compared?'Versions à vérifier':s.repos.some(r=>r.active&&(!r.local||!r.tag))?'Suivi partiel':'Tout est à jour'
   const head=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker',pcButton(s,offline))
   const hero=`<article class="hero">${silk()}
   <button data-action="tracked" class="tracked">${icon('repo',17)}${tracked} ${tracked===1?'dépôt suivi':'dépôts suivis'}</button>
-  ${btn('updates',n?'<em>'+n+'</em> mise'+(n>1?'s':'')+' à jour':'Tout est à jour','updates')}
+  ${btn('updates',n?'<em>'+n+'</em> mise'+(n>1?'s':'')+' à jour':status,n||compared?'updates':'tracked')}
   ${btn('check',icon('refresh',19)+'Vérifier maintenant','primary wide')}
   <div class="timing"><span>${icon('check',14)} ${s.last?'Vérifié à '+clock(s.last):'Aucun contrôle'}</span><span>${icon('clock',14)} <span id="next"></span></span></div>
   </article>${!s.pc&&s.seen?'<p class="muted last-seen">Dernière connexion le '+short(s.seen)+' à '+clock(s.seen)+'</p>':''}`
-  return head+hero+group('Dernières publications',panel(releases(s).slice(0,3).map(v=>releaseRow(v)).join('')),small('go','Voir tout','bell'))+
+  return head+hero+group('Dernières publications',releases(s).length?panel(releases(s).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
     group('Activité récente',activity(s,3),small('history','Voir tout'))+
     '<p class="foot">V7 Mobile · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
 }

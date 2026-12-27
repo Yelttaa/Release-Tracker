@@ -39,8 +39,8 @@ function validateSubscription(sub){
 }
 export async function transmit(sub,env,notification,send=fetch){
   const subscription=validateSubscription(sub)
-  const {release,unread}=notification
-  const payload=await buildPushPayload({data:JSON.stringify({release,unread}),options:{ttl:3600}},
+  const {release,unread,type}=notification
+  const payload=await buildPushPayload({data:JSON.stringify({release,unread,type}),options:{ttl:3600}},
     subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
   return (await send(subscription.endpoint,{...payload,redirect:'error',signal:AbortSignal.timeout(8000)})).status
 }
@@ -49,11 +49,11 @@ export function collect(db,now){
   for(const n of s.notices){
     if(n.deferred||n.dispatched)continue
     n.dispatched=true
-    for(const device of db.devices)if(device.subscription&&device.until>now)
-      db.out.push({id:id(),release:n.release,device:device.id,tries:0,due:now,expires:now+3600000})
+    for(const device of db.devices)if(device.subscription&&device.until>now&&(!n.recipient||device.id===n.recipient))
+      db.out.push({id:id(),notice:n.id,type:n.type,release:n.release,device:device.id,tries:0,due:now,expires:now+3600000})
   }
   db.out=db.out.filter(x=>x.expires>now&&db.devices.some(v=>v.id===x.device&&v.subscription&&v.until>now)
-    &&s.notices.some(n=>n.release===x.release&&!n.deferred)).slice(-64)
+    &&s.notices.some(n=>(x.notice?n.id===x.notice:n.release===x.release)&&!n.deferred)).slice(-64)
 }
 function addSource(s,repo){
   need(namePattern.test(repo)&&s.repos.length<20,'Source invalide')
@@ -66,6 +66,7 @@ function addSource(s,repo){
 // Une version installée provient uniquement d’une observation locale explicite.
 function syncSources(s,items,now){
   need(Array.isArray(items)&&items.length<=20)
+  for(const r of s.repos)r.approved=false
   for(const item of items){
     need(plain(item)&&typeof item.repo==='string'&&namePattern.test(item.repo))
     let r=s.repos.find(r=>key(r)===item.repo.toLowerCase())
@@ -73,6 +74,7 @@ function syncSources(s,items,now){
       r=addSource(s,item.repo)
       r.star=item.star===true
     }
+    r.approved=true
     // Amorçage en lecture seule par le PC associé, uniquement pour une liste encore vide.
     if(!r.releases.length&&r.active&&Array.isArray(item.bootstrap)&&item.bootstrap.length){
       const entries=item.bootstrap.slice(0,4)
@@ -85,7 +87,9 @@ function syncSources(s,items,now){
     if(Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
     if(Array.isArray(item.translations))for(const t of item.translations.slice(0,4)){
       const p=r.releases.find(v=>v.id===t.id)
-      if(!p||!Array.isArray(t.notes)||!t.notes.length)continue
+      if(!p||!Array.isArray(t.notes))continue
+      if(t.revision===2)p.summaryRevision=2
+      if(!t.notes.length)continue
       need(t.notes.length<=10&&t.notes.every(g=>Array.isArray(g)&&g.length<=12&&g.every(v=>short(v,1300))))
       p.notes=t.notes;p.translated=true
     }
@@ -143,7 +147,7 @@ function report(s,x,now){
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
   if(j.extracted){
     activity(s,'Extraction terminée · '+find(s,j.release,false).r.name,'check',now)
-    alert(s,j.release,'Téléchargement et extraction terminés',now)
+    alert(s,j.release,'Téléchargement et extraction terminés',now,'transfer')
   }
 }
 function exchange(s,b,now){
@@ -180,12 +184,13 @@ function exchange(s,b,now){
     const source=find(s,job?.release||c.target,false)
     if(source){
       const {r,p}=source
+      c.sent=true
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
         release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576)}
     }
   }
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
-    pending:r.releases.filter(p=>p.original&&!p.translated).slice(0,1).map(({id,tag,original})=>({id,tag,original}))})):undefined}
+    pending:r.active&&r.approved!==false?r.releases.filter(p=>p.original&&(b.summaryRevision===2?p.summaryRevision!==2:!p.translated)).slice(0,1).map(({id,tag,original})=>({id,tag,original})):[]})):undefined}
 }
 export function advance(db,now){
   const {s}=db
@@ -200,6 +205,12 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/pc'){
     agentAuth(auth,env)
     replay(db,b,now)
+    if(b.op==='status'){
+      return {devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
+        online:s.pc,seen:s.seen,queue:s.commands.length,transfers:s.jobs.length,push:db.out.length,
+        tracked:s.repos.filter(r=>r.active).length,stars:s.repos.filter(r=>r.active&&r.star).length,
+        monitor:s.monitor,last:s.last,next:s.next}
+    }
     if(b.op==='pair'){
       const pin=token()
       db.pair={digest:hash(pin),until:now+120000}
@@ -222,7 +233,8 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/state'){
     const {commands,notices,...rest}=s
     return {...rest,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
-      notices:notices.filter(n=>!n.deferred),demo:false,
+      notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
+      delivery:dev.delivery,demo:false,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
       devices:db.devices.map(d=>({id:d.id,self:d===dev}))}
   }
@@ -253,25 +265,32 @@ export function route(db,{path,body:b,session,auth},env,now){
     case 'subscribe':
       need(env.VAPID_PUBLIC&&env.VAPID_PRIVATE&&env.VAPID_SUBJECT,'Web Push non configuré')
       dev.subscription=validateSubscription(value)
+      delete dev.delivery
       return {message:'Notifications activées'}
     case 'unsubscribe':
       delete dev.subscription
+      delete dev.delivery
       return {message:'Notifications désactivées'}
     case 'check':
       need(now-s.checked>=1800000,'Contrôle déjà demandé dans les 30 dernières minutes',429)
       s.checked=now
       return {scan:true,message:'Vérification demandée'}
-    case 'add':
+    case 'add':{
       need(s.repos.length<20,'Limite de 20 dépôts')
-      break
+      const message=act(s,b,dev.id,now)
+      s.repos[0].approved=false
+      return {message}
+    }
     case 'test':
       need(dev.subscription,'Active Web Push sur cet appareil')
+      need(!dev.testAt||now-dev.testAt>=30000,'Attends 30 secondes entre deux tests',429)
+      dev.testAt=now
       break
     case 'publish':case 'pc':case 'pair':
       throw new Problem('Action réservée',403)
   }
   const message=act(s,b,dev.id,now)
-  if(kind==='test')return {message:'Notification de test demandée'}
+  if(kind==='test')return {message:message.includes('différé')?message:'Notification de test demandée'}
   return {message}
 }
 export async function decode(req,origin){
@@ -326,9 +345,11 @@ export async function dispatchPush(db,env,now,send=fetch){
   const dev=db.devices.find(d=>d.id===item.device)
   let status=0
   if(dev?.subscription){
-    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s)},send)}catch{}
+    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),type:item.type},send)}catch{}
   }
-  if(status===410||status===404)delete dev.subscription
+  if(dev)dev.delivery={at:now,status:status>=200&&status<300?'accepted':
+    [404,410].includes(status)?'expired':item.tries>=3?'failed':'retry'}
+  if(dev&&(status===410||status===404))delete dev.subscription
   if(status>=200&&status<300||status===410||status===404||++item.tries>=4){
     db.out=db.out.filter(x=>x.id!==item.id)
     if(status<200||status>=300)activity(db.s,'Échec de livraison Web Push','warning',now)
