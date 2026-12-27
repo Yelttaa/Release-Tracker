@@ -1,0 +1,99 @@
+"""Rejoue une commande d'ouverture de session, sans inscrire de démarrage réel."""
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+
+# The temporary launcher loads the packaged desktop. No listener, production
+# mutex, real tray icon, scheduled checks or calls to Receiver.main().
+PROBE = """import json, os, sys, threading
+from pathlib import Path
+base=Path(__file__).resolve().parent
+assert Path(os.environ['LOCALAPPDATA']).resolve()==base
+sys.path.insert(0,str(base/'Receiver.pyw'))
+def offline(event,args):
+    if event in ('socket.connect','socket.getaddrinfo','os.startfile',
+                 'winreg.SetValue','winreg.DeleteValue','subprocess.Popen'):
+        raise RuntimeError()
+sys.addaudithook(offline)
+import Receiver as rt
+assert rt.auto and sys.flags.isolated and rt.root.parent.resolve()==base
+topic,_=rt.load_profile()
+rt.load_desktop_settings()
+assert topic and rt.preferences['background']
+scope='RT65.Validation.'+base.name
+rt.instance=rt.Instance(False,scope,False)
+other=rt.Instance(False,scope,False)
+assert rt.instance.primary and not other.primary
+other.close()
+tray=rt.tray
+finished=threading.Event()
+def hidden(stop,requests,preview):
+    tray(stop,requests,preview,hidden=True)
+    finished.set()
+rt.tray=hidden
+stop=threading.Event()
+timer=threading.Timer(1.2,stop.set)
+timer.start()
+rt.desktop(stop,topic)
+rt.instance.close()
+assert finished.is_set() and 'PySide6.QtWidgets' not in sys.modules
+(base/'ok').write_text(str(rt.VERSION),encoding='ascii')
+"""
+
+
+def replay(home,rt,migration,registration=False):
+    exe=Path(sys.executable).with_name("pythonw.exe")
+    probe=home/"Session de test.pyw"
+    probe.write_text(PROBE,encoding="utf-8")
+    bundle=home/"Receiver.pyw"
+    bundle.write_bytes(rt.local_bundle())
+    profile=home/rt.root.name
+    profile.mkdir()
+    topic=secrets.token_hex(18)
+    (profile/"Receiver.dat").write_bytes(rt.protect(json.dumps([topic,False]).encode()))
+    (profile/"Desktop.dat").write_bytes(rt.protect(json.dumps(
+        dict(preferences=dict(background=True),completed={})).encode()))
+    expected=migration.command(probe,exe)
+    if registration:
+        verify_registry(probe,expected,migration)
+    # Launch only our own known command, never text obtained from the registry.
+    env={k:os.environ[k] for k in ("SystemRoot","WINDIR","COMSPEC","TEMP","TMP") if k in os.environ}
+    env.update(LOCALAPPDATA=str(home),APPDATA=str(home),USERPROFILE=str(home),
+               QT_QPA_PLATFORM="offscreen",PATH=str(Path(os.environ["SystemRoot"])/"System32"))
+    subprocess.run(expected,executable=str(exe),cwd=home,env=env,timeout=25,check=True,
+                   stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+    if (home/"ok").read_text(encoding="ascii")!=str(rt.VERSION):raise RuntimeError()
+
+
+def verify_registry(probe,expected,migration):
+    import winreg
+    # An unregistered scratch location. Never touch Run, RunOnce or Startup.
+    path="Software\\RT65.Validation."+secrets.token_hex(16)
+    identity=SimpleNamespace(NAME="SessionTest",RUN=path,script=probe)
+    registry=migration.Startup(identity)
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,path,0,winreg.KEY_WRITE):
+        pass
+    try:
+        migration.set_startup(identity,True,registry)
+        if registry.read()!=expected:raise RuntimeError()
+        migration.set_startup(identity,False,registry)
+        if registry.read() is not None:raise RuntimeError()
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER,path)
+
+
+if __name__=="__main__":
+    if os.name!="nt" or sys.argv[1:] not in ([],["--registre-temporaire"]):
+        raise SystemExit("Recette Windows uniquement.")
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    import Receiver, migration65
+    with tempfile.TemporaryDirectory(prefix="RT65 session ") as folder:
+        replay(Path(folder).resolve(),Receiver,migration65,len(sys.argv)>1)
+    print("Commande Windows, profil fictif, démarrage réduit et instance unique vérifiés.")

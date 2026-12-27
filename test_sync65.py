@@ -25,7 +25,7 @@ class Sync(unittest.TestCase):
         self.topic=os.urandom(18).hex()
         self.names=["demo/item"+str(i) for i in range(15)]
         raw=" ".join(("*" if i<14 else "")+n for i,n in enumerate(self.names))
-        env=dict(WATCH_LIST=raw,NTFY_TOPIC=self.topic,STATE_KEY=os.urandom(32).hex(),
+        env=dict(WATCH_LIST=raw,NTFY_TOPIC=self.topic,STATE_KEY=os.urandom(32).hex(),GH_TOKEN=os.urandom(24).hex(),
                  GITHUB_REPOSITORY="demo/monitor",GITHUB_OUTPUT=str(self.root/"out"),MODE="Check",
                  DAILY_DIGEST="false",ACCEPT_ADDITIONS="true",DISPLAY_NAMES="",GITHUB_EVENT_NAME="workflow_dispatch")
         stack.enter_context(patch.dict(os.environ,env,clear=False))

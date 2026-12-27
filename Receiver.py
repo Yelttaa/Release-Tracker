@@ -419,7 +419,7 @@ def signed_update(manual):
     if not manual and (root/"no-update").exists():return
     entry=read_url(api_url+"/commits?sha=main&path=Receiver.py&per_page=1")[0]
     if (entry.get("author") or {}).get("login","").lower()!=repo.split("/")[0].lower():return
-    if not entry["commit"]["verification"]["verified"]:return
+    if entry["commit"]["verification"]["verified"] is not True:return
     sha=entry["sha"]
     if not re.fullmatch("[0-9a-f]{40}",sha):return
     obj=read_url(api_url+"/contents/Receiver.py?ref="+sha)
