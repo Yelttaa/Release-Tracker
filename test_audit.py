@@ -74,6 +74,20 @@ class StartupChecks(unittest.TestCase):
         self.assertNotIn(self.local.value,str(run.call_args.args))
         self.assertEqual(run.call_args.kwargs["stdout"],subprocess.DEVNULL)
 
+    @unittest.skipUnless(os.name=="nt","Registre Windows simulé")
+    def test_missing_run_key_requires_two_independent_reads(self):
+        import winreg
+        with patch.object(subprocess,"run") as process,patch.object(winreg,"OpenKey") as local:
+            process.return_value.returncode=20
+            with self.assertRaises(OSError):self.registry._confirm(None)
+            local.side_effect=PermissionError()
+            with self.assertRaises(OSError):self.registry._confirm(None)
+            local.side_effect=FileNotFoundError()
+            self.registry._confirm(None)
+            with self.assertRaises(OSError):self.registry._confirm("commande")
+            process.return_value.returncode=21
+            with self.assertRaises(OSError):self.registry._confirm(None)
+
 
 @unittest.skipUnless(os.name=="nt","DPAPI et lancement isolé Windows")
 class Migration(unittest.TestCase):

@@ -48,11 +48,19 @@ $provider = [wmiclass]'root\default:StdRegProv'
 if ($env:RT_RUN_ABSENT -eq '1') {
     $result = $provider.EnumValues([uint32]2147483651,$key)
     if ($result.ReturnValue -eq 0 -and $result.sNames -notcontains $env:RT_RUN_NAME) { exit 0 }
+    if ($result.ReturnValue -eq 2) {
+        $parent = [System.IO.Path]::GetDirectoryName($key)
+        $child = [System.IO.Path]::GetFileName($key)
+        $listing = $provider.EnumKey([uint32]2147483651,$parent)
+        if ($listing.ReturnValue -eq 0 -and $listing.sNames -notcontains $child) { exit 20 }
+        exit 21
+    }
+    exit 22
 } else {
     $result = $provider.GetStringValue([uint32]2147483651,$key,$env:RT_RUN_NAME)
     if ($result.ReturnValue -eq 0 -and [string]::Equals($result.sValue,$env:RT_RUN_VALUE,[StringComparison]::Ordinal)) { exit 0 }
 }
-exit 1
+exit 23
 """
         system=Path(os.environ["SystemRoot"])/"System32"
         shell=system/"WindowsPowerShell"/"v1.0"/"powershell.exe"
@@ -69,7 +77,17 @@ exit 1
                 stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise OSError("Vérification du démarrage trop longue") from None
-        if result.returncode:raise OSError("Entrée de démarrage non confirmée par Windows")
+        if result.returncode==20 and value is None:
+            # A fresh user profile may not yet have a Run key. Require the
+            # parent listing above AND a missing key in the local view.
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,self.rt.RUN,0,winreg.KEY_READ):pass
+            except FileNotFoundError:return
+        if result.returncode:
+            error=OSError("Entrée de démarrage non confirmée par Windows")
+            error.provider_status=result.returncode
+            raise error
 
     def read(self):
         value=self._local()

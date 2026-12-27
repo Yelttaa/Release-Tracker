@@ -139,6 +139,8 @@ if __name__=="__main__":
         with tempfile.TemporaryDirectory(prefix="RT65 session ") as folder:
             replay(Path(folder).resolve(),Receiver,migration65,sys.argv[1] if len(sys.argv)>1 else "")
     except Exception as error:
+        if hasattr(error,"provider_status"):
+            print(f"::error::Contrôle du fournisseur Windows - code {error.provider_status}")
         for frame in traceback.extract_tb(error.__traceback__):
             print(f"::error::{type(error).__name__} - {Path(frame.filename).name} L{frame.lineno}")
         raise SystemExit(1) from None
