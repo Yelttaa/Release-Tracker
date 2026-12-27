@@ -23,12 +23,68 @@ NOISE=re.compile(r"^(?:thanks?\b|thank you\b|merci (?:à|aux)\b|special thanks|s
                  r"misc(?:ellaneous)? (?:fixes|changes)|various (?:bug )?fixes|corrections diverses)",re.I)
 EN=re.compile(r"\b(?:added|changed|updated|improved|fix(?:ed|es)?|reduced|remove[ds]?|new|support for|"
               r"faster|optimized|performance|the|when|while|with|for|before|after|please|must|do not|"
+              r"you|your|are|has|this|may|keep|own|take|can|will|no longer|without|during|"
               r"install|extract|close|use|open|delete|backup|back up|restore|download|copy|run|restart|crash|files?|now|loading|using|save|settings|startup|requires?|issue|unable|allow\w*)\b",re.I)
 FR=re.compile(r"\b(?:la|les|le|du|des|une|pour|avec|avant|ajout\w*|corrig\w*|amélior\w*|lors|dans|"
               r"démarrage|fermez|faites|version française|nouvelles?|sauvegarde|mise en place|résolu|fichiers?|chargement|ne|sur|mise à jour|réduction)\b",re.I)
 TECH=re.compile(r"(?<!\w)(?:[\w-]+(?:\.[\w-]+)+|[vV]?\d+(?:[.,]\d+)*%?|[A-Z]{2,}\d*|"
                 r"\w*[a-z][A-Z]\w*|--[\w-]+|[\w-]*\d[\w-]*)(?!\w)")
 URGENT=(6,4,5)
+PRODUCT=re.compile(r"\b(?!(?:Open|Run|Copy|Use|Install|Delete|Download|Added|New|Fixed|Updated|Remove|The)\b)"
+                   r"[A-Z][\w-]*(?: [A-Z][\w-]*)+\b(?!\.\w)|\b[A-Z][\w-]*(?= (?:edition|launcher)\b)"
+                   r"|(?<!\w)\.[a-zA-Z0-9]{2,8}\b|(?<!\w)(?:[a-zA-Z]:\\|\./)[^\s,;]+(?<![.?!])")
+SHORT_FR={
+    "improved performance":"Performances améliorées.",
+    "autosaves count too":"Les sauvegardes automatiques sont également concernées.",
+    "you keep it":"Vous conservez cet élément.",
+}
+
+
+def prepare_sentence(src,protected):
+    """Keep code and product names out of the translation vocabulary."""
+    terms={}
+    names=[re.escape(s) for s in sorted(set(protected),key=len,reverse=True) if s and s in src]
+    matcher=re.compile("|".join(names+[PRODUCT.pattern,TECH.pattern]))
+    def marker(match):
+        key="ZXQ"+str(len(terms)+1)
+        terms[key]=match[0]
+        return key
+    text=matcher.sub(marker,src)
+    # Resolve common ambiguities for the small English-French model.
+    for pattern,replacement in (
+        (r"\b(mod|plugin|extension) still on\b",r"\1 still enabled"),
+        (r"\b(mod|plugin|extension) is off\b",r"\1 is disabled"),
+        (r"\bswitch the (mod|plugin|extension) off\b",r"disable the \1"),
+        (r"\bgo back to that save\b","reload that save"),
+        (r"\bare dropped from (that|the) save\b",r"are removed from \1 save file"),
+        (r"\bwalking keys\b","movement keys"),
+        (r"\binstaller knows\b","installer recognizes"),
+        (r"^We have not (?:tried|tested) either on (.+?) yet\.$",r"Neither has been tested on \1 yet."),
+        (r"^Own several\b","You can own several"),
+        (r"^Take (.+?) off in the\b",r"Remove \1 in the"),
+        (r", and putting one on fills your (\w+)\.$",r". If you wear one, your \1 is fully restored."),
+    ):
+        text=re.sub(pattern,replacement,text)
+    return text,terms
+
+
+def restore_sentence(src,out,terms,protected):
+    if not isinstance(out,str):return src
+    if re.findall(r"ZXQ\d+",out)!=list(terms):return src
+    if "save" in src.casefold():
+        out=out.replace("le jeu sauve ","le jeu enregistre la partie ")
+        out=out.replace("fichier d'enregistrement","fichier de sauvegarde")
+        out=out.replace("ce jeu sauvegardé","cette sauvegarde")
+        out=out.replace("le mod est désactivé ou ne charge pas","le mod est désactivé ou n’a pas pu se charger")
+        out=re.sub(r"peuvent être sauvé(e?)s\b",r"peuvent être enregistré\1s",out)
+    if "keys" in src:out=out.replace("clés de mouvement","touches de déplacement").replace("touches de mouvement","touches de déplacement")
+    if "wardrobe" in src:out=out.replace("l'armoire","la garde-robe")
+    if "launcher" in src:out=out.replace("vrai lanceur","lanceur réel")
+    if src.startswith("Extract "):
+        out=re.sub(r"^Extraire (?:le zip|l'archive ZIP) ","Décompressez l’archive ZIP ",out)
+        if out.startswith("Décompressez "):out=out.replace(" et exécuter "," et exécutez ")
+    if terms:out=re.sub(r"ZXQ\d+",lambda m:terms[m[0]],out)
+    return out if trustworthy(src,out,protected) else src
 
 
 def category(s,default=3):
@@ -124,7 +180,10 @@ def trustworthy(src,out,protected):
     if not all(name in out for name in protected+TECH.findall(src)):return False
     if "<" in out or "http://" in out or "https://" in out:return False
     if re.findall(r"\d+",out)!=re.findall(r"\d+",src):return False
-    if re.search(r"\b(?:not|never|no longer|don't|cannot)\b",src,re.I) and not re.search(r"\b(?:pas|jamais|plus|aucun|impossible)\b",out,re.I):return False
+    if re.search(r"\b(?:not|never|no longer|don't|cannot|can't|won't|doesn't)\b",src,re.I) and not re.search(r"\b(?:pas|jamais|plus|aucune?|impossible|ni)\b",out,re.I):return False
+    if re.search(r"\bbefore\b",src,re.I) and not re.search(r"\bavant\b",out,re.I):return False
+    if re.search(r"\b(?:after|afterwards)\b",src,re.I) and not re.search(r"\b(?:après|ensuite|puis)\b",out,re.I):return False
+    if re.search(r"\bnever\b",src,re.I) and not re.search(r"\bjamais\b",out,re.I):return False
     return True
 
 
@@ -133,31 +192,36 @@ def details(row,automatic=True):
     lines=[line for _,line,_ in entries]
     crash=any(group==1 and re.search(r"crash|plantage|segfault",line,re.I) for group,line,_ in entries)
     queue=[]
-    if automatic:
-        for i,line in enumerate(lines):
-            if re.fullmatch(r"fix(?:ed)? (?:a )?crash (?:on (?:startup|launch)|at startup)\.?",line,re.I):
-                lines[i]="Correction des plantages au démarrage."
-            elif line.casefold().rstrip(".")=="improved performance":
-                lines[i]="Performances améliorées."
-            elif EN.search(line) and not FR.search(line) and len(line)<420:
-                queue.append(i)
+    chunks=[]
+    for i,line in enumerate(lines):
+        parts=re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ü])",line) if automatic else [line]
+        chunks.append(parts)
+        if not automatic:continue
+        for j,sentence in enumerate(parts):
+            names=[name for name in entries[i][2] if name in sentence]
+            if re.fullmatch(r"fix(?:ed)? (?:a )?crash (?:on (?:startup|launch)|at startup)\.?",sentence,re.I):
+                parts[j]="Correction des plantages au démarrage."
+            elif sentence.casefold().rstrip(".") in SHORT_FR:
+                parts[j]=SHORT_FR[sentence.casefold().rstrip(".")]
+            elif (EN.search(sentence) and not FR.search(sentence) and len(sentence)<420
+                  and not re.search(r"ZXQ\d+",sentence,re.I)):
+                prepared,terms=prepare_sentence(sentence,names)
+                units=re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ü])",prepared)
+                queue.append((i,j,units,terms,names))
     if queue:
         try:
-            # Short independent sentences reduce omissions by the small OPUS model.
-            chunks=[re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ü])",lines[i]) for i in queue]
-            batch=[sentence for chunk in chunks for sentence in chunk]
+            batch=[unit for _,_,units,_,_ in queue for unit in units]
             translated=translate(batch)
             if not isinstance(translated,list) or len(translated)!=len(batch):raise ValueError()
-            iterator=iter(zip(batch,translated))
-            for i,chunk in zip(queue,chunks):
-                parts=[]
-                for _ in chunk:
-                    src,out=next(iterator)
-                    names=[name for name in entries[i][2] if name in src]
-                    parts.append(out if trustworthy(src,out,names) else src)
-                lines[i]=" ".join(parts)
+            results=iter(translated)
+            for i,j,units,terms,names in queue:
+                outputs=[next(results) for _ in units]
+                if all(isinstance(out,str) and out.strip() and out!=unit
+                       for unit,out in zip(units,outputs)):
+                    chunks[i][j]=restore_sentence(chunks[i][j]," ".join(outputs),terms,names)
         except Exception:
             pass  # The source text is the fallback. No exception contents enter the logs.
+    lines=[" ".join(part) for part in chunks]
     groups=[]
     for group in (6,4,5,0,1,2,3):
         bullets=["• "+lines[i] for i,(g,_,_) in enumerate(entries) if g==group and len(lines[i].encode())<=1200]

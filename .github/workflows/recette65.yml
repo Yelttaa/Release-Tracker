@@ -44,7 +44,7 @@ jobs:
       - name: Tester le moniteur, le téléphone simulé et la mise à jour fictive
         shell: pwsh
         run: .\.venv\Scripts\python.exe -I -B -X utf8 recette65.py
-      - name: Vérifier le registre temporaire et rejouer le démarrage réduit
+      - name: Vérifier et retirer l’inscription Run sur la VM jetable puis rejouer le démarrage
         if: "!cancelled() && steps.preparation.outcome == 'success'"
         shell: pwsh
-        run: .\.venv\Scripts\python.exe -I -B -X utf8 recette_windows65.py --registre-temporaire
+        run: .\.venv\Scripts\python.exe -I -B -X utf8 recette_windows65.py --session-github

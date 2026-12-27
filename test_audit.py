@@ -40,6 +40,13 @@ class StartupChecks(unittest.TestCase):
             with self.assertRaises(OSError):self.registry.change(self.local.value,None)
         self.registry._replace.assert_not_called()
 
+    def test_runner_registration_refuses_local_session(self):
+        import recette_windows65
+        with patch.dict(os.environ,{},clear=True),patch.object(migration,"Startup") as startup:
+            with self.assertRaises(RuntimeError):
+                recette_windows65.verify_runner(None,None,rt,migration)
+            startup.assert_not_called()
+
     def test_unconfirmed_write_restores_exact_previous_state(self):
         for previous,desired in (("avant","après"),(None,"ajout"),("avant",None)):
             with self.subTest(previous=previous,desired=desired):

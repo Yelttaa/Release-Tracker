@@ -1,4 +1,4 @@
-"""Rejoue une commande d'ouverture de session, sans inscrire de démarrage réel."""
+"""Test du démarrage réduit. Seule la VM GitHub jetable teste le vrai registre Run."""
 import json
 import os
 from pathlib import Path
@@ -19,7 +19,8 @@ def failed(kind,value,tb):
     while tb.tb_next:tb=tb.tb_next
     (base/'failure').write_text(kind.__name__+' L'+str(tb.tb_lineno),encoding='ascii')
 sys.excepthook=failed
-assert Path(os.environ['LOCALAPPDATA']).resolve()==base
+os.environ.update(LOCALAPPDATA=str(base),APPDATA=str(base),USERPROFILE=str(base),
+                  QT_QPA_PLATFORM='offscreen')
 sys.path.insert(0,str(base/'Receiver.pyw'))
 def offline(event,args):
     if event in ('socket.connect','socket.getaddrinfo','os.startfile',
@@ -52,7 +53,7 @@ assert finished.is_set() and 'PySide6.QtWidgets' not in sys.modules
 """
 
 
-def replay(home,rt,migration,registration=False):
+def replay(home,rt,migration,mode):
     exe=Path(sys.executable).with_name("pythonw.exe")
     probe=home/"Session de test.pyw"
     probe.write_text(PROBE,encoding="utf-8")
@@ -65,8 +66,10 @@ def replay(home,rt,migration,registration=False):
     (profile/"Desktop.dat").write_bytes(rt.protect(json.dumps(
         dict(preferences=dict(background=True),completed={})).encode()))
     expected=migration.command(probe,exe)
-    if registration:
+    if mode=="--registre-temporaire":
         verify_registry(probe,expected,migration)
+    if mode=="--session-github":
+        verify_runner(probe,expected,rt,migration)
     # Launch only our own known command, never text obtained from the registry.
     env={k:os.environ[k] for k in ("SystemRoot","WINDIR","COMSPEC","TEMP","TMP") if k in os.environ}
     env.update(LOCALAPPDATA=str(home),APPDATA=str(home),USERPROFILE=str(home),
@@ -98,14 +101,43 @@ def verify_registry(probe,expected,migration):
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER,path)
 
 
+def verify_runner(probe,expected,rt,migration):
+    """Only for the disposable, GitHub-hosted Windows job. No local opt-in."""
+    constraints={"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted",
+                 "GITHUB_REPOSITORY":"Yelttaa/Release-Tracker","GITHUB_REF":"refs/heads/v6",
+                 "RUNNER_OS":"Windows","GITHUB_JOB":"controle","GITHUB_EVENT_NAME":"push"}
+    if any(os.getenv(k)!=v for k,v in constraints.items()):
+        raise RuntimeError("Réservé au serveur de test Windows jetable")
+    if not probe.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        raise ValueError()
+    identity=SimpleNamespace(NAME="RT65Validation"+secrets.token_hex(12),RUN=rt.RUN,script=probe)
+    registry=migration.Startup(identity)
+    if registry.read() is not None:raise FileExistsError()
+    check="""
+$ErrorActionPreference='Stop'
+$rows=@(Get-CimInstance -ClassName Win32_StartupCommand -Filter ("Name='"+$env:RT_TEST_NAME+"'"))
+if ($rows.Count -ne 1 -or -not $rows[0].Command.Contains($env:RT_TEST_SCRIPT)) { exit 1 }
+"""
+    try:
+        migration.set_startup(identity,True,registry)
+        if registry.read()!=expected:raise RuntimeError()
+        env=dict(os.environ,RT_TEST_NAME=identity.NAME,RT_TEST_SCRIPT=str(probe))
+        subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",check],
+                       env=env,timeout=45,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    finally:
+        if registry._local()==expected:registry.change(expected,None)
+    if registry.read() is not None:raise RuntimeError()
+    print("Inscription unique reconnue par Windows, puis retirée et vérifiée.")
+
+
 if __name__=="__main__":
-    if os.name!="nt" or sys.argv[1:] not in ([],["--registre-temporaire"]):
+    if os.name!="nt" or sys.argv[1:] not in ([],["--registre-temporaire"],["--session-github"]):
         raise SystemExit("Recette Windows uniquement.")
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     import Receiver, migration65
     try:
         with tempfile.TemporaryDirectory(prefix="RT65 session ") as folder:
-            replay(Path(folder).resolve(),Receiver,migration65,len(sys.argv)>1)
+            replay(Path(folder).resolve(),Receiver,migration65,sys.argv[1] if len(sys.argv)>1 else "")
     except Exception as error:
         for frame in traceback.extract_tb(error.__traceback__):
             print(f"::error::{type(error).__name__} - {Path(frame.filename).name} L{frame.lineno}")

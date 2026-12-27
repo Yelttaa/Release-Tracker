@@ -125,6 +125,51 @@ class Notes(unittest.TestCase):
             s,_=notes.details(dict(body=raw))
         self.assertIn("Fermez l’application. Do not remove config.json.",s)
 
+    def test_translate_mixed_bullet_preserves_names_and_files(self):
+        body="Fermez le programme. Open `Sample Tool.exe` with `config.json` before updating to v4.2."
+        def fake(batch):
+            self.assertEqual(batch,["Open ZXQ1 with ZXQ2 before updating to ZXQ3."])
+            return ["Ouvrez ZXQ1 avec ZXQ2 avant de passer à ZXQ3."]
+        with patch.object(notes,"translate",side_effect=fake):
+            summary=notes.details(dict(body=body))[0]
+        self.assertIn("Fermez le programme. Ouvrez Sample Tool.exe avec config.json avant de passer à v4.2.",summary)
+
+    def test_invalid_or_reversed_markers(self):
+        body="Copy `profile.ini` to `data.ini` before updating."
+        for out in ["Copiez ZXQ1 avant la mise à jour.",
+                    "Copiez ZXQ1 vers ZXQ1 avant la mise à jour.",
+                    "Copiez ZXQ2 vers ZXQ1 avant la mise à jour.",
+                    "Copiez ZXQ1 vers ZXQ3 avant la mise à jour.",
+                    "Copiez ZXQ1 vers ZXQ2 après la mise à jour."]:
+            with self.subTest(out=out),patch.object(notes,"translate",return_value=[out]):
+                summary=notes.details(dict(body=body))[0]
+                self.assertIn(body.replace("`",""),summary)
+                self.assertNotIn("ZXQ",summary)
+
+    def test_technical_names_and_fallback(self):
+        src="The installer knows Sample Studio and the Beta edition of Demo Tool."
+        prepared,terms=notes.prepare_sentence(src,[])
+        self.assertEqual(list(terms.values()),["Sample Studio","Beta","Demo Tool"])
+        self.assertIn("recognizes",prepared)
+        with patch.object(notes,"translate",side_effect=lambda batch:batch):
+            self.assertIn(src,notes.details(dict(body=src))[0])
+        with patch.object(notes,"translate",return_value=["L’installateur reconnaît ZXQ1 et l’édition ZXQ2 de ZXQ3."]):
+            self.assertIn("Sample Studio et l’édition Beta de Demo Tool.",notes.details(dict(body=src))[0])
+
+    def test_consequence_must_survive_translation(self):
+        src="Your items stay in storage, and putting one on fills your energy."
+        first="Vos objets restent dans le stockage."
+        second="Si vous en portez un, votre énergie est entièrement restaurée."
+        for outputs,expected in (([first,second],first+" "+second),([first,""],src),([first],src)):
+            with patch.object(notes,"translate",return_value=outputs):
+                self.assertIn(expected,notes.details(dict(body=src))[0])
+
+    def test_negative_warnings_and_order(self):
+        for src,out in [("Never remove the backup.","Ne supprimez pas la sauvegarde."),
+                        ("Restore after restarting.","Restaurez avant de redémarrer."),
+                        ("You can't restore the files.","Vous pouvez restaurer les fichiers.")]:
+            self.assertFalse(notes.trustworthy(src,out,[]))
+
     def test_translation_preference(self):
         state={}
         tracker.notification_edit(state,"x/a","prefs2:0,1,3,4,0",0)
