@@ -200,9 +200,6 @@ def fit(body,content,link):
         else:parts.pop()
     if not place() and parts and parts[0].count("\n")>1:
         parts[0]=parts[0].rsplit("\n",1)[0]
-    if not place() and link and body.get("click")==link:
-        # Keep the plain-text URL and signed commands even for long tag names.
-        body.pop("click")
     if not place():
         parts[:]=["Voir la publication sur GitHub."]
     if not place():raise ValueError("Message trop volumineux")

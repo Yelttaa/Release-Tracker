@@ -269,7 +269,7 @@ def payload(topic,title,text,link=None,archive=None,priority=3):
             raise ValueError()
         if re.fullmatch(r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases/tag/[A-Za-z0-9_+./%~-]+", link) and len(link) <= 650:
             body["actions"] = [desktop_action(body["topic"], link)]
-            body["click"]=link
+            # Keep the native ntfy tap target. The separate GitHub link is included by notes.fit.
     if archive and "actions" in body and compatible_zip(archive) and archive.split("/")[:5]==link.split("/")[:5]:
         body["actions"].append(desktop_action(topic,archive,True))
     return notes.fit(body,text,link)

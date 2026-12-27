@@ -83,6 +83,21 @@ class Archives(unittest.TestCase):
         self.assertEqual(self.client.return_value.open.call_count,1)
         rt.notify.assert_called_once()
 
+    def test_nested_zip_is_a_payload_file(self):
+        inner=package([("readme.txt","preserve")])
+        self.raw=package([("bundle/readme.txt","example"),("bundle/data/content.zip",inner)])
+        record=self.transfer()
+        folder=Path(record[7])
+        self.assertFalse(record[10])
+        self.assertFalse(list(folder.parent.glob("*.zip")))
+        self.assertEqual((folder/"data"/"content.zip").read_bytes(),inner)
+        self.assertEqual(az.fingerprint(folder),record[8])
+        self.assertEqual(record[9],2)
+        rt.notify.assert_called_once()
+        self.assertIn("ZIP supprimée",rt.notify.call_args.args[1])
+        self.assertEqual(self.transfer()[7],record[7])
+        rt.notify.assert_called_once()
+
     def test_per_repo_and_personal_data(self):
         custom=self.root/"custom"
         rt.preferences.update(folders={"x/a":str(custom)},archive_rules={"x/a":{

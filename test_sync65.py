@@ -149,7 +149,8 @@ class Sync(unittest.TestCase):
         self.assertEqual(len(self.msg),1)
         packet=self.msg[0]
         self.assertEqual(packet["priority"],4)
-        self.assertEqual(packet["click"],row["html_url"])
+        self.assertNotIn("click",packet)
+        self.assertIn(row["html_url"],packet["message"])
         actions=packet["actions"]
         self.assertEqual([a["label"] for a in actions],["🖥️ Ouvrir sur PC","📥 ZIP sur PC"])
         pc=rt.Receiver(self.topic,True)

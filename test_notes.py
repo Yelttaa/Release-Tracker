@@ -83,12 +83,22 @@ class Notes(unittest.TestCase):
         self.assertEqual([a["label"] for a in actions],["🖥️ Ouvrir sur PC","📥 ZIP sur PC"])
         self.assertTrue(all(a["clear"] is False and "\n" not in a["label"] for a in actions))
         self.assertTrue(all(a["action"]=="http" for a in actions))
-        self.assertEqual(body["click"],row["html_url"])
+        self.assertNotIn("click",body)
+        self.assertIn(row["html_url"],body["message"])
         _,key=rt.keys(body["topic"])
         for i,url in enumerate([row["html_url"],tracker.archive_url(row)]):
             for _ in range(2):self.assertEqual(rt.check(actions[i]["body"],key,time.time(),bool(i)),url)
             self.assertFalse(rt.check(actions[i]["body"]+"x",key,time.time(),bool(i)))
         self.assertEqual(body["priority"],4)
+
+    def test_native_tap_in_test_and_release_notifications(self):
+        row=release(1)
+        for title in ("Exemple","[Simulation] [TEST V6.5] Exemple"):
+            for archive in (None,tracker.archive_url(row)):
+                body=tracker.payload(os.urandom(18).hex(),title,"Information",row["html_url"],archive)
+                self.assertNotIn("click",body)
+                self.assertTrue(body["message"].endswith(row["html_url"]))
+                self.assertEqual(len(body["actions"]),2 if archive else 1)
 
     def test_no_download_for_unavailable_or_oversized_zip(self):
         import model65
