@@ -94,11 +94,14 @@ export function transfers(s,offline){
 }
 export function settings(s){
   const p=s.prefs
-  const on=(key,label,mark)=>toggle(label,'pref',p[key]??(key==='confirmTransfer'),key,mark)
-  const time=(key,label)=>'<label class="row">'+label+'<input type="time" data-hour="'+key+'" value="'+p[key]+'"></label>'
+  const on=(key,label,mark)=>toggle(label,'pref',p[key]??(['priority','confirmTransfer'].includes(key)),key,mark)
+  const time=(key,label)=>'<label class="row">'+label+'<input type="time" data-hour="'+key+'" value="'+(p[key]||'19:00')+'"></label>'
   return title('Réglages')+
-    group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+on('quiet','Mode silencieux','moon')+
-      (p.quiet?time('start','Début · Paris')+time('end','Fin · Paris'):'')+linkRow('Tester une notification','test','activity')))+
+    group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+on('priority','Priorité aux favoris','star')+on('quiet','Mode silencieux','moon')+
+      (p.quiet?time('start','Début · Paris')+time('end','Fin · Paris'):'')+linkRow('Tester une notification','test','activity')+
+      (s.lab71&&s.subscribed?linkRow('Essai PC éteint dans 2 min','lab-delay','clock'):'')))+
+    group('Récapitulatif quotidien',panel(on('digest','Recevoir le bilan','bell')+
+      (p.digest?time('digestAt','Heure · Paris')+on('digestStars','Favoris uniquement','star')+on('digestEmpty','Même sans nouveauté','clock'):'')))+
     group('Téléchargements',panel(on('zipOnly','Télécharger uniquement le ZIP','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+
@@ -125,8 +128,9 @@ function publication(s,key,offline){
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
     ${r.extracted!==false&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
-    <div class="notes">${notes||(r.translate===false&&p.original?'':p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
-    ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
+    <div class="notes">${notes||(r.translate===false&&p.original?'':p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.detail&&!p.original?'<p class="muted space">'+(offline?'Notes complètes disponibles en ligne.':'Chargement des notes…')+'</p>':p.original?'<p class="muted space">Notes d’origine · traduction en attente ou indisponible.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
+    ${p.aiStatus==='partial'&&r.translate!==false?'<p class="muted">Traduction partielle · consulte aussi le texte original.</p>':''}
+    ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p class="original">'+e(p.original)+'</p></details>':''}</div>
     ${p.archives?.length>1?'<label>Archive ZIP<select id="archiveChoice">'+p.archives.map(a=>'<option value="'+a.asset+'">'+e(a.file)+' · '+amount(a.size)+'</option>').join('')+'</select></label>':p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
     ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
@@ -206,8 +210,8 @@ export function sheet(s,type,key,offline){
       const v=statistics(s,days)
       return group(days+' jours · UTC',panel(field('Contrôles réussis',v.success)+field('Téléchargements',String(v.downloads))+
         field('Volume transféré',amount(v.bytes/1048576))+v.top.map(([n,name])=>field(e(name),String(n)+' publ.')).join('')))
-    }).join('')+group('Activité récente',activity(s,200))]
-    case 'devices':return ['Appareils',panel((s.demo?toggle('PC Windows simulé','pc',s.pc,'','pc'):'')+(s.devices||[]).map((d,i)=>'<div class="row">'+icon('phone')+'<span class="grow">'+(d.self?'Cet appareil':'Appareil '+(i+1))+'</span>'+btn('revoke','Révoquer','red','',d.id)+'</div>').join(''))+(s.demo?'<p class="muted space">Désactive le PC pour tester la file hors ligne. Les commandes sont simulées.</p>'+btn('pair','Associer un navigateur local','primary wide space'):'<p class="muted space">Utilise le QR temporaire du client Windows pour associer un autre appareil.</p>')]
+    }).join('')+group('Activité',activity(s,5000))]
+    case 'devices':return ['Appareils',panel((s.demo?toggle('PC Windows simulé','pc',s.pc,'','pc'):'')+(s.devices||[]).map((d,i)=>'<div class="row">'+icon('phone')+'<span class="grow">'+(d.self?'Cet appareil':'Appareil '+(i+1))+(d.mark?'<span class="sub">'+e(d.mark)+'</span>':'')+'</span>'+btn('revoke','Révoquer','red','',d.id)+'</div>').join(''))+(s.demo?'<p class="muted space">Désactive le PC pour tester la file hors ligne. Les commandes sont simulées.</p>'+btn('pair','Associer un navigateur local','primary wide space'):'<p class="muted space">Utilise le QR temporaire du client Windows pour associer un autre appareil.</p>')]
     case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+field('Prochain contrôle',s.next?date(s.next):'—')+
       field('Publications',String(counts(s).releases))+field('Téléchargements',String(counts(s).downloads))+
       field('Versions installées',String(counts(s).installed))+field('Mises à jour',String(counts(s).updates))+

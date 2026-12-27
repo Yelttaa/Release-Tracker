@@ -1,6 +1,7 @@
 """Adaptateur Qt V7.1. La démonstration reste strictement locale."""
 import datetime as dt
 import json
+import re
 import queue
 import subprocess
 import threading
@@ -379,13 +380,33 @@ class Unified(Dashboard,Window):
             self.details=self.detail_key=None
             if not self.client.preview:self.sync_timer.setInterval(10000 if self.client.idle else 4000)
 
+    def note_label(self,box,p):
+        from PySide6.QtWidgets import QLabel
+        label=QLabel(p.get("notes") or ("Chargement des notes…" if p.get("detail") else "Aucune note de publication."))
+        label.setTextFormat(Qt.PlainText)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        if p.get("detail") and not p.get("withdrawn"):
+            def display(data):
+                if not box.isVisible():return
+                if not data or data.get("detail")!=p["detail"]:
+                    label.setText("Notes indisponibles. Rouvre la fiche après la reconnexion.")
+                    return
+                translated=next((r.get("translate",True) for r in self.data["repos"] if p in r["releases"]),True)
+                lines=["\n".join(section) for section in data.get("notes",[])] if translated else []
+                if lines:lines.append("Texte original")
+                label.setText("\n\n".join(lines+[data.get("original") or ""]))
+            self.submit("notes-"+p["id"],lambda:self.client.api.send(op="desktop-notes",target=p["id"]),display)
+        return label
+
     def notes(self,p):
-        message=QMessageBox(self)
-        message.setTextFormat(Qt.PlainText)
-        message.setWindowTitle("Changements • "+p["tag"])
-        message.setText(p.get("notes") or "Aucune note de publication.")
-        message.exec()
-        self.send(patch(p,"read",True))
+        box,v=self.dialog("Changements • "+p["tag"],660)
+        view=scroll(self.note_label(box,p))
+        view.setMinimumHeight(290)
+        v.addWidget(view)
+        v.addWidget(button("Fermer",box.accept))
+        box.open()
+        if not p.get("read"):self.send(patch(p,"read",True))
 
     def repositories(self):
         super().repositories()
@@ -408,8 +429,7 @@ class Unified(Dashboard,Window):
                 if p["id"]!=event[0]:continue
                 if not p.get("read"):self.send(patch(p,"read",True))
                 box,v=self.dialog(self.alias(r["repo"])+" · "+p["tag"],600)
-                label=text(p.get("notes") or "Aucune note de publication.")
-                label.setWordWrap(True)
+                label=self.note_label(box,p)
                 area=scroll(label)
                 area.setMinimumHeight(190)
                 v.addWidget(area)
@@ -493,16 +513,27 @@ class Unified(Dashboard,Window):
             ("confirmTransfer","Confirmer les téléchargements","Envoyer une confirmation sur les appareils associés."),
             ("notifyFailure","Alerter en cas d’échec","Aucune information personnelle dans la bannière."),
             ("alerts","Alertes de publication","Gérer les notifications de la V7 sur les appareils associés."),
+            ("priority","Priorité aux favoris","Traiter leurs alertes en premier. Les réglages de concentration d’iOS restent prioritaires."),
+            ("digest","Récapitulatif quotidien","Bilan des publications des dernières 24 heures à "+prefs.get("digestAt","19:00")+" · heure de Paris."),
+            ("digestStars","Limiter le bilan aux favoris","Les autres dépôts restent surveillés."),
+            ("digestEmpty","Envoyer le bilan même sans nouveauté","Confirmer une journée sans publication."),
             ("quiet","Mode silencieux",f"De {prefs.get('start','22:00')} à {prefs.get('end','07:00')} · heure de Paris."),
             ("sync","Actualisation automatique","Synchroniser à chaque réouverture et lorsque la fenêtre est visible.")):
+            if key in ("digestStars","digestEmpty") and not prefs.get("digest"):continue
             card=Card(pad=15)
             w,h=line(True)
             sub,v=line(False,5)
             v.addWidget(text(label,14,INK,True))
             v.addWidget(text(description,12,DIM))
             h.addWidget(sub,1)
-            h.addWidget(Switch(bool(prefs.get(key,key=='confirmTransfer')),lambda val,k=key:self.send(patch(prefs,k,val)),self.accent))
+            h.addWidget(Switch(bool(prefs.get(key,key in ('confirmTransfer','priority'))),lambda val,k=key:self.send(patch(prefs,k,val)),self.accent))
             card.col.addWidget(w)
+            if key=="digest" and prefs.get("digest"):
+                def choose_time():
+                    value,ok=QInputDialog.getText(self,"Récapitulatif quotidien","Heure de Paris · HH:mm",text=prefs.get("digestAt","19:00"))
+                    if ok and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",value):self.send(patch(prefs,"digestAt",value))
+                    elif ok:self.say("Indique une heure valide.")
+                card.col.addWidget(button("Choisir l’heure",choose_time,"clock"))
             area.addWidget(card)
         area.addWidget(button("Autres paramètres de Windows",lambda:self.settings(1),"settings"))
         area.addStretch()

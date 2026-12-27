@@ -86,7 +86,19 @@ class Transport:
             "Content-Type": "application/json", "User-Agent": "Release-Tracker-Mobile",
             "Authorization": "Bearer " + self.credential})
         with build_opener(NoRedirect()).open(req, timeout=12) as response:
-            return json.loads(response.read(1024 * 1024))
+            return json.loads(response.read(4 * 1024 * 1024))
+
+    def public_id(self,name):
+        url="https://api.github.com/repos/"+validate_repo(name)
+        req=Request(url,headers={"User-Agent":"Release-Tracker-Mobile","Accept":"application/vnd.github+json"})
+        with build_opener(NoRedirect()).open(req,timeout=10) as stream:
+            require(stream.status==200 and stream.geturl()==url)
+            data=json.loads(stream.read(256000))
+        require(data.get("private") is False and data.get("disabled") is False and data.get("visibility")=="public")
+        full=data["full_name"]
+        require(type(data["id"]) is int and data["id"]>0 and isinstance(full,str) and full.isascii()
+                and full.lower()==name and data["html_url"]=="https://github.com/"+full)
+        return data["id"]
 
     def resolve(self, c):
         # Vérifier la publication auprès de GitHub. Le serveur ne fournit jamais d’URL à lancer.
@@ -131,6 +143,9 @@ class Agent:
         self.root = archive.safe_path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.api, self.delete, self.can_open = api, delete, can_open
+        self.paired=[]
+        self.automatic={}
+        self.revision71=None
         self.approved = {validate_repo(r["repo"].lower()):dict(r) for r in approved}
         self.db = sqlite3.connect(archive.safe_path(root / "jobs.sqlite"), check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, accepted INT, job TEXT)")
@@ -221,7 +236,7 @@ class Agent:
 
     def checked_destination(self, job):
         require(self.can_open and job["state"] == "done" and job["verified"])
-        require(job["command"]["repo"] in self.approved and ORDER.fullmatch(job["id"]))
+        require((job["command"]["repo"] in self.approved or job["command"]["repo"] in self.automatic) and ORDER.fullmatch(job["id"]))
         if job["command"].get("zipOnly"):
             path = archive.safe_path(self.folder(job).parent / (self.title(job)+".zip"))
             require(path.is_file() and self.file_hash(path)==job.get("archiveHash"))
@@ -247,7 +262,11 @@ class Agent:
         prior = self.db.execute("SELECT accepted FROM operations WHERE id=?", (ident,)).fetchone()
         if prior:
             return bool(prior[0])
-        require(c["expires"] > time.time()*1000 and c["repo"] in self.approved)
+        require(c["expires"] > time.time()*1000)
+        if c["repo"] not in self.approved:
+            pin=self.automatic.get(c["repo"])
+            require(pin and pin[0]==self.settings.get("trusted71") and op!="open")
+            if op=="download":c=dict(c,publicId=pin[1])
         require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
         if op == "download":
             require(re.fullmatch(r"[\w.+-]{1,115}\.zip", c["file"], re.ASCII | re.I))
@@ -315,6 +334,10 @@ class Agent:
         archive.safe_path(folder.parent)
         require(not folder.exists())
         archive.free_space(folder.parent, c["total"])
+        if c.get("publicId"):
+            pin=self.automatic.get(c["repo"])
+            require(pin and pin[0]==self.settings.get("trusted71") and pin[1]==c["publicId"])
+            require(self.api.public_id(c["repo"])==pin[1])
         url, reference = self.api.resolve(c)
         if j.get("layout") == 2:
             parts = urlsplit(url).path.split("/")
@@ -430,6 +453,24 @@ class Agent:
                 # Si l’Explorateur est indisponible, la commande manuelle reste utilisable.
                 pass
 
+    def reconcile_sources(self,result):
+        self.paired=[x for x in result.get("paired",[]) if isinstance(x,str) and re.fullmatch(r"[a-f0-9]{64}",x)]
+        trusted=self.settings.get("trusted71")
+        current={}
+        if trusted in self.paired:
+            for r in result["sources"]:
+                name=validate_repo(r["repo"])
+                if not r["active"] or r.get("addedBy")!=trusted or name in self.approved:continue
+                try:
+                    pin=self.automatic.get(name)
+                    if pin and pin[0]==trusted:current[name]=pin
+                    elif len(current)+len(self.approved)<20:current[name]=(trusted,self.api.public_id(name))
+                except (ValueError,OSError,KeyError,TypeError):
+                    continue
+        changed=current!=self.automatic
+        self.automatic=current
+        return changed
+
     def refresh_profile(self, sources):
         import summary7
         self.translations = {}
@@ -437,7 +478,7 @@ class Agent:
             name = validate_repo(r["repo"])
             with self.lock, self.db:
                 self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?)", (name, r["star"], r["active"]))
-            if name not in self.approved or not r["active"]:
+            if (name not in self.approved and name not in self.automatic) or not r["active"]:
                 continue
             # Borner les résumés à chaque passage afin que le client continue de relever les commandes.
             if len(self.translations) >= 2:
@@ -453,11 +494,12 @@ class Agent:
 
     def poll(self):
         full = time.monotonic() >= self.sync_at
-        fields = {}
+        fields = {"trust71":True}
         if full:
+            catalog={**{name:{"star":False} for name in self.automatic},**self.approved.copy()}
             fields.update(summaryRevision=2, machine="PC Windows", version="7.1 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
-                for name, item in self.approved.copy().items()])
+                for name, item in catalog.items()])
         with self.lock:
             # Le rapport reste publicable même si une future version ajoute des données locales.
             shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt")
@@ -499,8 +541,16 @@ class Agent:
                 self.workers[j["id"]]=task
                 task.start()
         if full:
+            changed=self.reconcile_sources(result)
+            self.revision71=result.get("reconcile")
             self.refresh_profile(result["sources"])
             self.sync_at = time.monotonic() + (5 if self.translations else 120)
+            if changed:
+                self.sync_at=0
+                return .25
+        elif result.get("reconcile")!=self.revision71:
+            self.sync_at=0
+            return .25
         if self.ack:
             return .25
         if self.dirty or any(j["state"] in {"running", "checking", "extracting"} for j in self.jobs.values()):

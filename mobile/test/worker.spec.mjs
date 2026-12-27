@@ -164,7 +164,7 @@ test('Déclencheur autonome • première lecture, nouveauté, livraison unique 
       const req=new Request(url,options)
       const h=req.headers
       if(req.redirect!=='manual')throw new Error('Redirection refusée')
-      if(url==='https://api.github.com/repos/sample/project/releases?per_page=4'){
+      if(url==='https://api.github.com/repos/sample/project/releases?per_page=100'){
         if(h.get('authorization')!=='Bearer ${access}')return new Response(null,{status:401})
         const prev=h.get('if-none-match')
         const headers={'github-authentication-token-expiration':'${new Date(expiry).toISOString()}'}

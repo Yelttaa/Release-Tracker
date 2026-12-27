@@ -9,7 +9,7 @@ export class Problem extends Error {
 export function need(ok,msg='Action invalide',status=400){if(!ok)throw new Problem(msg,status)}
 export function activity(s,text,icon,at){
   s.activity.unshift({text,icon,at})
-  s.activity.length=Math.min(60,s.activity.length)
+  s.activity.length=Math.min(1000,s.activity.length)
 }
 export const hours=v=>Array.isArray(v)&&v.length===2&&v.every(h=>Number.isSafeInteger(h)&&h>=0&&h<=23)
 function postponed(s,r,now){
@@ -31,8 +31,9 @@ export function alert(s,release,text,now,type="release",recipient){
   const source=find(s,release,false)?.r
   if(['release','withdrawn'].includes(type)&&source?.mute||['transfer','zip'].includes(type)&&(source?.transferAlert??s.prefs.confirmTransfer)===false)return
   const deferred=postponed(s,source,now)
-  s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient})
-  s.notices=s.notices.slice(0,40)
+  const high=!!(source?.star&&s.prefs.priority!==false&&['release','withdrawn','reminder','test'].includes(type))
+  s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient,high})
+  s.notices=s.notices.slice(0,256)
 }
 function check(s,now){
   s.last=now
@@ -116,7 +117,34 @@ function progress(s,now) {
     alert(s,p.id,'Extraction simulée terminée',now)
   }
 }
+// Date locale unique, y compris au retour à l'heure d'hiver. Un changement de jour
+// n'envoie pas le récapitulatif d'une journée manquée.
+const paris=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+export function digest(s,now){
+  if(!s.prefs.digest||!s.prefs.alerts){delete s.digestDue;return}
+  if(s.digestDue>now)return
+  const [day,hm]=paris.format(now).replace(',','').split(' ')
+  const at=s.prefs.digestAt||'19:00'
+  const minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3))
+  const delta=minutes(at)-minutes(hm)
+  if(delta<=0&&s.digestDay!==day){
+    s.digestDay=day
+    const active=s.repos.filter(r=>r.active&&!r.mute&&(!s.prefs.digestStars||r.star))
+    const recent=active.flatMap(r=>r.releases.filter(p=>!p.withdrawn&&!p.dismissed&&p.tag!==r.ignore&&
+      (r.followBeta!==false||!p.beta)&&p.detected>now-dayMs))
+    if(recent.length||s.prefs.digestEmpty){
+      const summary=recent.length+' publication(s) en 24 h · '+recent.filter(p=>!p.read).length+' non lue(s)'
+      alert(s,null,summary,now,'digest')
+      s.notices[0].summary=summary
+      activity(s,'Récapitulatif · '+summary,'bell',now)
+    }
+  }
+  // Limite à 30 minutes pour recalculer le décalage après un changement d'heure.
+  s.digestDue=Math.floor(now/60000)*60000+Math.min(30,delta>0?delta:30)*60000
+}
+const dayMs=86400000
 export function tick(s,now){
+  digest(s,now)
   if(!s.live&&now>=s.next){
     check(s,now)
     s.next+=1800000*(1+Math.floor((now-s.next)/1800000))
@@ -166,7 +194,7 @@ export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
     const allowed=['star','active','category','followBeta','installAfter','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
-    const preference=['alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','color','start','end'].includes(field)&&target==='global'
+    const preference=['alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty','digestAt','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
     need(r,'Élément introuvable',404)
@@ -303,12 +331,14 @@ export function act(s,{kind,target,value},device,now){
     return 'Rappel programmé dans 24 heures'
   }
   if(kind==='pref'){
-    const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure'].includes(target)?typeof value==='boolean':
+    const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty'].includes(target)?typeof value==='boolean':
       target==='color'?['menthe','bleu','lilas'].includes(value):
-      ['start','end'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
+      ['start','end','digestAt'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)
     need(!['start','end'].includes(target)||value!==s.prefs[target==='start'?'end':'start'],'Choisis deux heures différentes')
     s.prefs[target]=value
+    if(['digest','digestAt','alerts'].includes(target))delete s.digestDue
+    if(target==='digest'&&!value)s.notices=s.notices.filter(n=>n.type!=='digest'||!n.deferred)
     if(target==='alerts'&&!value)s.notices=[]
     return
   }

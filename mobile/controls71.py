@@ -48,6 +48,27 @@ def controls(win,area):
         except (ValueError,OSError):live=False
     option("Lancer Unified avec Windows","startup",False,live)
     option("Démarrer en arrière-plan","background")
+    card.col.addWidget(text("Ajouter depuis un iPhone de confiance",14,INK,True))
+    card.col.addWidget(text("Autoriser ses dépôts publics après vérification GitHub. Aucun fichier ne sera lancé.",12,DIM))
+    from PySide6.QtWidgets import QComboBox
+    trust=QComboBox()
+    trust.addItem("Désactivé · valider chaque dépôt sur le PC",None)
+    if live:
+        for mark in win.client.agent.paired:
+            trust.addItem("Appareil associé · "+mark[:10],mark)
+    trust.setCurrentIndex(max(0,trust.findData(win.cfg.get("trusted71"))))
+    trust.setEnabled(live)
+    def remember(index):
+        mark=trust.itemData(index)
+        if mark and QMessageBox.question(win,"Appareil de confiance","Vérifie le code "+mark[:10]+
+                " dans Réglages → Appareils associés sur l’iPhone. Autoriser les téléchargements pour les dépôts ajoutés depuis cet appareil ?")!=QMessageBox.Yes:
+            return win.settings(1)
+        win.cfg["trusted71"]=mark
+        win.save()
+        win.client.agent.sync_at=0
+        win.client.wake.set()
+    trust.activated.connect(remember)
+    card.col.addWidget(trust)
     option("Réduire près de l’horloge","minimize")
     option("Ouvrir le dossier après vérification","open_folder")
     option("Garder les versions précédentes hors de _Archives","keep_versions")

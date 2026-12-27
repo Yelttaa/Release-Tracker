@@ -69,10 +69,12 @@ function validateSubscription(sub){
 }
 export async function transmit(sub,env,notification,send=fetch){
   const subscription=validateSubscription(sub)
-  const {release,unread,type}=notification
-  const payload=await buildPushPayload({data:JSON.stringify({release,unread,type}),options:{ttl:3600}},
+  const {release,unread,type,summary}=notification
+  const payload=await buildPushPayload({data:JSON.stringify({release,unread,type,summary}),options:{ttl:3600}},
     subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
-  return (await send(subscription.endpoint,{...payload,redirect:'manual',signal:AbortSignal.timeout(8000)})).status
+  const headers=new Headers(payload.headers)
+  headers.set('Urgency',notification.high?'high':'normal')
+  return (await send(subscription.endpoint,{...payload,headers,redirect:'manual',signal:AbortSignal.timeout(8000)})).status
 }
 export function collect(db,now){
   const {s}=db
@@ -80,10 +82,10 @@ export function collect(db,now){
     if(n.deferred||n.dispatched)continue
     n.dispatched=true
     for(const device of db.devices)if(device.subscription&&device.until>now&&(!n.recipient||device.id===n.recipient))
-      db.out.push({id:id(),notice:n.id,type:n.type,release:n.release,device:device.id,tries:0,due:now,expires:now+3600000})
+      db.out.push({id:id(),notice:n.id,type:n.type,release:n.release,high:n.high,summary:n.summary,device:device.id,tries:0,due:now,expires:now+3600000})
   }
   db.out=db.out.filter(x=>x.expires>now&&db.devices.some(v=>v.id===x.device&&v.subscription&&v.until>now)
-    &&s.notices.some(n=>(x.notice?n.id===x.notice:n.release===x.release)&&!n.deferred)).slice(-64)
+    &&s.notices.some(n=>(x.notice?n.id===x.notice:n.release===x.release)&&!n.deferred)).slice(-1536).sort((a,b)=>Number(!!b.high)-Number(!!a.high)||a.due-b.due)
 }
 function addSource(s,repo){
   need(namePattern.test(repo)&&s.repos.length<80&&s.repos.filter(r=>r.active).length<20,'Source invalide')
@@ -107,7 +109,7 @@ function syncSources(s,items,now){
     r.approved=true
     // Amorçage en lecture seule par le PC associé, uniquement pour une liste encore vide.
     if(!r.releases.length&&r.active&&Array.isArray(item.bootstrap)&&item.bootstrap.length){
-      const entries=item.bootstrap.slice(0,4)
+      const entries=item.bootstrap.slice(0,100)
       need(entries.every(x=>plain(x)&&Number.isSafeInteger(x.id)&&typeof x.tag_name==='string'&&
         typeof x.body==='string'&&x.body.length<=5000&&Array.isArray(x.assets)&&x.assets.length<=1&&
         x.assets.every(a=>plain(a)&&typeof a.name==='string'&&Number.isSafeInteger(a.id))))
@@ -115,9 +117,9 @@ function syncSources(s,items,now){
       if(r.releases.length&&!s.last)s.monitor='Import initial du PC'
     }
     if(!r.localOrigin&&Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
-    if(Array.isArray(item.translations))for(const t of item.translations.slice(0,4)){
+    if(Array.isArray(item.translations))for(const t of item.translations.slice(0,100)){
       const p=r.releases.find(v=>v.id===t.id)
-      if(!p||!Array.isArray(t.notes))continue
+      if(!p||p.summaryRevision===3||!Array.isArray(t.notes))continue
       if(t.revision===2)p.summaryRevision=2
       if(!t.notes.length)continue
       need(t.notes.length<=10&&t.notes.every(g=>Array.isArray(g)&&g.length<=12&&g.every(v=>short(v,1300))))
@@ -133,10 +135,10 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   const prior=find(s,rid,false)
   if(prior&&prior.r!==r)return
   const at=Date.parse(data.published_at)
-  if(!Number.isFinite(at)||at>now+300000||(!prior&&r.releases[0]&&at<r.releases[0].at))return
+  if(!Number.isFinite(at)||at>now+300000)return
   const archives=(data.assets||[]).filter(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name)).slice(0,12)
   const zip=archives[0]
-  const original=String(data.body||'').trim().slice(0,5000)
+  const original=String(data.body||'').trim().slice(0,125000)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
     notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
   if(archives.length>1)p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
@@ -146,26 +148,28 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
     const changed=old.fingerprint&&old.fingerprint!==p.fingerprint
     const message=old.withdrawn?'Publication rétablie':old.beta&&!p.beta?'Version devenue stable':
       old.tag!==tag?'Version renommée':changed?'Fichiers mis à jour':''
-    const revision=old.original!==p.original
+    const revision=old.detail?old.detail!==hash(p.original):old.original!==p.original
     if(!p.archives)delete old.archives
     Object.assign(old,{...p,read:old.read,notes:revision?[]:old.notes,withdrawn:false})
+    if(!revision&&old.detail)old.original=''
     if(revision){
+      delete old.detail
+      delete old.aiStatus
+      delete old.aiAfter
       delete old.translated
       delete old.summaryRevision
     }
-    if(message&&r.scanned&&(!preview(p)||r.followBeta!==false)){
+    if(message&&r.scanned&&r.ignore!==tag&&(!preview(p)||r.followBeta!==false)){
       old.read=false
       activity(s,message+' · '+r.name+' '+p.tag,'box',now)
       alert(s,rid,message+' · '+r.name,now)
     }
     return
   }
-  const muted=preview(p)&&r.followBeta===false
+  const muted=r.ignore===tag||preview(p)&&r.followBeta===false
   if(muted)p.read=true
   r.releases.unshift(p)
   r.tag=tag
-  const stable=r.releases.find(v=>!preview(v)),beta=r.releases.find(preview)
-  r.releases=r.releases.filter((v,i)=>i<4||v===stable||v===beta||s.jobs.some(j=>j.release===v.id)||s.commands.some(c=>c.target===v.id)||s.reminders.some(m=>m.release===v.id))
   const today=new Date(now).toISOString().slice(0,10)
   if(!silent&&r.days?.[today])r.days[today][2]++
   if(!silent&&!muted){
@@ -190,7 +194,7 @@ export function mergeFeed(s,r,items,now,db){
     if(!r.completeFeed)return
     items=[]
   }else{
-    r.completeFeed=items.complete??(items.length<4)
+    r.completeFeed=items.complete??(items.length<100&&items.every(x=>Number.isSafeInteger(x?.id)))
     r.visible=items.map(x=>'gh-'+x.id)
   }
   for(const p of r.releases){
@@ -208,43 +212,69 @@ export function mergeFeed(s,r,items,now,db){
     }
   }
   const first=!r.scanned&&!r.releases.length
-  for(const entry of items.slice(0,4).reverse()){
-    const silent=r.since?Date.parse(entry.published_at)<r.since:first
+  // Le passage à une fenêtre plus large complète l'historique sans alerter sur les anciennes versions.
+  const baseline=r.releases[0]?.at||0
+  const seen=new Set()
+  for(const entry of items.slice(0,100).reverse()){
+    if(!entry||seen.has(entry.id))continue
+    seen.add(entry.id)
+    const at=Date.parse(entry.published_at)
+    const silent=at<baseline||(r.since?at<r.since:first)
     const publication=recordRelease(s,r,entry,now,silent)
     if(db&&publication&&!silent)observe(db,r,publication,now)
+    if(publication&&!silent)publication.detected=now
   }
   r.scanned=true
   r.releases.sort((a,b)=>b.at-a.at)
+  const pinned=new Set([...s.jobs.map(j=>j.release),...s.commands.map(c=>c.target),...s.reminders.map(m=>m.release)])
+  const current=new Set(r.visible)
+  if(items.length)r.releases=r.releases.filter((p,i)=>current.has(p.id)||pinned.has(p.id)||i<100)
   r.tag=r.releases.find(p=>!p.withdrawn)?.tag||null
 }
 export async function scanSource(repo,send=fetch,cache={},credential){
   need(namePattern.test(repo))
   // Secret optionnel propre à la recette. Aucune reprise d’un jeton du PC ou d’une variable CI.
   if(credential)need(typeof credential==='string'&&/^[a-zA-Z0-9_]{20,255}$/.test(credential),'Accès de lecture invalide',403)
-  const res=await send('https://api.github.com/repos/'+repo+'/releases?per_page=4',{
-    headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
-      ...(cache.tag?{'If-None-Match':cache.tag}:{}),
-      ...(credential?{Authorization:'Bearer '+credential}:{})},
-    redirect:'manual',signal:AbortSignal.timeout(9000)})
-  if(credential&&(res.ok||res.status===304)){
-    cache.expires=expiryDate(res.headers.get('github-authentication-token-expiration'))
-  }
-  if(res.status===304&&cache.tag)return null
-  if(!res.ok){
-    const limit=Number(res.headers.get('x-ratelimit-reset'))*1000
-    const delay=Number(res.headers.get('retry-after'))*1000
-    if([403,429].includes(res.status)&&(res.headers.get('x-ratelimit-remaining')==='0'||delay>0||res.status===429)){
-      if(delay>0)cache.retryAfter=Date.now()+delay
-      cache.wait=Math.max(Date.now()+60000,limit||0,Date.now()+(delay||0))
+  const base='https://api.github.com/repos/'+repo+'/releases'
+  const found=new Map()
+  let etag,complete=false
+  for(let page=1;page<=4;page++){
+    if(page>1&&cache.more)need(cache.more(),'Pagination différée',503)
+    const res=await send(base+'?per_page=100'+(page===1?'':'&page='+page),{
+      headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
+        ...(page===1&&cache.tag?{'If-None-Match':cache.tag}:{}),
+        ...(credential?{Authorization:'Bearer '+credential}:{})},
+      redirect:'manual',signal:AbortSignal.timeout(9000)})
+    if(credential&&(res.ok||res.status===304)){
+      cache.expires=expiryDate(res.headers.get('github-authentication-token-expiration'))||cache.expires
     }
-    throw new Problem('Source indisponible',res.status)
+    if(res.status===304&&cache.tag&&page===1)return null
+    if(!res.ok){
+      const limit=Number(res.headers.get('x-ratelimit-reset'))*1000
+      const delay=Number(res.headers.get('retry-after'))*1000
+      if([403,429].includes(res.status)&&(res.headers.get('x-ratelimit-remaining')==='0'||delay>0||res.status===429)){
+        if(delay>0)cache.retryAfter=Date.now()+delay
+        cache.wait=Math.max(Date.now()+60000,limit||0,Date.now()+(delay||0))
+      }
+      throw new Problem('Source indisponible',res.status)
+    }
+    const list=await res.json()
+    need(Array.isArray(list)&&list.length<=100)
+    for(const entry of list){
+      need(Number.isSafeInteger(entry?.id)&&entry.id>0,'Flux incomplet',502)
+      if(!entry.draft&&!found.has(entry.id))found.set(entry.id,entry)
+    }
+    const next=/;\s*rel="next"/i.test(res.headers.get('link')||'')
+    const tag=res.headers.get('etag')
+    etag=page===1&&short(tag,200)?tag:null
+    if(!next){complete=found.size<100&&list.length<100;break}
+    if(found.size>=100)break
+    // Ne jamais suivre une URL Link avec l'identifiant GitHub. Reconstruire la page sur la même API.
+    need(page<4&&list.length,'Flux incomplet',502)
   }
-  const list=await res.json()
-  const tag=res.headers.get('etag')
-  cache.tag=short(tag,200)?tag:null
-  need(Array.isArray(list))
-  const rows=list.filter(item=>item&&!item.draft).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))
-  Object.defineProperty(rows,'complete',{value:list.length<4})
+  cache.tag=etag
+  const rows=[...found.values()].sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at)).slice(0,100)
+  Object.defineProperty(rows,'complete',{value:complete})
   return rows
 }
 export function avatarId(s,r,data){
@@ -362,6 +392,12 @@ export function advance(db,now){
   s.pc=s.seen?now-s.seen<75000:null
   tick(s,now)
 }
+function note(s,target){
+  const found=find(s,target)
+  need(found&&!found.p.withdrawn,'Publication indisponible',404)
+  const {p}=found
+  return {id:p.id,detail:p.detail,original:p.original,notes:p.notes}
+}
 export function route(db,{path,body:b,session,auth},env,now){
   const {s}=db
   advance(db,now)
@@ -373,6 +409,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       if(b.legacy)need(b.revision===hash(JSON.stringify(desktop(s))),'Catalogue modifié',409)
       return seed(db,b.items,now,b.declare,b.legacy)
     }
+    if(b.op==='desktop-notes')return note(s,b.target)
     if(b.op==='desktop-files')return files(s,b,now)
     if(b.op==='desktop'){
       const view=desktop(s)
@@ -387,8 +424,12 @@ export function route(db,{path,body:b,session,auth},env,now){
       if(b.kind==='add')s.repos[0].approved=false
       return {message}
     }
+    if(b.op==='lab-translation'){
+      need(env.LAB71==='isolated'&&env.AI,'Recette seulement',403)
+      return {demoText:true}
+    }
     if(b.op==='status'){
-      return {devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
+      return {ai:db.ai,labResult:db.labResult,scanUsage:db.scanUsage,devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
         online:s.pc,seen:s.seen,queue:s.commands.length,transfers:s.jobs.length,push:db.out.length,
         tracked:s.repos.filter(r=>r.active).length,stars:s.repos.filter(r=>r.active&&r.star).length,
         monitor:s.monitor,last:s.last,next:s.next,githubConfigured:!!env.V7_PUBLIC_GITHUB_READ,
@@ -414,7 +455,21 @@ export function route(db,{path,body:b,session,auth},env,now){
       return {pin}
     }
     need(b.op==='poll')
-    return exchange(s,b,now)
+    const reply=exchange(s,b,now)
+    // Seule l'API du PC expose les identifiants de confiance, sans cookie ni jeton.
+    if(b.trust71){
+      // Les ajouts et révocations sont visibles dès le prochain battement.
+      reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id)]))
+    }
+    if(reply.sources&&b.trust71){
+      reply.paired=db.devices.map(d=>hash(d.id))
+      for(const row of reply.sources){
+        const source=s.repos.find(v=>key(v)===row.repo)
+        const owner=db.provenance?.[source.id]
+        if(owner&&db.devices.some(d=>d.id===owner))row.addedBy=hash(owner)
+      }
+    }
+    return reply
   }
   const dev=deviceFor(db,session,now)
   if(path==='/api/join'){
@@ -427,13 +482,14 @@ export function route(db,{path,body:b,session,auth},env,now){
   }
   need(dev,'Association nécessaire',401)
   if(path==='/api/start')return renew(dev,session,now)
+  if(path==='/api/notes')return note(s,b.target)
   if(path==='/api/state'){
     const {commands,notices,...rest}=s
-    return {...rest,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
+    return {...rest,lab71:env.LAB71==='isolated',prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
       delivery:dev.delivery,demo:false,associationUntil:dev.until,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
-      devices:db.devices.map(d=>({id:d.id,self:d===dev}))}
+      devices:db.devices.map(d=>({id:d.id,self:d===dev,mark:hash(d.id).slice(0,10)}))}
   }
   if(path.startsWith('/api/avatar/')){
     const num=Number(path.slice(12))
@@ -479,7 +535,17 @@ export function route(db,{path,body:b,session,auth},env,now){
       need(s.repos.filter(r=>r.active).length<20,'Limite de 20 dépôts actifs')
       const message=act(s,b,dev.id,now)
       s.repos[0].approved=false
+      ;(db.provenance??={})[s.repos[0].id]=dev.id
       return {message}
+    }
+    case 'lab-delay':{
+      need(env.LAB71==='isolated'&&dev.subscription&&s.prefs.alerts,'Recette avec Web Push requise',403)
+      need(!db.labTrial&&(!dev.testAt||now-dev.testAt>=60000),'Test déjà demandé',409)
+      const r=s.repos.find(r=>r.active&&key(r)==='demo/azur')
+      need(r&&r.approved&&r.releases.some(v=>v.id==='gh-803'&&v.file&&!v.withdrawn))
+      dev.testAt=now
+      db.labTrial={due:now+120000,id:'gh-803',device:dev.id}
+      return {message:'Essai programmé dans 2 min · ferme l’application'}
     }
     case 'test':
       need(dev.subscription,'Active Web Push sur cet appareil')
@@ -548,7 +614,7 @@ export async function dispatchPush(db,env,now,send=fetch){
   const dev=db.devices.find(d=>d.id===item.device)
   let status=0
   if(dev?.subscription){
-    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),type:item.type},send)}catch{}
+    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),type:item.type,high:item.high,summary:item.summary},send)}catch{}
   }
   if(dev)dev.delivery={at:now,type:item.type,status:status>=200&&status<300?'accepted':
     [404,410].includes(status)?'expired':item.tries>=3?'failed':'retry'}

@@ -95,7 +95,7 @@ function message(text){
 function notice(n){
   $('#notice')?.remove()
   clearTimeout(noticeTimer)
-  $('#phone').insertAdjacentHTML('beforeend',btn(n.type?.startsWith('expiry-')?'diag':'detail','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
+  $('#phone').insertAdjacentHTML('beforeend',btn(n.type?.startsWith('expiry-')?'diag':n.release?'detail':'history','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
   $('.notice').id='notice'
   noticeTimer=setTimeout(()=>$('#notice')?.remove(),6800)
 }
@@ -184,6 +184,7 @@ function modal(heading,body){
 }
 function show(type,id=''){
   popup=type;item=id
+  if(type==='detail')void loadNotes(id)
   const content=sheet(state,type,id,offline)
   if(content)modal(...content)
   if(type==='repoInfo'&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
@@ -200,6 +201,7 @@ function go(name){
   pane.scrollTop=destination
 }
 function clear(keepPending=false){
+  latestNote=null
   sequence++
   hide()
   state=null;renewedAt=0;stamp='';etag='';lastNotice=null;offline=false;pendingRelease=''
@@ -235,6 +237,7 @@ function apply(value){
   const json=JSON.stringify(value)
   if(json!==stamp||previous){
     stamp=json;state=value
+    if(popup==='detail'&&dlg.open)void loadNotes(item)
     if(value.demo||value.prefs.cache){
       localStorage.removeItem('rt-contact')
       // Le cache connecté est volontaire. Ne garder ni appareil, ni commande, ni identifiant de session.
@@ -329,6 +332,22 @@ async function act(kind,target,value){
   }
   finally{control?.classList.remove('spinning');busy=false}
 }
+let latestNote=null
+async function loadNotes(id){
+  const p=releases(state).find(v=>v.p.id===id)?.p
+  if(!p?.detail||p.withdrawn||offline||p.original)return
+  const key=id+':'+p.detail+':'+p.aiStatus
+  if(latestNote?.key===key){Object.assign(p,latestNote.value);return}
+  try{
+    const {detail,original,notes}=await request('notes',{target:id})
+    if(!state||popup!=='detail'||item!==id||p.detail!==detail)return
+    const current=releases(state).find(v=>v.p.id===id)?.p
+    if(current?.detail!==detail||p.aiStatus!==current.aiStatus)return
+    latestNote={key,value:{original,notes}}
+    Object.assign(current,latestNote.value)
+    render()
+  }catch{if(state&&item===id)message('Notes indisponibles · rouvre la fiche pour réessayer')}
+}
 async function detail(id){
   const v=releases(state).find(({p})=>p.id===id)
   $('#notice')?.remove()
@@ -351,6 +370,7 @@ document.addEventListener('click',async ev=>{
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
   if(k==='resync')return resync()
+  if(k==='lab-delay')return act(k)
   if(k==='ignore'){
     const found=releases(state).find(v=>v.p.id===id)
     if(found&&await change(found.r,'ignore',found.r.ignore===found.p.tag?null:found.p.tag))hide()
@@ -407,7 +427,7 @@ document.addEventListener('click',async ev=>{
     if(await act('pc','',!state.pc))show('devices')
     return
   }
-  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!(state.prefs[id]??(id==='confirmTransfer')))
+  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!(state.prefs[id]??(['priority','confirmTransfer'].includes(id))))
   if(k==='color')return act('pref','color',id)
   if(k==='test'){
     const available=releases(state).filter(({p})=>!p.dismissed)

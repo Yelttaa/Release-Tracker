@@ -141,7 +141,7 @@ test('Publication simultanée de deux versions, amorçage silencieux et synchron
     body:'Description '+id,assets:[]}))
   let n=2
   const send=async(url,request)=>{
-    assert.equal(url,'https://api.github.com/repos/demo/atlas/releases?per_page=4')
+    assert.equal(url,'https://api.github.com/repos/demo/atlas/releases?per_page=100')
     assert.equal(request.redirect,'manual')
     return Response.json(list.slice(0,n))
   }
