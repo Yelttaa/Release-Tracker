@@ -6,7 +6,12 @@ on:
       - .github/workflows/recette65.yml
       - recette65.py
       - recette_windows65.py
+      - migration65.py
+      - notes65.py
+      - Receiver.py
+      - tracker.py
       - test_sync65.py
+      - test_tracker.py
       - test_runtime65.py
       - test_notes.py
       - test_audit.py

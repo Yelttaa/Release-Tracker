@@ -112,7 +112,7 @@ def verify_runner(probe,expected,rt,migration):
         raise ValueError()
     identity=SimpleNamespace(NAME="RT65Validation"+secrets.token_hex(12),RUN=rt.RUN,script=probe)
     registry=migration.Startup(identity)
-    if registry.read() is not None:raise FileExistsError()
+    if registry._local() is not None:raise FileExistsError()
     check="""
 $ErrorActionPreference='Stop'
 $rows=@(Get-CimInstance -ClassName Win32_StartupCommand -Filter ("Name='"+$env:RT_TEST_NAME+"'"))
@@ -126,7 +126,7 @@ if ($rows.Count -ne 1 -or -not $rows[0].Command.Contains($env:RT_TEST_SCRIPT)) {
                        env=env,timeout=45,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     finally:
         if registry._local()==expected:registry.change(expected,None)
-    if registry.read() is not None:raise RuntimeError()
+    if registry._local() is not None:raise RuntimeError()
     print("Inscription unique reconnue par Windows, puis retirée et vérifiée.")
 
 

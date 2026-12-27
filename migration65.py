@@ -43,26 +43,27 @@ class Startup:
         probe=r"""
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$key = @{hDefKey=[uint32]2147483651; sSubKeyName=$sid+'\'+$env:RT_RUN_KEY}
+$key = $sid+'\'+$env:RT_RUN_KEY
+$provider = [wmiclass]'root\default:StdRegProv'
 if ($env:RT_RUN_ABSENT -eq '1') {
-    $result = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName EnumValues -Arguments $key
+    $result = $provider.EnumValues([uint32]2147483651,$key)
     if ($result.ReturnValue -eq 0 -and $result.sNames -notcontains $env:RT_RUN_NAME) { exit 0 }
 } else {
-    $key.sValueName = $env:RT_RUN_NAME
-    $result = Invoke-CimMethod -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments $key
+    $result = $provider.GetStringValue([uint32]2147483651,$key,$env:RT_RUN_NAME)
     if ($result.ReturnValue -eq 0 -and [string]::Equals($result.sValue,$env:RT_RUN_VALUE,[StringComparison]::Ordinal)) { exit 0 }
 }
 exit 1
 """
         system=Path(os.environ["SystemRoot"])/"System32"
         shell=system/"WindowsPowerShell"/"v1.0"/"powershell.exe"
-        env={k:os.environ[k] for k in ("SystemRoot","WINDIR","TEMP","TMP","USERPROFILE") if k in os.environ}
-        env.update(PATH=str(system),PSModulePath=str(shell.parent/"Modules"),
+        env={k:os.environ[k] for k in ("SystemRoot","WINDIR","TEMP","TMP","USERPROFILE",
+            "PROGRAMDATA","PROGRAMFILES","SYSTEMDRIVE","COMSPEC","LOCALAPPDATA","APPDATA") if k in os.environ}
+        env.update(PATH=os.pathsep.join(map(str,(system,system/"Wbem",shell.parent))),
+                   PSModulePath=str(shell.parent/"Modules"),
                    RT_RUN_KEY=self.rt.RUN,RT_RUN_NAME=self.rt.NAME,
                    RT_RUN_ABSENT=str(int(value is None)),RT_RUN_VALUE=value or "")
         try:
-            # Cold CIM initialization can take longer than eight seconds on a
-            # fresh Windows image. Keep the upper bound and fail closed.
+            # Use the local provider directly, without loading the CIM cmdlets.
             result=subprocess.run([str(shell),"-NoLogo","-NoProfile","-NonInteractive","-Command",probe],
                 env=env,cwd=system,timeout=30,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
                 stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
