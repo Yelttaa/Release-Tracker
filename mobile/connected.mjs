@@ -276,6 +276,11 @@ export function route(db,{path,body:b,session,auth},env,now){
     case 'subscribe':
       need(env.VAPID_PUBLIC&&env.VAPID_PRIVATE&&env.VAPID_SUBJECT,'Web Push non configuré')
       dev.subscription=validateSubscription(value)
+      // Un abonnement Apple réutilisé après réassociation ne doit pas recevoir deux exemplaires.
+      for(const other of db.devices)if(other!==dev&&other.subscription?.endpoint===dev.subscription.endpoint){
+        delete other.subscription
+        delete other.delivery
+      }
       delete dev.delivery
       return {message:'Notifications activées'}
     case 'unsubscribe':

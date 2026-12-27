@@ -2,7 +2,17 @@
 
 Ce guide prépare la première installation de test. L’adresse de démonstration sur le PC reste inaccessible à l’iPhone. Aucun déploiement ne fait partie des tests automatisés. La publication du code sur la branche Git n’active ni le Worker ni le client.
 
-## Ce qui demandera ton intervention
+## Si l’app est déjà associée
+
+Fermer uniquement la PWA dans le sélecteur d’apps, puis la rouvrir depuis son icône avec Internet. L’adresse et le stockage restent identiques. Ne pas effacer les données du site. Dans **Réglages**, la présence de **Désactiver Web Push** confirme que le relais connaît l’abonnement de cette session.
+
+1. Toucher **Tester une notification** une fois, puis verrouiller ou quitter l’app pour observer la bannière. Le test vise uniquement cet appareil et privilégie la dernière version stable. Le mode silencieux peut retarder le test. Le titre attendu est **[TEST V7] Release Tracker**.
+2. Toucher la notification. La fiche de la publication doit s’ouvrir dans la PWA. Si le réseau est indisponible, la fiche est redemandée à la reconnexion. **Réglages → Diagnostic** indique le dernier résultat connu du service Push. Une acceptation par Apple ne prouve pas l’affichage sur le téléphone. Si l’abonnement a expiré, le réactiver depuis le même appareil.
+3. Vérifier le fichier et la taille, puis toucher **Télécharger sur PC** une seule fois. La commande apparaît dans **Transferts**. Si le PC est déconnecté, vérifier le délai affiché. La commande peut être retirée avant sa transmission. Une fois acceptée, les commandes de pause ou d’annulation du transfert deviennent disponibles selon son état.
+4. Attendre **Extraction terminée** et vérifier le nombre de fichiers, l’intégrité et le statut du ZIP. **Ouvrir le dossier sur PC** n’exécute aucun fichier. **Ouvrir sur PC** depuis la fiche ouvre la publication GitHub après contrôle de la cible. Aucun lien de téléchargement direct ne figure sur la bannière iOS.
+5. Pour vérifier le mode hors connexion, activer explicitement le cache de 24 h dans les réglages, consulter une fiche puis couper momentanément la connexion du téléphone. Les modifications doivent être indisponibles. Rétablir la connexion, puis désactiver le cache pour supprimer la copie locale.
+
+## Première installation sur un nouveau compte de test
 
 1. Autoriser expressément l’hébergement de recette, puis ouvrir ou choisir un compte Cloudflare gratuit. Te connecter toi-même dans le navigateur pour l’autorisation Wrangler. Ne transmettre aucun mot de passe ni jeton dans le chat.
 2. Choisir les dépôts **publics de test** autorisés, sans reprendre la liste de production. Laisser le profil de test vide au départ est possible.
@@ -18,6 +28,8 @@ Utiliser la branche `v7-mobile`, dans `mobile`, avec Node.js, npm, Chrome, Micro
 npm.cmd ci --ignore-scripts
 .\node_modules\.bin\playwright.cmd install webkit
 $env:WRANGLER_SEND_METRICS="false"
+$env:WRANGLER_WRITE_LOGS="false"
+$env:WRANGLER_LOG_SANITIZE="true"
 $env:RT_RENDER="1"
 npm.cmd run verify
 ```
@@ -38,6 +50,18 @@ python -B windows.py configure --confirm-upload
 ```
 
 L’initialisation génère des clés VAPID et un secret aléatoire du PC puis les conserve dans `.local/pc/identity.bin` sous DPAPI Windows. Elle refuse d’écraser une identité existante. La commande de configuration envoie à Wrangler par l’entrée standard l’empreinte du secret PC, l’origine, le sujet VAPID et la paire de clés VAPID. Elle ne requiert aucun jeton GitHub. Vérifier le succès de Wrangler avant d’associer un appareil.
+
+## Mise à jour d’une recette existante
+
+Ne jamais relancer l’initialisation sur un appareil déjà configuré. Depuis le répertoire `mobile` de la branche vérifiée, confirmer l’origine et le compte de recette, puis utiliser le même Worker et les mêmes clés. Lancer les tests avant tout envoi. L’option `--keep-vars` conserve les variables distantes. Conserver le nom du Worker, la liaison SQLite et ses migrations.
+
+```powershell
+npm.cmd run verify
+if ($LASTEXITCODE -ne 0) { throw "Recette incomplète" }
+.\node_modules\.bin\wrangler.cmd deploy --keep-vars
+```
+
+Le déploiement ne démarre pas le client Windows. Au besoin, relancer uniquement le client V7 après avoir vérifié l’absence d’opération en cours. Les contrôles planifiés sont exécutés par le relais et le client ne publie aucun port. L’agent de recette ne modifie ni le démarrage Windows ni une installation existante.
 
 ## Profil Windows de recette
 
@@ -67,7 +91,20 @@ Edge affiche le QR local temporaire. Ne pas le partager. Sa valeur est placée d
 
 - La recette connectée interroge uniquement les publications publiques. Elle examine jusqu’à quatre publications récentes par dépôt, y compris les préversions, sur un maximum de 20 dépôts. L’état initial n’envoie pas d’anciennes alertes. Les nouveaux contrôles sont indépendants du PC. Les contrôles manuels sont limités à un toutes les 30 minutes en plus du contrôle planifié.
 - Un seul ZIP compatible, au maximum 1 Gio, est retenu par publication. Les noms et les tags non pris en charge sont ignorés. Le client demande de nouveau les métadonnées à GitHub, vérifie l’identité, la taille et la somme SHA-256 si elle existe. Le CRC et le contenu du dossier sont vérifiés avant suppression. Les transferts restent dans `.local/pc/files` avec un sous-dossier par opération. Aucun exécutable extrait ne démarre. Ne jamais utiliser un répertoire de jeu comme espace de recette.
-- Le PC interroge le relais toutes les 30 secondes au repos et environ chaque seconde pendant un transfert. Après 75 secondes sans contact le relais le signale déconnecté. Les commandes restent valides six heures. Un transfert interrompu par la fermeture du client peut nécessiter **Réessayer**. Les archives partielles sont conservées. La reprise d’une pause en cours de session ne redémarre pas le transfert.
-- Les notes originales sont limitées à 5 000 caractères. Le client traduit localement les versions en attente des dépôts autorisés avec le moteur du projet et le modèle disponible. La qualité dépend du texte et du modèle installé. Si le PC est éteint, l’original reste lisible et la traduction attend la reconnexion. La notification système reste générique par confidentialité. Son contenu Web Push chiffré se limite à l’identifiant et au compteur.
+- Le PC interroge le relais toutes les 30 secondes au repos et environ chaque seconde pendant un transfert. Après 75 secondes sans contact le relais le signale déconnecté. Les commandes restent valides six heures. Un transfert interrompu par la fermeture du client peut nécessiter **Réessayer**. En cas de rupture réseau pendant le téléchargement, le client limite la réception à trois tentatives. Une reprise à partir des octets déjà reçus exige un SHA-256 publié et une réponse HTTP 206 dont la plage est strictement conforme. Un refus ne déclenche pas de contournement. Les archives partielles sont conservées. **Réessayer** après arrêt complet utilise un fichier neuf. La reprise d’une pause en cours de session ne redémarre pas le transfert.
+- Les notes originales sont limitées à 5 000 caractères. Le client traduit localement les versions en attente des dépôts autorisés avec le moteur du projet et le modèle disponible. La qualité dépend du texte et du modèle installé. Si le PC est éteint, l’original reste lisible et la traduction attend la reconnexion. La notification système reste générique par confidentialité. Son contenu Web Push chiffré se limite à l’identifiant de la publication, au compteur et au type d’événement. Les noms et les notes restent absents des bannières système.
 - Confirmer sur le vrai iPhone le clavier, les zones réservées, le badge, la réception Wi-Fi puis 5G, le geste tactile, l’ouverture à froid, le comportement PC arrêté et la livraison après remise en ligne. Tester la révocation avec un deuxième navigateur de recette. Contrôler les erreurs GitHub, la charge de stockage du profil et les quotas du compte gratuit. Le profil du relais a une limite applicative de 1,65 Mo par utilisateur. Les mesures locales ne garantissent pas la capacité distante.
 - Pour interrompre la recette, arrêter le client autonome avec Ctrl+C, révoquer les sessions mobiles, puis suspendre le déclencheur du Worker et son accès public dans le compte de recette. Conserver les données de secours jusqu’à validation. Aucun changement de la surveillance Windows existante ou de ntfy n’est nécessaire.
+
+## Diagnostic et retour à l’état précédent
+
+| Symptôme | Vérification |
+| --- | --- |
+| PC déconnecté | Vérifier que le PC est éveillé, que le client indépendant est lancé une seule fois et que le réseau est disponible. L’agent augmente progressivement le délai de reconnexion jusqu’à 60 secondes. |
+| Quota GitHub atteint | Attendre le prochain créneau autorisé. Le relais tient compte du délai imposé par GitHub et ne modifie pas le rythme de 30 minutes. Ne pas réutiliser une clé de production. |
+| Version locale inconnue | Aucun contrôle de dossier de jeu n’est lancé. Renseigner une version manuelle dans le profil V7 uniquement si elle est connue. |
+| Pas de bannière | Vérifier les réglages iOS, le mode de concentration, les heures silencieuses et l’état de l’abonnement. Le service retente les échecs temporaires. Un rejet 404 ou 410 invalide l’abonnement concerné. |
+| Téléchargement en échec | Contrôler la disponibilité du ZIP, l’espace libre et les autorisations du dossier de test. Une archive douteuse ne doit être ni lancée ni extraite manuellement. |
+| Retour arrière | Rétablir la dernière version vérifiée du Worker sur le même compte, en conservant la base et ses secrets. Relancer le client V7 compatible depuis une copie de travail séparée. Ne jamais réinitialiser une identité ou une base pour contourner une erreur. |
+
+Le journal de reprise est dans [PROGRESSION-V7.md](PROGRESSION-V7.md). Les captures de recette sont locales et contiennent exclusivement des données fictives.

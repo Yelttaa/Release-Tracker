@@ -24,7 +24,7 @@ const tabs=['home','repo','bell','download','settings']
 const pane=$('#phone'),positions={}
 let alertQuery='',alertSource=''
 const cacheKey='rt-demo'
-let etag='',lastSync=0,failures=0
+let etag='',lastSync=0,failures=0,pendingRelease=''
 let state,page='home',filter='all',query='',alertFilter='all',popup='',item='',busy=false
 let lastSheet,lastBody,revision,offline=false,nextSync=0,stamp='',timer,toastTimer,noticeTimer,sequence=0
 let lastNotice=localStorage.getItem('rt-notice')
@@ -141,7 +141,10 @@ function go(name){
 function clear(){
   sequence++
   hide()
-  state=null;stamp='';etag='';lastNotice=null;offline=false
+  state=null;stamp='';etag='';lastNotice=null;offline=false;pendingRelease=''
+  page='home';filter='all';query='';alertQuery='';alertSource='';alertFilter='all'
+  for(const key of Object.keys(positions))delete positions[key]
+  pane.scrollTop=0
   localStorage.removeItem(cacheKey)
   localStorage.removeItem('rt-notice')
   localStorage.removeItem('rt-contact')
@@ -198,10 +201,19 @@ async function sync(force=false){
   try{
     const answer=await request('state',null,state&&!offline&&!force?etag:'')
     if(seq!==sequence)return false
+    const reconnect=offline
     lastSync=Date.now();failures=0
     if(!answer.same&&(force||!state||state.prefs.sync||offline)){
       etag=answer.tag
       apply(answer.value)
+      if(reconnect&&state){
+        const id=pendingRelease||location.hash.match(/^#p\/([\w-]{1,60})$/)?.[1]
+        if(id){
+          pendingRelease=''
+          go('bell')
+          await detail(id)
+        }
+      }
     }else if(answer.same){
       if(page==='home'&&!dlg.open)render()
       if(Date.now()-(Number(localStorage.getItem('rt-contact'))||0)>60000){
@@ -263,6 +275,7 @@ function route(){
   if(!state)return
   const key=location.hash.slice(1)
   if(/^p\/[\w-]{1,60}$/.test(key)){
+    if(offline&&!releases(state).some(v=>v.p.id===key.slice(2)))pendingRelease=key.slice(2)
     go('bell');detail(key.slice(2))
   }else go(tabs.includes(key)?key:'home')
 }
@@ -429,7 +442,11 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!busy)syn
 navigator.serviceWorker?.addEventListener('message',async event=>{
   const id=event.data?.release
   if(typeof id==='string'&&/^[\w-]{1,60}$/.test(id)){
-    await sync(true)
+    if(!await sync(true)&&(!state||!releases(state).some(v=>v.p.id===id))){
+      pendingRelease=id
+      message('Fiche disponible à la reconnexion')
+      return
+    }
     if(state){go('bell');detail(id)}
   }
 })
@@ -500,6 +517,11 @@ async function start(){
 }
 setInterval(()=>{
   tick()
+  if(offline&&state&&lastSync&&Date.now()-lastSync>=86400000){
+    clear()
+    offline=true
+    view.innerHTML=title('Release Tracker')+'<p class="muted">Copie locale expirée. Reconnexion en cours…</p>'
+  }
   if(!document.hidden&&!busy&&Date.now()>=nextSync&&(state||offline)){
     nextSync=Date.now()+15000
     sync()

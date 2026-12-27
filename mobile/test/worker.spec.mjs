@@ -99,12 +99,14 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
     const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'})
     page.setDefaultTimeout(5000)
     const errors=[]
+    let disconnected=false
     page.on('pageerror',()=>errors.push('JavaScript'))
     await page.route('**/*',async r=>{
       const req=r.request()
       const url=new URL(req.url())
       if(url.origin!==origin)return r.abort()
       if(url.pathname.startsWith('/api/')){
+        if(disconnected)return r.abort('internetdisconnected')
         const response=await mf.dispatchFetch(url.href,{method:req.method(),headers:await req.allHeaders(),body:req.postData()||undefined})
         const status=response.status
         return r.fulfill({status,headers:Object.fromEntries(response.headers),body:status===304?undefined:Buffer.from(await response.arrayBuffer())})
@@ -122,6 +124,16 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
     await page.locator('button.gold').waitFor()
     const result=await (await pc({op:'poll',sources:[]})).json()
     assert.equal(result.sources[0].star,true)
+    disconnected=true
+    await page.goto('about:blank')
+    await page.goto(origin+'/#p/gh-701')
+    assert.equal(new URL(page.url()).hash,'#p/gh-701')
+    await page.getByText('Connexion indisponible.',{exact:false}).waitFor()
+    disconnected=false
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+    await page.locator('dialog[open] .sheet-head').waitFor()
+    assert.match(await page.locator('dialog .transition').innerText(),/v1\.0/)
+    await page.locator('dialog [data-action=close]').tap()
     await page.locator('nav [data-id=settings]').tap()
     assert.equal(await page.locator('[data-action=publish],[data-action=pc]').count(),0)
     await page.locator('[data-action=subscribe]').waitFor()

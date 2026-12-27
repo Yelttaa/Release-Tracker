@@ -247,6 +247,9 @@ test('Le test Web Push reste sur son appareil, réessaie sans doublon et disting
   assert.equal(db.out.length,0)
   assert.equal(t.state().delivery.status,'accepted')
   assert.equal(t.pc({op:'status'}).subscriptions,2)
+  t.call('action',{kind:'subscribe',value:first},cookie)
+  assert.equal(t.pc({op:'status'}).subscriptions,1)
+  assert.equal(t.state().subscribed,false)
 })
 
 test('Un dépôt mobile doit être autorisé sur Windows et une commande transmise ne peut plus être retirée',()=>{

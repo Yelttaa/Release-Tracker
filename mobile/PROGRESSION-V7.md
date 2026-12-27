@@ -21,12 +21,11 @@ Branche exclusive `v7-mobile`. Le profil V7, son agent Windows et son relais de 
 - Le Worker compilé passe le test d’alarme avec un transport Apple simulé. Une lecture fréquente pouvait repousser l’alarme. La correction conserve la première échéance. Le cache conditionnel HTTP est testé sur l’état mobile et la lecture GitHub.
 - Tests tactiles et visuels terminés, captures fictives disponibles localement. Le serveur de rechargement répond. La visibilité du deuxième écran après le départ reste à contrôler.
 
-## À poursuivre
+## Recette complète
 
-1. Vérifier les cinq onglets en WebKit et Chrome, y compris avec une hauteur de fenêtre réduite en mode installé.
-2. Examiner synchronisation, files hors ligne, reprise, notifications, traduction, sécurité et performances. Relancer les tests, contrôler les différences et la confidentialité avant chaque publication.
-3. Déployer uniquement dans l’environnement de test existant, conserver les clés et associations. Vérifier l’accès HTTPS et le rejet des requêtes anonymes.
-4. Mettre à jour la documentation et le bilan de recette avec les captures fictives.
+La commande `npm.cmd run verify` passe les 25 tests Node, les 14 tests Python et l’intégration du Worker SQLite. Les parcours tactiles Chrome et WebKit, les quatre géométries d’iPhone installé, le chargement à froid après une coupure, le clavier et le rechargement à chaud ont été contrôlés. Voir [le guide](DEPLOIEMENT.md) et la galerie locale `.local/GALERIE-V7.html` de 19 captures fictives.
+
+L’API de test refuse l’accès anonyme aux données, aux avatars et aux commandes. Les fichiers publics de la recette ont été comparés au code local. Vérifier de nouveau après tout déploiement. Le contrôle automatique distant à la prochaine demi-heure reste à observer.
 
 ## À valider physiquement au retour
 
