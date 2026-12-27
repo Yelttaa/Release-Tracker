@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import traceback
 import secrets
 import subprocess
 import sys
@@ -14,6 +15,10 @@ from types import SimpleNamespace
 PROBE = """import json, os, sys, threading
 from pathlib import Path
 base=Path(__file__).resolve().parent
+def failed(kind,value,tb):
+    while tb.tb_next:tb=tb.tb_next
+    (base/'failure').write_text(kind.__name__+' L'+str(tb.tb_lineno),encoding='ascii')
+sys.excepthook=failed
 assert Path(os.environ['LOCALAPPDATA']).resolve()==base
 sys.path.insert(0,str(base/'Receiver.pyw'))
 def offline(event,args):
@@ -66,9 +71,13 @@ def replay(home,rt,migration,registration=False):
     env={k:os.environ[k] for k in ("SystemRoot","WINDIR","COMSPEC","TEMP","TMP") if k in os.environ}
     env.update(LOCALAPPDATA=str(home),APPDATA=str(home),USERPROFILE=str(home),
                QT_QPA_PLATFORM="offscreen",PATH=str(Path(os.environ["SystemRoot"])/"System32"))
-    subprocess.run(expected,executable=str(exe),cwd=home,env=env,timeout=25,check=True,
+    result=subprocess.run(expected,executable=str(exe),cwd=home,env=env,timeout=25,
                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                    creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode:
+        if (home/"failure").exists():
+            print("::error::Session - "+(home/"failure").read_text(encoding="ascii"))
+        raise RuntimeError()
     if (home/"ok").read_text(encoding="ascii")!=str(rt.VERSION):raise RuntimeError()
 
 
@@ -94,6 +103,11 @@ if __name__=="__main__":
         raise SystemExit("Recette Windows uniquement.")
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     import Receiver, migration65
-    with tempfile.TemporaryDirectory(prefix="RT65 session ") as folder:
-        replay(Path(folder).resolve(),Receiver,migration65,len(sys.argv)>1)
+    try:
+        with tempfile.TemporaryDirectory(prefix="RT65 session ") as folder:
+            replay(Path(folder).resolve(),Receiver,migration65,len(sys.argv)>1)
+    except Exception as error:
+        for frame in traceback.extract_tb(error.__traceback__):
+            print(f"::error::{type(error).__name__} - {Path(frame.filename).name} L{frame.lineno}")
+        raise SystemExit(1) from None
     print("Commande Windows, profil fictif, démarrage réduit et instance unique vérifiés.")

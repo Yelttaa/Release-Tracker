@@ -219,7 +219,9 @@ class DownloadTests(unittest.TestCase):
         self.link=release(1)["assets"][0]["browser_download_url"]
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.directory=Path(self.tmp.name)
+        # Windows runners may expose TEMP as an 8.3 alias. Use the actual
+        # sandbox path before passing it to the strict archive checks.
+        self.directory=Path(self.tmp.name).resolve()
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,"w") as archive: archive.writestr("demo.txt","ok")
         self.raw=buf.getvalue()

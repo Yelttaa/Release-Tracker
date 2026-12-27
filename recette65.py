@@ -15,7 +15,8 @@ def offline(event,args):
 
 class Report(unittest.TestResult):
     def report(self,test,error):
-        frame=traceback.extract_tb(error[2])[-1]
+        frames=traceback.extract_tb(error[2])
+        frame=next((x for x in reversed(frames) if Path(x.filename).name.startswith("test_")),frames[-1])
         # Never include arguments, paths or the exception message.
         print(f"::error::{test.id()} - {error[0].__name__}, "
               f"{Path(frame.filename).name} L{frame.lineno} (Python {sys.version_info.minor})")
