@@ -1,0 +1,202 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {randomBytes,randomUUID,createECDH} from 'node:crypto'
+import {spawn} from 'node:child_process'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {setTimeout as delay} from 'node:timers/promises'
+import * as webPush from 'web-push'
+import {hash,initial,route,advance,decode,mergeFeed,scanSource,recordRelease,collect,dispatchPush} from '../connected.mjs'
+
+const secret=()=>randomBytes(32).toString('base64url')
+function lab(){
+  let now=Date.now(),db=initial(now)
+  const credential=secret(),env={PC_HASH:hash(credential)}
+  function call(kind,body={},session='',agent=false){
+    const working=structuredClone(db)
+    const result=route(working,{path:'/api/'+kind,body:{stamp:now,nonce:randomUUID(),...body},
+      session,auth:agent?'Bearer '+credential:null},env,now)
+    db=working
+    return result
+  }
+  const pc=fields=>call('pc',{op:'poll',...fields},'',true)
+  const {cookie}=call('join',pc({op:'pair'}))
+  const act=(kind,target,value)=>call('action',{kind,target,value},cookie)
+  const state=()=>call('state',{},cookie)
+  const release=(size=40,id=101)=>recordRelease(db.s,db.s.repos[0],{id,tag_name:'v'+id,
+    published_at:new Date(now).toISOString(),body:'Contenu fictif',assets:[{id:1011,name:'data.zip',size}]},now)
+  return {act,state,pc,release,credential,env,db:()=>db,advance(ms){now+=ms;advance(db,now)}}
+}
+test('PC absent, commande persistante, expiration, retrait et aucun avancement par le relais',()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  t.advance(80000)
+  assert.equal(t.state().pc,false)
+  t.act('download','gh-101')
+  assert.throws(()=>t.act('download','gh-101'),/attente/)
+  t.advance(21600000)
+  assert.equal(t.pc().command,null)
+  t.act('download','gh-101')
+  const {command:c}=t.pc()
+  assert.equal(t.pc().command.id,c.id)
+  t.pc({ack:c.id,accepted:true,reports:[{id:c.id,state:'running',seq:1,bytes:8,speed:2}]})
+  t.advance(800000)
+  assert.equal(t.state().jobs[0].percent,20)
+  assert.throws(()=>t.pc({reports:[{id:c.id,state:'done',seq:2,bytes:40,speed:0}]}))
+  t.act('pause',c.id)
+  t.act('withdraw',t.state().commands[0].id)
+  assert.equal(t.pc().command,null)
+})
+test('Notifications supprimées puis restaurées et envoi Web Push chiffré sans réseau',async()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  t.release()
+  const key=createECDH('prime256v1')
+  key.generateKeys()
+  const vapid=webPush.generateVAPIDKeys()
+  Object.assign(t.env,{VAPID_PUBLIC:vapid.publicKey,VAPID_PRIVATE:vapid.privateKey,VAPID_SUBJECT:'https://example.invalid'})
+  const sub={endpoint:'https://web.push.apple.com/'+secret(),keys:{auth:randomBytes(16).toString('base64url'),p256dh:key.getPublicKey().toString('base64url')}}
+  assert.throws(()=>t.act('subscribe','',{...sub,endpoint:'https://example.invalid/'}))
+  t.act('subscribe','',sub)
+  t.release(50,102)
+  t.act('dismiss','gh-102')
+  assert.ok(t.state().repos[0].releases[0].dismissed)
+  t.act('undo','gh-102')
+  assert.ok(!t.state().repos[0].releases[0].dismissed)
+  t.act('test','gh-102')
+  const db=t.db()
+  collect(db,Date.now())
+  assert.equal(db.out.length,1)
+  let count=0
+  await dispatchPush(db,t.env,Date.now()+10,async(url,request)=>{
+    assert.equal(url,sub.endpoint)
+    assert.equal(request.method.toUpperCase(),'POST')
+    assert.ok(!Buffer.from(request.body).includes('gh-102'))
+    assert.equal(new Headers(request.headers).get('content-encoding'),'aes128gcm')
+    count++
+    return {status:410}
+  })
+  assert.equal(count,1)
+  assert.equal(db.out.length,0)
+  assert.ok(!db.devices[0].subscription)
+})
+test('Agent Python et relais HTTP • vrai ZIP, pause, reprise, extraction et redémarrage', {timeout:30000},async t=>{
+  const labtest=lab()
+  let origin
+  const srv=createServer(async(req,res)=>{
+    try{
+      const data=await decode(new Request(origin+req.url,{method:req.method,headers:req.headers,body:req,duplex:'half'}),origin)
+      const db=labtest.db()
+      const result=route(db,data,labtest.env,Date.now())
+      res.setHeader('content-type','application/json')
+      res.end(JSON.stringify(result))
+    }catch{res.writeHead(400);res.end()}
+  }).listen(0,'127.0.0.1')
+  await once(srv,'listening')
+  origin='http://127.0.0.1:'+srv.address().port
+  const child=spawn('python',['-B','test/client_fixture.py'],{windowsHide:true})
+  const done=once(child,'exit')
+  let error=''
+  child.stderr.on('data',data=>error+=data.toString())
+  t.after(()=>{srv.close();if(child.exitCode===null)child.kill()})
+  child.stdin.end(JSON.stringify({origin,credential:labtest.credential})+'\n')
+  const size=await Promise.race([once(child.stdout,'data').then(([data])=>Number(data)),done.then(()=>{throw Error(error)})])
+  const until=async fn=>{
+    for(let i=0;i<170;i++){
+      if(fn())return
+      if(child.exitCode!==null)break
+      await delay(50)
+    }
+    assert.fail(error||'Étape non reçue')
+  }
+  await until(()=>labtest.state().repos.length)
+  labtest.release(size)
+  labtest.act('download','gh-101')
+  const job=()=>labtest.state().jobs[0]
+  await until(()=>job()?.bytes>0)
+  const running=structuredClone(labtest.state())
+  labtest.act('pause',job().id)
+  await until(()=>job()?.state==='paused')
+  labtest.act('resume',job().id)
+  const [code]=await done
+  assert.equal(code,0,error)
+  assert.equal(job().bytes,size)
+  assert.equal(job().state,'done')
+  assert.ok(job().verified&&job().removed&&job().extracted)
+  assert.equal(job().count,2)
+  assert.equal(labtest.state().jobs.length,1)
+  if(process.env.RT_RENDER==='1')await renderReport(running,labtest.state())
+})
+
+test('Publication simultanée de deux versions, amorçage silencieux et synchronisation sans doublon',async()=>{
+  const t=lab()
+  t.pc({sources:[{repo:'demo/atlas'}]})
+  const {s}=t.db()
+  const r=s.repos[0]
+  const now=Date.now()
+  const list=[1,2,3,4].map(id=>({id,tag_name:'v'+id,published_at:new Date(now-100000+id*1000).toISOString(),
+    body:'Description '+id,assets:[]}))
+  let n=2
+  const send=async(url,request)=>{
+    assert.equal(url,'https://api.github.com/repos/demo/atlas/releases?per_page=4')
+    assert.equal(request.redirect,'error')
+    return Response.json(list.slice(0,n))
+  }
+  mergeFeed(s,r,await scanSource('demo/atlas',send),now)
+  assert.equal(s.notices.length,0)
+  assert.equal(r.tag,'v2')
+  n=4
+  for(let i=0;i<2;i++)mergeFeed(s,r,await scanSource('demo/atlas',send),now)
+  assert.equal(s.notices.length,2)
+  assert.deepEqual(r.releases.map(p=>p.tag),['v4','v3','v2','v1'])
+  assert.deepEqual(r.releases.map(p=>p.read),[false,false,true,true])
+  await assert.rejects(scanSource('https://example.invalid',send))
+  assert.throws(()=>t.act('download','gh-4'),/indisponible/)
+  t.pc({sources:[{repo:'demo/atlas',translations:[{id:'gh-4',notes:[['Installation','Préserver le dossier.']]}]}]})
+  assert.equal(t.state().repos[0].releases[0].original,'Description 4')
+  assert.equal(t.state().repos[0].releases[0].notes[0][1],'Préserver le dossier.')
+})
+
+async function renderReport(running,done){
+  const {chromium}=await import('playwright')
+  const {local}=await import('../dev.mjs')
+  const srv=local({hot:false}).listen(0,'127.0.0.1')
+  await once(srv,'listening')
+  const browser=await chromium.launch({channel:'chrome'})
+  try{
+    const origin='http://127.0.0.1:'+srv.address().port
+    const page=await browser.newPage({viewport:{width:402,height:889},hasTouch:true,isMobile:true,serviceWorkers:'block'})
+    let current=running
+    await page.route(origin+'/api/**',r=>r.fulfill({json:r.request().method()==='GET'?current:{}}))
+    const capture=async (state,label)=>{
+      current=state
+      await page.goto(origin+'/#download')
+      await page.reload()
+      await page.locator('.job').waitFor({timeout:4500})
+      await page.waitForTimeout(380)
+      await page.screenshot({path:'.local/v7-'+label+'.png'})
+    }
+    await capture(running,'transfert-reel')
+    assert.ok(running.jobs[0].percent>0&&running.jobs[0].percent<100)
+    assert.equal(await page.locator('progress').evaluate(el=>el.value),Math.floor(running.jobs[0].percent))
+    await capture(done,'termine')
+    await page.getByText('2 fichiers · Archive ZIP supprimée').waitFor({timeout:2500})
+    const failed=structuredClone(running)
+    Object.assign(failed.jobs[0],{state:'error',error:'Échec du contrôle de l’archive'})
+    await capture(failed,'erreur')
+    await page.locator('[data-action=retry]').waitFor({timeout:2500})
+  }finally{await browser.close();srv.close()}
+}
+
+test('QR en mémoire avec code à usage unique et sans identifiant permanent',async()=>{
+  const {renderPair}=await import('../pair.mjs')
+  const t=lab()
+  const {pin}=t.pc({op:'pair'})
+  const svg=await renderPair('https://tracker.example.invalid/#pair='+pin)
+  assert.ok(svg.includes('<svg')&&!svg.includes(t.credential))
+  await assert.rejects(renderPair('http://tracker.example.invalid/#pair='+pin))
+  t.advance(120000)
+  assert.throws(()=>t.act('pc','',true),/réservée/)
+  assert.throws(()=>route(t.db(),{path:'/api/join',body:{pin}},t.env,Date.now()+121000),/expiré/)
+})

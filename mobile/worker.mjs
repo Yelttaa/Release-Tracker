@@ -1,0 +1,128 @@
+import {DurableObject} from 'cloudflare:workers'
+import {initial,route,advance,decode,collect,answer,failure,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
+import {need} from './domain.mjs'
+
+const intervals=1800000
+const headers={'User-Agent':'Release-Tracker-Mobile'}
+const request=async(url)=>fetch(url,{headers,redirect:'manual',signal:AbortSignal.timeout(6000)})
+async function photo(uid){
+  const res=await request('https://avatars.githubusercontent.com/u/'+uid+'?s=96')
+  const type=res.headers.get('content-type')
+  if(!res.ok||!['image/png','image/jpeg','image/webp','image/gif'].includes(type))return new Response(null,{status:404})
+  return new Response(res.body,{headers:{'Content-Type':type,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'}})
+}
+async function ownerId(owner){
+  const response=await request('https://github.com/'+encodeURIComponent(owner)+'.png?size=96')
+  const url=response.headers.get('location')||''
+  const m=url.match(/^https:\/\/avatars\.githubusercontent\.com\/u\/(\d+)(?:[?]|$)/)
+  return m?Number(m[1]):null
+}
+export class PrivateRelay extends DurableObject{
+  constructor(ctx,env){
+    super(ctx,env)
+    this.sql=ctx.storage.sql
+    this.sql.exec('CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY, body TEXT NOT NULL)')
+  }
+  // Aucun await dans une mutation. Une requête invalide ne modifie pas le profil.
+  update(fn){
+    const now=Date.now()
+    const prior=this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0]?.body
+    const db=prior?JSON.parse(prior):initial(now)
+    const result=fn(db,now)
+    collect(db,now)
+    const body=JSON.stringify(db)
+    need(new TextEncoder().encode(body).length<1650000,'Profil plein',507)
+    if(body!==prior)this.sql.exec('INSERT OR REPLACE INTO profile(id,body) VALUES(1,?)',body)
+    if(db.out.length)this.schedule(db)
+    return result
+  }
+  schedule(db){
+    const next=Math.min(...db.out.map(x=>Math.max(Date.now()+250,x.due)))
+    if(Number.isFinite(next))this.ctx.waitUntil(this.ctx.storage.setAlarm(next))
+  }
+  async alarm(){
+    // Le réseau reste en dehors de la mutation. Une réservation bornée évite deux envois concurrents.
+    const batch=this.update((db,now)=>{
+      advance(db,now)
+      collect(db,now)
+      const entry=db.out.find(x=>x.due<=now)
+      if(!entry)return
+      const copy=structuredClone(db)
+      entry.due=now+60000
+      copy.out=[copy.out.find(x=>x.id===entry.id)]
+      return copy
+    })
+    if(!batch)return
+    const {id,device}=batch.out[0]
+    const endpoint=batch.devices.find(d=>d.id===device)?.subscription?.endpoint
+    await dispatchPush(batch,this.env,Date.now())
+    this.update(db=>{
+      const dev=db.devices.find(d=>d.id===device)
+      const next=batch.devices.find(d=>d.id===device)
+      if(dev?.subscription?.endpoint===endpoint&&dev&&!next?.subscription)delete dev.subscription
+      const i=db.out.findIndex(x=>x.id===id)
+      if(i>=0)db.out.splice(i,1,...batch.out)
+      if(batch.s.activity[0]?.icon==='warning')db.s.activity=[batch.s.activity[0],...db.s.activity].slice(0,60)
+    })
+  }
+  async scan(){
+    const repos=this.update((db,now)=>{
+      advance(db,now)
+      if(db.scanning>now)return
+      db.scanning=now+120000
+      db.s.monitor='Contrôle en cours'
+      return db.s.repos.filter(r=>r.active)
+    })
+    if(!repos)return
+    let failures=0
+    const results=[]
+    for(let i=0;i<repos.length;i+=4){
+      await Promise.all(repos.slice(i,i+4).map(async r=>{
+        try{
+          const data=await scanSource(r.owner+'/'+r.slug)
+          const avatar=r.avatar||await ownerId(r.owner).catch(()=>null)
+          results.push({id:r.id,avatar,data})
+        }catch{failures++}
+      }))
+    }
+    this.update((db,now)=>{
+      const s=db.s
+      for(const row of results){
+        const r=s.repos.find(r=>r.active&&r.id===row.id)
+        if(!r)continue
+        if(row.avatar)r.avatar=row.avatar
+        else avatarId(s,r,row.data[0])
+        mergeFeed(s,r,row.data,now)
+      }
+      s.next=(Math.floor(now/intervals)+1)*intervals
+      if(!failures&&repos.length)s.last=now
+      s.monitor=failures?'Sources indisponibles · '+failures:repos.length?'Active':'Aucun dépôt'
+      db.scanning=0
+    })
+  }
+  async fetch(req){
+    try{
+      const data=await decode(req,this.env.PUBLIC_ORIGIN)
+      const result=this.update((db,now)=>route(db,data,this.env,now))
+      if(result.scan)this.ctx.waitUntil(this.scan())
+      return result.avatar?await photo(result.avatar):answer(result,req)
+    }catch(error){return failure(error)}
+  }
+}
+function relay(env){
+  return env.RELAY.get(env.RELAY.idFromName('private-v7'))
+}
+export default {
+  async fetch(req,env){
+    try{
+      const u=new URL(req.url)
+      need(u.protocol==='https:'&&u.origin===env.PUBLIC_ORIGIN&&env.PC_HASH,'Relais non configuré',503)
+      if(!u.pathname.startsWith('/api/'))return env.ASSETS.fetch(req)
+      if(u.pathname==='/api/pc')agentAuth(req.headers.get('authorization'),env)
+      return await relay(env).fetch(req)
+    }catch(error){return failure(error)}
+  },
+  async scheduled(_event,env,ctx){
+    if(env.PC_HASH&&env.PUBLIC_ORIGIN)ctx.waitUntil(relay(env).scan())
+  }
+}

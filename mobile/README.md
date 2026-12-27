@@ -1,5 +1,9 @@
 # Release Tracker V7 Mobile
 
+Deux modes restent séparés. Le [guide de déploiement privé](DEPLOIEMENT.md) décrit le relais HTTPS et le client Windows indépendant. Le scénario de recette fournit ses propres données, son réseau local et ses fichiers temporaires.
+
+## Démonstration
+
 Cette démonstration tourne en local avec 15 dépôts fictifs, dont 14 favoris. Elle utilise sa propre base SQLite. Elle ne lit ni le profil Windows, ni les jetons, ni le sujet ntfy. Les ouvertures de page sur le PC, transferts et extractions sont simulés. Le seul lien externe proposé dans les fiches mène à GitHub à la demande. Les adresses de démonstration peuvent ne correspondre à aucune publication réelle.
 
 ## Essayer la V7
@@ -31,9 +35,13 @@ Chrome doit être disponible. Installer WebKit de Playwright une fois.
 .\node_modules\.bin\playwright.cmd install webkit
 npm.cmd test
 npm.cmd run test:ui
+npm.cmd run test:gestures
+npm.cmd run test:worker
 ```
 
 Les tests utilisent des ports aléatoires sur la boucle locale, des profils jetables et des bases indépendantes. Les captures restent dans `.local/`, hors Git. Les quatre formats contrôlent les onglets, les fiches et les débordements. Les scénarios longs couvrent Chrome 402 × 889 et WebKit 390 × 844. Les formats WebKit 320 × 568 et 430 × 932 complètent le contrôle visuel. Le geste d’actualisation, la coupure réseau, le cache après rechargement et le retour en ligne sont vérifiés dans Chrome. Le scénario de rechargement écrit une erreur volontaire dans une copie temporaire de l’interface et vérifie que la correction rétablit la fiche ouverte.
+
+Pour tout exécuter, utiliser `npm.cmd run verify`. La recette requiert Chrome, WebKit et Python 3.11 ou ultérieur sur le PATH. Avec `$env:RT_RENDER="1"`, le test de l’agent enregistre aussi les rendus calculés à partir des octets reçus. La compilation du Worker est toujours faite avec `--dry-run` dans cette suite. Aucune commande de test ne publie le Worker.
 
 ## Architecture de la démonstration
 
@@ -45,19 +53,19 @@ Les tests utilisent des ports aléatoires sur la boucle locale, des profils jeta
 
 Le PC fictif peut être arrêté dans les réglages pendant que le relais continue de traiter rappels et publications. Éteindre le PC physique arrête le serveur local. Ce prototype ne remplace aucun composant de la V6.5.1.
 
-## Hébergement envisagé pour un seul PC et un iPhone
+## Comparatif d’hébergement personnel
 
-Je propose **Workers avec Static Assets et D1**. Le serveur local n’est pas destiné à être exposé. L’hébergement prévu regrouperait la PWA et l’API privée sur une même origine HTTPS. Les [ressources statiques de Workers](https://developers.cloudflare.com/workers/static-assets/) suffisent pour cette interface sans compilation. Pages reste possible mais ajouterait un second mode de publication sans avantage identifié ici.
+**Choix de la recette connectée** — un Worker avec Static Assets et un Durable Object SQLite privé. Ce dernier gère le profil et les commandes d’un seul utilisateur dans un ordre défini. Il fournit également les alarmes de livraison Web Push. Le choix évolue par rapport à l’étude initiale de D1. La base SQLite est créée par la migration Wrangler. Aucune base D1 supplémentaire à administrer.
 
-| Offre gratuite | Limites vérifiées | Conséquence |
+| Solution gratuite | Limites vérifiées dans la documentation | Conséquence pour cette V7 |
 | --- | --- | --- |
-| [Pages](https://developers.cloudflare.com/pages/platform/limits/) | 500 compilations par mois, 20 000 fichiers par site | Largement suffisant pour les fichiers publics. Il faudrait aussi un traitement dynamique pour les commandes. |
-| [Workers](https://developers.cloudflare.com/workers/platform/pricing/) et [limites par version](https://developers.cloudflare.com/workers/platform/limits/) | 100 000 requêtes dynamiques par jour, 10 ms de CPU par appel HTTP, 20 000 fichiers par version | Les fichiers statiques servis directement sont gratuits et illimités en nombre de requêtes. Prévoir des mesures du coût CPU de l’authentification et du chiffrement. |
-| [D1](https://developers.cloudflare.com/d1/platform/pricing/) et [limites par base](https://developers.cloudflare.com/d1/platform/limits/) | 5 millions de lignes lues et 100 000 écrites par jour, 5 Go par compte et 500 Mo par base gratuite | Indexer les recherches, comptabiliser les écritures d’index, limiter l’historique, purger les commandes périmées et exclure les ZIP. |
+| [Workers](https://developers.cloudflare.com/workers/platform/pricing/) et [Durable Objects SQLite](https://developers.cloudflare.com/durable-objects/platform/pricing/) | 100 000 appels par jour pour Workers et autant pour Durable Objects. Workers limite le CPU à 10 ms par appel HTTP gratuit. Durable Objects prévoit 13 000 Go·s par jour, 5 millions de lignes lues et 100 000 écrites par jour, 5 Go stockés au total. | Relais, planification et stockage sous un seul domaine. Les ressources statiques servies directement sont gratuites. Mesurer le CPU et les alarmes dans la future recette distante. |
+| [Pages](https://developers.cloudflare.com/pages/platform/limits/) avec [D1](https://developers.cloudflare.com/d1/platform/pricing/) et [limites D1](https://developers.cloudflare.com/d1/platform/limits/) | 500 compilations par mois et 20 000 fichiers par site. D1 offre 5 millions de lectures et 100 000 écritures de lignes par jour, 5 Go au total, 500 Mo par base gratuite. | Alternative pour des historiques volumineux et des requêtes SQL. Elle demanderait un traitement séparé des tâches planifiées et des reprises. |
+| [Supabase Free](https://supabase.com/pricing) | 500 Mo de base par projet, 5 Go de trafic sortant, deux projets actifs, mise en pause après une semaine d’inactivité. | PostgreSQL et authentification intégrée sont intéressants. La possibilité d’une pause et les composants supplémentaires compliquent le suivi personnel. |
 
 ### Ordre de grandeur
 
-Une réponse initiale de l’API de démonstration a mesuré **5 971 octets** pour un navigateur associé. Une compression gzip effectuée séparément sur ce corps a donné **1 698 octets**. Une nouvelle lecture sans changement a donné HTTP 304 avec zéro octet de corps grâce à ETag. Les en-têtes et le transport restent à compter. Ce résultat varie avec le contenu et l’historique.
+Lors de la première étude, avant l’ajout des textes originaux, une réponse de démonstration a mesuré **5 971 octets** pour un navigateur associé. Une compression gzip effectuée séparément sur ce corps a donné **1 698 octets**. Une nouvelle lecture sans changement a donné HTTP 304 avec zéro octet de corps grâce à ETag. Les en-têtes et le transport restent à compter. Ce résultat varie avec le contenu et l’historique.
 
 Pour estimer le coût journalier futur, supposons un PC disponible 24 h, une heure de consultation au premier plan et dix minutes de transferts.
 
@@ -72,11 +80,8 @@ Pour estimer le coût journalier futur, supposons un PC disponible 24 h, une heu
 
 Ces hypothèses représentent environ **4,42 %** du quota de requêtes Workers. Avec huit lignes lues et quatre écrites par requête en moyenne, index compris, cela donnerait 35 344 lectures et 17 672 écritures. Si chaque réponse transportait la taille de l’exemple compressé, les corps représenteraient environ 7,5 Mo par jour. Il s’agit d’un scénario de dimensionnement. Les réponses inchangées seront plus courtes et la volumétrie des publications, les reconnexions, les éventuelles autres applications du compte et les échanges Web Push restent à mesurer. La route de développement `/live` est exclue. Vérifier les quotas avant tout déploiement.
 
-### Passage à l’iPhone, sous réserve d’autorisation
+### Points à mesurer après autorisation
 
-1. Préparer un relais HTTPS distinct sans aucun accès aux secrets de production. Remplacer le premier accès implicite par un appairage initié sur un PC déjà identifié. Utiliser des sessions Secure révocables et des droits distincts par appareil. Remplacer la copie d’état SQLite par des tables D1 indexées et des mises à jour atomiques. Vérifier le traitement des doublons et des accusés de réception après interruption.
-2. Prévoir un moniteur indépendant du PC capable de livrer des publications traduites au relais. La surveillance doit garder sa cadence de 30 minutes. Ne pas exécuter la traduction ni transférer les archives dans le Worker. Les connexions du PC partiront uniquement vers le relais et vers les sources autorisées, sans ouverture de port sur la box. Le futur client de test devra vérifier la cible et l’état local avant d’accepter une commande et réutiliser les contrôles de transfert et d’extraction du projet. Aucune installation automatique.
-3. Sur un [contexte sécurisé](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts), tester l’ajout à l’écran d’accueil depuis Safari, l’inscription volontaire aux notifications, le badge, la reprise à froid et les clics sur Wi-Fi et réseau mobile. [WebKit](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) documente Web Push pour les applications de l’écran d’accueil à partir d’iOS 16.4, sur action explicite et sans inscription payante au programme développeur Apple. Les actions personnalisées restent dans la fiche de la PWA.
-4. Avant toute donnée réelle, valider la confidentialité du stockage hors ligne et la suppression des données après révocation sur un appareil reconnecté. Vérifier la réception des alertes PC éteint et le traitement unique des commandes à son retour. Garder la V6.5.1 et ntfy indépendants.
+Le calcul ci-dessus estime le trafic entre appareils et relais. Avec 15 dépôts et 48 contrôles par jour, le moniteur fait aussi 720 lectures de publications auprès de GitHub, hors avatars, reprises et contrôles manuels. Les accès publics non authentifiés partagent une [limite GitHub de 60 requêtes par heure et par adresse IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Une IP mutualisée peut donc recevoir un refus. Le relais signale les sources indisponibles. L’agent Windows vérifie séparément le fichier et ne fait transiter aucune archive par Cloudflare.
 
-Aucun compte créé, aucune infrastructure provisionnée et aucun déploiement dans cette étape.
+Les dimensions de l’offre gratuite, les temps CPU en conditions réelles et la fiabilité des notifications sur iOS devront être confirmés sur le compte de recette. Ne pas activer de plan payant automatiquement.

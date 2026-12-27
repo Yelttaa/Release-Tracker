@@ -66,7 +66,7 @@ function jobCard(s,j,offline,position){
     ${stale?'<p class="sub">'+states[j.state]+' · '+date(j.at)+'</p>':''}
     ${j.error?'<p class="red">'+e(j.error)+'</p>'+action('retry',j.id,'refresh','Réessayer','secondary wide'):''}
     ${j.verified?'<p class="proof">'+icon('check',16)+'Intégrité vérifiée</p>':''}
-    ${j.extracted?'<p class="sub">'+(j.count?j.count+' fichier(s) · ':'')+(j.removed?'Archive ZIP supprimée':'Archive ZIP conservée')+'</p>'+action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):''}
+    ${j.extracted?'<p class="sub">'+(j.count?j.count+' fichier'+(j.count>1?'s':'')+' · ':'')+(j.removed?'Archive ZIP supprimée':'Archive ZIP conservée')+'</p>'+action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):''}
     </article>`
 }
 export function transfers(s,offline){
@@ -116,8 +116,8 @@ function publication(s,key,offline){
     action('download',p.id,'download',queue?'Mettre le ZIP en attente':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
-    <div class="notes">${notes||'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>'}
-    ${p.original?'<details><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
+    <div class="notes">${notes||(p.original?'<p class="muted space">Traduction en attente du client Windows.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
+    ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p>'+e(p.original)+'</p></details>':''}</div>
     ${p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
     ${!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}

@@ -1,7 +1,12 @@
 node_modules/
 .local/
 .dev.vars*
+.env*
 .wrangler/
 *.sqlite*
+*.pem
+*.key
+*.bin
+*.log
 playwright-report/
 test-results/

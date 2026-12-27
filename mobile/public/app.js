@@ -114,6 +114,7 @@ function show(type,id=''){
 function go(name){
   if(!state||!tabs.includes(name))return
   hide()
+  if(page!==name&&!toast.querySelector('button'))toast.textContent=''
   positions[page]=pane.scrollTop
   const destination=name===page?0:positions[name]||0
   page=name

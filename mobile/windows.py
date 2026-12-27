@@ -1,0 +1,430 @@
+"""Client V7 indépendant. Aucun accès aux répertoires, profils et processus Windows de la V6."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+import uuid
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE / ".local" / "pc"
+sys.path.insert(0, str(HERE.parent))
+import archives65 as archive
+
+HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+IDENT = re.compile(r"[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_.-]{0,99}")
+ORDER = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+END = {"error", "cancelled", "done"}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Donnée non autorisée")
+
+
+def protect(value, decrypt=False):
+    """DPAPI dans la session Windows courante, sans interface interactive."""
+    from ctypes import wintypes as w
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("data", ctypes.c_void_p)]
+
+    buf = ctypes.create_string_buffer(value)
+    source = Blob(len(value), ctypes.addressof(buf))
+    dest = Blob()
+    func = ctypes.windll.crypt32.CryptUnprotectData if decrypt else ctypes.windll.crypt32.CryptProtectData
+    if not func(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(dest)):
+        raise OSError("Protection Windows indisponible")
+    try:
+        return ctypes.string_at(dest.data, dest.size)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(dest.data))
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+class AssetRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlsplit(newurl)
+        require(parsed.scheme == "https" and parsed.netloc in HOSTS)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def trusted_origin(url):
+    parsed = urlsplit(url)
+    require(parsed.scheme == "https" and parsed.hostname and parsed.netloc == parsed.hostname
+            and not parsed.path and not parsed.query and not parsed.fragment)
+    return url
+
+
+def validate_repo(repo):
+    require(IDENT.fullmatch(repo))
+    return repo
+
+
+class Transport:
+    def __init__(self, origin, credential):
+        self.origin = trusted_origin(origin)
+        self.credential = credential
+
+    def send(self, **body):
+        data = dict(body, stamp=time.time_ns() // 1000000, nonce=str(uuid.uuid4()))
+        req = Request(self.origin + "/api/pc", data=json.dumps(data).encode(), headers={
+            "Content-Type": "application/json", "Authorization": "Bearer " + self.credential})
+        with build_opener(NoRedirect()).open(req, timeout=12) as response:
+            return json.loads(response.read(1024 * 1024))
+
+    def resolve(self, c):
+        # Vérifier la publication auprès de GitHub. Le serveur ne fournit jamais d’URL à lancer.
+        repo, tag = validate_repo(c["repo"]), c["tag"]
+        require(re.fullmatch(r"[\w.+-]{1,90}", tag, re.ASCII) and tag not in (".", ".."))
+        rid = c["release"].removeprefix("gh-")
+        require(rid.isdecimal() and len(rid) < 20)
+        url = "https://api.github.com/repos/" + repo + "/releases/" + rid
+        with build_opener(NoRedirect()).open(Request(url, headers={"User-Agent": "Release-Tracker-Mobile"}), timeout=12) as stream:
+            meta = json.loads(stream.read(2097152))
+        require("gh-" + str(meta["id"]) == c["release"] and meta["tag_name"] == tag and not meta["draft"])
+        if c["kind"] == "open":
+            return "https://github.com/" + repo + "/releases/tag/" + tag
+        asset = next(a for a in meta["assets"] if a["id"] == c["asset"])
+        require(asset["name"] == c["file"] and asset["size"] == c["total"])
+        digest = asset.get("digest")
+        if digest:
+            require(re.fullmatch("sha256:[0-9a-f]{64}", digest))
+        return "https://github.com/" + repo + "/releases/download/" + tag + "/" + c["file"], digest
+
+    def stream(self, url):
+        require(urlsplit(url).netloc == "github.com" and urlsplit(url).scheme == "https")
+        return build_opener(AssetRedirect()).open(url, timeout=20)
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Agent:
+    def __init__(self, root, api, approved, delete=True, can_open=False):
+        self.root = archive.safe_path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.api, self.delete, self.can_open = api, delete, can_open
+        self.approved = {validate_repo(r["repo"].lower()):dict(r) for r in approved}
+        self.db = sqlite3.connect(archive.safe_path(root / "jobs.sqlite"), check_same_thread=False)
+        self.db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, accepted INT, job TEXT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, star INT, active INT)")
+        self.lock = threading.RLock()
+        self.thread = None
+        self.jobs, self.ack, self.sync_at = {}, None, 0
+        self.translations = {}
+        self.dirty = set()
+        for key, raw in self.db.execute("SELECT id,job FROM operations WHERE job IS NOT NULL"):
+            job = self.jobs[key] = json.loads(raw)
+            if job["state"] not in END:
+                job["started"] = False
+                if job.get("proof") and self.valid_folder(job):
+                    self.update(job, state="done", extracted=True, verified=True)
+                else:
+                    self.update(job, state="error", speed=0)
+            self.dirty.add(key)
+
+    @staticmethod
+    def file_hash(path):
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+
+    def folder(self, job):
+        return archive.safe_path(self.root / "files" / job["id"] / "contenu")
+
+    def valid_folder(self, job):
+        try:
+            path = self.folder(job)
+            return path.is_dir() and archive.fingerprint(path) == job.get("proof")
+        except (ValueError, OSError):
+            return False
+
+    def update(self, job, **fields):
+        with self.lock:
+            job.update(fields)
+            job["seq"] += 1
+            self.dirty.add(job["id"])
+            with self.db:
+                self.db.execute("UPDATE operations SET job=? WHERE id=?", (json.dumps(job), job["id"]))
+
+    def accept(self, c):
+        ident, op = c["id"], c["kind"]
+        require(ORDER.fullmatch(ident))
+        prior = self.db.execute("SELECT accepted FROM operations WHERE id=?", (ident,)).fetchone()
+        if prior:
+            return bool(prior[0])
+        require(c["expires"] > time.time()*1000 and c["repo"] in self.approved)
+        require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
+        if op == "download":
+            require(re.fullmatch(r"[\w.+-]{1,115}\.zip", c["file"], re.ASCII | re.I))
+            require(0 < c["total"] <= 1073741824)
+            require(not any(j["command"]["release"] == c["release"] and j["state"] != "cancelled"
+                            for j in self.jobs.values()))
+            job = dict(id=ident, command=c, state="queued", bytes=0, seq=1, speed=0)
+            with self.db:
+                self.db.execute("INSERT INTO operations VALUES(?,1,?)", (ident, json.dumps(job)))
+            self.jobs[ident] = job
+            self.dirty.add(ident)
+            return True
+        if op in ("open", "folder"):
+            require(self.can_open)
+            if op == "folder":
+                job = self.jobs[c["target"]]
+                require(job["state"] == "done" and self.valid_folder(job))
+                destination = str(self.folder(job))
+            else:
+                destination = self.api.resolve(c)
+            # Ne jamais rejouer un lancement après une interruption.
+            with self.db:
+                self.db.execute("INSERT INTO operations VALUES(?,0,NULL)", (ident,))
+            os.startfile(destination)
+            with self.db:
+                self.db.execute("UPDATE operations SET accepted=1 WHERE id=?", (ident,))
+            return True
+        j = self.jobs[c["target"]]
+        require(j["command"]["repo"] == c["repo"])
+        if op == "retry":
+            require(j["state"] == "error" and not self.folder(j).exists())
+            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0)
+        elif op == "cancel":
+            require(j["state"] in ("running", "queued", "paused", "checking"))
+            self.update(j, state="cancelled", speed=0)
+        elif op == "pause":
+            require(j["state"] in ("running", "queued"))
+            self.update(j, state="paused", speed=0)
+        else:
+            require(j["state"] == "paused")
+            self.update(j, state="running" if j.get("started") else "queued")
+        with self.db:
+            self.db.execute("INSERT INTO operations VALUES(?,1,NULL)", (ident,))
+        return True
+
+    def run_job(self, j):
+        try:
+            self.download(j)
+        except Cancelled:
+            pass
+        except Exception:
+            self.update(j, state="error", speed=0, started=False)
+
+    def download(self, j):
+        c = j["command"]
+        folder = self.folder(j)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        archive.safe_path(folder.parent)
+        require(not folder.exists())
+        archive.free_space(folder.parent, c["total"])
+        url, reference = self.api.resolve(c)
+        path = folder.parent / (uuid.uuid4().hex + ".zip")
+        received = 0
+
+        def tick():
+            while j["state"] == "paused":
+                time.sleep(.1)
+            if j["state"] == "cancelled":
+                raise Cancelled()
+
+        tick()
+        with self.api.stream(url) as stream, path.open("xb") as file:
+            require(stream.status == 200)
+            since, last = time.monotonic(), 0
+            while True:
+                tick()
+                block = stream.read(131072)
+                if not block:
+                    break
+                received += len(block)
+                require(received <= c["total"])
+                file.write(block)
+                elapsed = time.monotonic() - since
+                if elapsed >= .4:
+                    self.update(j, bytes=received, speed=(received-last)/elapsed)
+                    since, last = time.monotonic(), received
+            require(received == c["total"])
+        while True:
+            tick()
+            with self.lock:
+                if j["state"] == "running":
+                    self.update(j, bytes=received, speed=0, state="checking")
+                    break
+        original = archive.stamp(path)
+        digest = self.file_hash(path)
+        require(not reference or "sha256:" + digest == reference)
+        archive.inspect(path, tick)
+        with self.lock:
+            tick()
+            self.update(j, verified=True, state="extracting", extraction=0)
+        meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié")
+
+        def progress():
+            tick()
+            percent = int(100 * meter.get("unpacked", 0) / max(meter.get("expanded", 0), 1))
+            if percent > j.get("extraction", 0):
+                self.update(j, extraction=percent)
+
+        def prepare(target, proof, count, sha):
+            self.update(j, proof=proof, count=count)
+
+        proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
+        require(archive.fingerprint(folder) == proof)
+        removed = False
+        if self.delete and archive.stamp(path) == original and self.file_hash(path) == digest:
+            try:
+                path.unlink()
+                removed = True
+            except OSError:
+                pass
+        self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False)
+
+    def refresh_profile(self, sources):
+        import notes65
+        self.translations = {}
+        for r in sources:
+            name = validate_repo(r["repo"])
+            with self.lock, self.db:
+                self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?)", (name, r["star"], r["active"]))
+            if name not in self.approved:
+                continue
+            for pub in r["pending"]:
+                try:
+                    result, _ = notes65.details(dict(tag_name=pub["tag"], body=pub["original"]), True)
+                except (ValueError, OSError, RuntimeError):
+                    continue
+                notes = []
+                for block in result.split("\n\n"):
+                    heading, *lines = block.split("\n")
+                    if heading in notes65.SECTIONS and lines:
+                        notes.append([heading.split(" ", 1)[1], *(v.removeprefix("• ") for v in lines)])
+                if notes:
+                    if len(notes) <= 10 and all(0 < len(s) <= 1300 for g in notes for s in g):
+                        self.translations[name] = [{"id": pub["id"], "notes": notes}]
+
+    def poll(self):
+        full = time.monotonic() >= self.sync_at
+        fields = {}
+        if full:
+            fields.update(machine="PC Windows", version="7.0 (client autonome)", sources=[
+                dict(item, repo=name, translations=self.translations.get(name, []))
+                for name, item in self.approved.items()])
+        with self.lock:
+            reports = [{k:v for k,v in self.jobs[key].items() if k not in ("proof", "command", "started")}
+                       for key in list(self.dirty)[:24]]
+        if self.ack:
+            fields.update(ack=self.ack[0], accepted=self.ack[1])
+        # Bornes du relais. Ne pas bloquer les accusés de réception sur de longs textes.
+        if full:
+            remaining = 88000
+            for source in fields["sources"]:
+                size = len(json.dumps(source["translations"]))
+                if size > remaining:
+                    source["translations"] = []
+                else:
+                    remaining -= size
+        result = self.api.send(op="poll", reports=reports, **fields)
+        with self.lock:
+            self.ack = None
+            for report in reports:
+                if report["seq"] == self.jobs[report["id"]]["seq"]:
+                    self.dirty.discard(report["id"])
+            cmd = result.get("command")
+            if cmd:
+                try:
+                    accepted = self.accept(cmd)
+                except (KeyError, OSError, ValueError, TypeError, StopIteration):
+                    accepted = False
+                self.ack = (cmd["id"], accepted)
+                if accepted and cmd["kind"] == "download":
+                    self.dirty.add(cmd["id"])
+            if not self.thread or not self.thread.is_alive():
+                j = next((v for v in self.jobs.values() if v["state"] == "queued"), None)
+                if j:
+                    self.update(j, state="running", started=True)
+                    self.thread = threading.Thread(target=self.run_job, args=(j,), daemon=True)
+                    self.thread.start()
+        if full:
+            self.refresh_profile(result["sources"])
+            self.sync_at = time.monotonic() + (5 if self.translations else 120)
+        return .25 if self.ack else 1 if self.dirty or any(
+            v["state"] not in END for v in self.jobs.values()) else 30
+
+
+def setup(origin):
+    origin = trusted_origin(origin)
+    ROOT.mkdir(parents=True, exist_ok=True)
+    file = archive.safe_path(ROOT / "identity.bin")
+    credential = secrets.token_urlsafe(32)
+    result = subprocess.run(["node", "--input-type=module", "-e",
+        "import * as webpush from 'web-push';process.stdout.write(JSON.stringify(webpush.generateVAPIDKeys()))"],
+        cwd=HERE, capture_output=True, check=True)
+    vapid = json.loads(result.stdout)
+    bundle = dict(origin=origin, credential=credential, vapid=vapid)
+    with file.open("xb") as f:
+        f.write(protect(json.dumps(bundle).encode()))
+    sources = ROOT / "sources.json"
+    if not sources.exists():
+        with sources.open("x", encoding="utf-8") as f:
+            f.write("[]\n")
+    print("Identité V7 protégée par Windows. Aucun envoi effectué.")
+
+
+def main():
+    op = sys.argv[1]
+    if op == "init":
+        return setup(sys.argv[2])
+    require(op in ("configure", "pair", "run"))
+    identity = json.loads(protect(archive.safe_path(ROOT / "identity.bin").read_bytes(), True))
+    api = Transport(identity["origin"], identity["credential"])
+    if op == "configure":
+        require(sys.argv[2:] == ["--confirm-upload"])
+        env = dict(PC_HASH=hashlib.sha256(api.credential.encode()).hexdigest(),
+                   PUBLIC_ORIGIN=api.origin, VAPID_SUBJECT=api.origin,
+                   VAPID_PUBLIC=identity["vapid"]["publicKey"], VAPID_PRIVATE=identity["vapid"]["privateKey"])
+        subprocess.run(["node", "node_modules/wrangler/bin/wrangler.js", "secret", "bulk"],
+                       cwd=HERE, input=json.dumps(env).encode(), check=True)
+        return
+    if op == "pair":
+        pin = api.send(op="pair")["pin"]
+        require(re.fullmatch(r"[\w-]{43}", pin))
+        subprocess.run(["node", "pair.mjs"], input=(api.origin + "/#pair=" + pin).encode(), cwd=HERE, check=True)
+        return
+    import msvcrt
+    with archive.safe_path(ROOT / "client.lock").open("a+b") as lock:
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        approved = json.loads(archive.safe_path(ROOT / "sources.json").read_text(encoding="utf-8-sig"))
+        require(isinstance(approved, list) and len(approved) <= 20)
+        require(all(set(r) <= {"repo", "star", "local"} and isinstance(r["repo"], str) for r in approved))
+        agent = Agent(ROOT, api, approved, delete="--keep" not in sys.argv, can_open="--open" in sys.argv)
+        delay = 2
+        while True:
+            try:
+                pause = agent.poll()
+                delay = 2
+            except (OSError, ValueError, KeyError, TypeError):
+                print("Relais indisponible ou données refusées. Nouvelle tentative en cours.")
+                pause = delay
+                delay = min(delay * 2, 60)
+            time.sleep(pause)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        sys.exit("Client V7 arrêté. Vérifie le profil local, les accès et la disponibilité du relais.")

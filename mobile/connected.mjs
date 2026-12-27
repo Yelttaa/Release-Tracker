@@ -1,0 +1,327 @@
+// Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
+import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
+import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
+import {buildPushPayload} from '@block65/webcrypto-web-push'
+
+export const hash=v=>createHash('sha256').update(v).digest('hex')
+const token=()=>randomBytes(32).toString('base64url')
+const month=28*86400000
+const maxAge=90000
+const validKey=/^[\w-]{43}$/
+const namePattern=/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[\w][\w.-]{0,99}$/
+const key=(r)=>(r.owner+'/'+r.slug).toLowerCase()
+const count=s=>s.repos.reduce((n,r)=>n+(r.active?r.releases.filter(p=>!p.read&&!p.dismissed).length:0),0)
+const short=(v,n)=>typeof v==='string'&&v.length>0&&v.length<=n&&!/[\x00-\x1f]/.test(v)
+const slug=/^[\w.+-]{1,90}$/
+const plain=v=>v&&typeof v==='object'&&!Array.isArray(v)
+export function initial(now){
+  return {devices:[],used:[],out:[],s:{live:true,pc:null,seen:0,last:0,next:0,checked:0,
+    activity:[],repos:[],jobs:[],commands:[],reminders:[],notices:[],
+    prefs:{alerts:true,quiet:false,start:'22:00',end:'07:00',sync:true,color:'menthe'}}}
+}
+function replay(db,b,now){
+  need(Number.isSafeInteger(b.stamp)&&Math.abs(b.stamp-now)<=maxAge&&typeof b.nonce==='string'&&/^[a-f0-9-]{36}$/.test(b.nonce),'Requête expirée',409)
+  db.used=db.used.filter(v=>v[1]>=now)
+  need(db.used.length<600,'Trop de requêtes',429)
+  need(!db.used.some(v=>v[0]===b.nonce),'Déjà traité',409)
+  db.used.push([b.nonce,now+2*maxAge])
+}
+export function agentAuth(auth,env){
+  const key=auth?.match(/^Bearer ([\w-]{43})$/)?.[1]
+  need(key&&/^[a-f0-9]{64}$/.test(env.PC_HASH||'')&&timingSafeEqual(Buffer.from(hash(key)),Buffer.from(env.PC_HASH)),'PC non autorisé',403)
+}
+function validateSubscription(sub){
+  need(plain(sub)&&plain(sub.keys)&&short(sub.endpoint,2048))
+  const {p256dh,auth}=sub.keys
+  need(/^https:\/\/web\.push\.apple\.com\/[A-Za-z0-9_.~%/-]+$/.test(sub.endpoint)&&
+    /^[\w-]{87}$/.test(p256dh)&&/^[\w-]{22}$/.test(auth),'Abonnement Apple invalide')
+  return {endpoint:sub.endpoint,keys:{p256dh,auth}}
+}
+export async function transmit(sub,env,notification,send=fetch){
+  const subscription=validateSubscription(sub)
+  const {release,unread}=notification
+  const payload=await buildPushPayload({data:JSON.stringify({release,unread}),options:{ttl:3600}},
+    subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
+  return (await send(subscription.endpoint,{...payload,redirect:'error',signal:AbortSignal.timeout(8000)})).status
+}
+export function collect(db,now){
+  const {s}=db
+  for(const n of s.notices){
+    if(n.deferred||n.dispatched)continue
+    n.dispatched=true
+    for(const device of db.devices)if(device.subscription&&device.until>now)
+      db.out.push({id:id(),release:n.release,device:device.id,tries:0,due:now,expires:now+3600000})
+  }
+  db.out=db.out.filter(x=>x.expires>now&&db.devices.some(v=>v.id===x.device&&v.subscription&&v.until>now)
+    &&s.notices.some(n=>n.release===x.release&&!n.deferred)).slice(-64)
+}
+function addSource(s,repo){
+  need(namePattern.test(repo)&&s.repos.length<20,'Source invalide')
+  const [owner,slug]=repo.split('/')
+  const r={owner,slug,art:'mountain',name:slug,id:id(),active:true,star:false,local:null,tag:null,releases:[]}
+  s.repos.push(r)
+  return r
+}
+// La liste du PC initialise le profil. Ensuite les modifications mobiles font autorité.
+// Une version installée provient uniquement d’une observation locale explicite.
+function syncSources(s,items){
+  need(Array.isArray(items)&&items.length<=20)
+  for(const item of items){
+    need(plain(item)&&typeof item.repo==='string'&&namePattern.test(item.repo))
+    let r=s.repos.find(r=>key(r)===item.repo.toLowerCase())
+    if(!r){
+      r=addSource(s,item.repo)
+      r.star=item.star===true
+    }
+    if(Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
+    if(Array.isArray(item.translations))for(const t of item.translations.slice(0,4)){
+      const p=r.releases.find(v=>v.id===t.id)
+      if(!p||!Array.isArray(t.notes)||!t.notes.length)continue
+      need(t.notes.length<=10&&t.notes.every(g=>Array.isArray(g)&&g.length<=12&&g.every(v=>short(v,1300))))
+      p.notes=t.notes;p.translated=true
+    }
+  }
+}
+export function recordRelease(s,r,data,now,silent=!r.releases.length){
+  if(!data||data.draft)return
+  const tag=data.tag_name
+  if(typeof tag!=='string'||!slug.test(tag)||tag==='..'||tag==='.'||!Number.isSafeInteger(data.id))return
+  const rid='gh-'+data.id
+  if(find(s,rid,false))return
+  const at=Date.parse(data.published_at)
+  if(!Number.isFinite(at)||at>now+300000||(r.releases[0]&&at<r.releases[0].at))return
+  const zip=(data.assets||[]).find(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name))
+  const original=String(data.body||'').trim().slice(0,5000)
+  const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
+    notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
+  r.releases.unshift(p)
+  r.tag=tag
+  r.releases=r.releases.filter((v,i)=>i<4||s.jobs.some(j=>j.release===v.id)||s.commands.some(c=>c.target===v.id)||s.reminders.some(m=>m.release===v.id))
+  if(!silent){
+    activity(s,r.name+' '+tag+' disponible','box',now)
+    alert(s,rid,'Nouvelle publication · '+r.name+' '+tag,now)
+  }
+}
+export function mergeFeed(s,r,items,now){
+  const first=!r.scanned&&!r.releases.length
+  for(const entry of items.slice(0,4).reverse())recordRelease(s,r,entry,now,first)
+  r.scanned=true
+}
+export async function scanSource(repo,send=fetch){
+  need(namePattern.test(repo))
+  const res=await send('https://api.github.com/repos/'+repo+'/releases?per_page=4',{
+    headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile'},
+    redirect:'error',signal:AbortSignal.timeout(9000)})
+  if(!res.ok)throw new Problem('Source indisponible',503)
+  const list=await res.json()
+  need(Array.isArray(list))
+  return list.filter(item=>item&&!item.draft).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at))
+}
+export function avatarId(s,r,data){
+  if(data?.author?.id&&data.author.login?.toLowerCase()===r.owner.toLowerCase())r.avatar=data.author.id
+}
+function report(s,x,now){
+  const j=s.jobs.find(j=>j.id===x.id)
+  need(j,'Transfert inconnu',409)
+  if(x.seq<=j.seq)return
+  need(Number.isSafeInteger(x.seq)&&['running','checking','extracting','paused','queued','done','error','cancelled'].includes(x.state))
+  need(!['done','cancelled'].includes(j.state))
+  need(Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=j.total&&Number.isFinite(x.speed)&&x.speed>=0)
+  if(x.state==='done')need(x.verified===true&&x.extracted===true&&x.bytes===j.total&&Number.isSafeInteger(x.count)&&x.count>0)
+  Object.assign(j,{seq:x.seq,bytes:x.bytes,speed:x.speed,state:x.state,percent:x.bytes*100/j.total,
+    extraction:Number.isFinite(x.extraction)?Math.max(0,Math.min(x.extraction,100)):0,
+    verified:x.verified===true,extracted:x.state==='done',removed:x.state==='done'&&x.removed===true,
+    count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
+  if(j.extracted){
+    activity(s,'Extraction terminée · '+find(s,j.release,false).r.name,'check',now)
+    alert(s,j.release,'Téléchargement et extraction terminés',now)
+  }
+}
+function exchange(s,b,now){
+  s.seen=now;s.pc=true
+  if(b.sources){
+    syncSources(s,b.sources)
+    s.machine=short(b.machine,48)?b.machine:'PC Windows'
+    s.version=short(b.version,32)?b.version:null
+    s.synced=now
+  }
+  if(b.ack){
+    const c=s.commands[0]
+    if(c?.id===b.ack){
+      s.commands.shift()
+      if(b.accepted===true&&c.kind==='download'){
+        const {p}=find(s,c.target,false)
+        s.jobs.unshift({id:c.id,release:p.id,state:'queued',seq:0,total:Math.round(p.size*1048576),bytes:0,
+          speed:0,percent:0,at:now,order:now})
+      }
+      if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
+      else if(c.kind==='open'||c.kind==='folder')activity(s,'Ouverture demandée sur le PC','pc',now)
+    }
+  }
+  if(b.reports){
+    need(Array.isArray(b.reports)&&b.reports.length<=32)
+    for(const x of b.reports)if(s.jobs.some(j=>j.id===x.id))report(s,x,now)
+  }
+  s.jobs=s.jobs.filter((j,i)=>i<40||!['done','cancelled'].includes(j.state))
+  while(s.commands.length&&!can(s,s.commands[0].kind,s.commands[0].target))s.commands.shift()
+  const c=s.commands[0]
+  let command=null
+  if(c){
+    const job=s.jobs.find(j=>j.id===c.target)
+    const source=find(s,job?.release||c.target,false)
+    if(source){
+      const {r,p}=source
+      command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
+        release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576)}
+    }
+  }
+  return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
+    pending:r.releases.filter(p=>p.original&&!p.translated).slice(0,1).map(({id,tag,original})=>({id,tag,original}))})):undefined}
+}
+export function advance(db,now){
+  const {s}=db
+  db.devices=db.devices.filter(d=>d.until>now)
+  s.commands=s.commands.filter(c=>db.devices.some(d=>d.id===c.device))
+  s.pc=s.seen?now-s.seen<75000:null
+  tick(s,now)
+}
+export function route(db,{path,body:b,session,auth},env,now){
+  const {s}=db
+  advance(db,now)
+  if(path==='/api/pc'){
+    agentAuth(auth,env)
+    replay(db,b,now)
+    if(b.op==='pair'){
+      const pin=token()
+      db.pair={digest:hash(pin),until:now+120000}
+      return {pin}
+    }
+    need(b.op==='poll')
+    return exchange(s,b,now)
+  }
+  const dev=db.devices.find(d=>d.digest===hash(session||''))
+  if(path==='/api/join'){
+    need(!dev&&typeof b.pin==='string'&&validKey.test(b.pin)&&db.pair?.until>now&&
+      db.pair.digest===hash(b.pin)&&db.devices.length<6,'Code invalide, expiré ou déjà utilisé',403)
+    delete db.pair
+    const cookie=token()
+    db.devices.push({digest:hash(cookie),until:now+month,id:id()})
+    return {cookie}
+  }
+  need(dev,'Association nécessaire',401)
+  if(path==='/api/start')return {}
+  if(path==='/api/state'){
+    const {commands,notices,...rest}=s
+    return {...rest,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
+      notices:notices.filter(n=>!n.deferred),demo:false,
+      vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
+      devices:db.devices.map(d=>({id:d.id,self:d===dev}))}
+  }
+  if(path.startsWith('/api/avatar/')){
+    const num=Number(path.slice(12))
+    need(Number.isSafeInteger(num)&&num>0&&s.repos.some(r=>r.avatar===num),'Image inconnue',404)
+    return {avatar:num}
+  }
+  need(path==='/api/action','Route inconnue',404)
+  need(Object.keys(b).every(k=>['kind','target','value','stamp','nonce'].includes(k)))
+  replay(db,b,now)
+  const {kind,target,value}=b
+  need(typeof kind==='string'&&(!target||typeof target==='string'))
+  switch(kind){
+    case 'logout':
+    case 'revoke':{
+      const key=kind==='logout'?dev.id:target
+      need(db.devices.some(d=>d.id===key))
+      db.devices=db.devices.filter(d=>d.id!==key)
+      s.commands=s.commands.filter(c=>c.device!==key)
+      return {exit:key===dev.id,message:'Accès révoqué'}
+    }
+    case 'pref':
+      if(target!=='cache')break
+      need(typeof value==='boolean')
+      dev.cache=value
+      return {message:value?'Copie locale activée':'Copie locale supprimée'}
+    case 'subscribe':
+      need(env.VAPID_PUBLIC&&env.VAPID_PRIVATE&&env.VAPID_SUBJECT,'Web Push non configuré')
+      dev.subscription=validateSubscription(value)
+      return {message:'Notifications activées'}
+    case 'unsubscribe':
+      delete dev.subscription
+      return {message:'Notifications désactivées'}
+    case 'check':
+      need(now-s.checked>=1800000,'Contrôle déjà demandé dans les 30 dernières minutes',429)
+      s.checked=now
+      return {scan:true,message:'Vérification demandée'}
+    case 'add':
+      need(s.repos.length<20,'Limite de 20 dépôts')
+      break
+    case 'test':
+      need(dev.subscription,'Active Web Push sur cet appareil')
+      break
+    case 'publish':case 'pc':case 'pair':
+      throw new Problem('Action réservée',403)
+  }
+  const message=act(s,b,dev.id,now)
+  if(kind==='test')return {message:'Notification de test demandée'}
+  return {message}
+}
+export async function decode(req,origin){
+  const u=new URL(req.url)
+  const path=u.pathname
+  const get=path==='/api/state'||path.startsWith('/api/avatar/')
+  need(u.origin===origin&&!u.search,'Origine refusée',403)
+  need(get?req.method==='GET':req.method==='POST','Méthode refusée',405)
+  const h=req.headers
+  if(path!=='/api/pc'){
+    need(!['cross-site','same-site'].includes(h.get('sec-fetch-site'))&&
+      (get||h.get('origin')===origin)&&(path.startsWith('/api/avatar/')||h.get('x-rt-client')==='mobile'),'Origine refusée',403)
+  }
+  let body={}
+  if(!get){
+    need(h.get('content-type')==='application/json','Format refusé',415)
+    const max=path==='/api/pc'?131072:4096
+    need(+h.get('content-length')<=max,'Requête trop grande',413)
+    const reader=req.body?.getReader()
+    need(reader)
+    let text='',len=0
+    const utf=new TextDecoder()
+    while(true){
+      const {value,done}=await reader.read()
+      if(done)break
+      len+=value.byteLength
+      need(len<=max,'Requête trop grande',413)
+      text+=utf.decode(value,{stream:true})
+    }
+    try{body=JSON.parse(text+utf.decode())}catch{throw new Problem('Format invalide')}
+    need(plain(body))
+  }
+  return {path,session:h.get('cookie')?.match(/(?:^|; *)__Host-rt7=([\w-]{43})(?:;|$)/)?.[1],
+    body,auth:h.get('authorization')}
+}
+export function answer(data,req){
+  const {cookie,...result}=data
+  const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
+  if(cookie||data.exit)headers['Set-Cookie']='__Host-rt7='+(cookie||'')+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(cookie?month/1000:0)
+  if(req.method==='GET'){
+    headers.ETag='"'+hash(JSON.stringify(result))+'"'
+    if(req.headers.get('if-none-match')===headers.ETag)return new Response(null,{status:304,headers})
+  }
+  return Response.json(result,{headers})
+}
+export function failure(e){
+  return Response.json({error:e instanceof Problem?e.message:'Relais indisponible'},{status:e instanceof Problem?e.status:500,headers:{'Cache-Control':'no-store'}})
+}
+export async function dispatchPush(db,env,now,send=fetch){
+  const item=db.out.find(x=>x.due<=now)
+  if(!item)return
+  const dev=db.devices.find(d=>d.id===item.device)
+  let status=0
+  if(dev?.subscription){
+    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s)},send)}catch{}
+  }
+  if(status===410||status===404)delete dev.subscription
+  if(status>=200&&status<300||status===410||status===404||++item.tries>=4){
+    db.out=db.out.filter(x=>x.id!==item.id)
+    if(status<200||status>=300)activity(db.s,'Échec de livraison Web Push','warning',now)
+  }else item.due=now+30000*2**item.tries
+}
