@@ -401,10 +401,11 @@ class Agent:
 
     def archive_previous(self,current):
         # Déplacer uniquement les sorties intactes appartenant à ce profil, jamais un dossier associé.
+        from Receiver import compare_versions
         for j in list(self.jobs.copy().values()):
             if (j is current or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
                     or j.get("layout")!=2 or j["command"]["repo"]!=current["command"]["repo"]
-                    or j["command"]["tag"]==current["command"]["tag"]
+                    or compare_versions(j["command"]["tag"],current["command"]["tag"])!="Mise à jour disponible"
                     or j.get("completedAt",0)>=current["completedAt"]):continue
             try:
                 src=self.folder(j)

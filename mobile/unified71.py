@@ -188,7 +188,7 @@ def work(agent,stop,wake,client):
 
 
 def startup_args():
-    return [str(Path(sys.executable).with_name("pythonw.exe")),"-B",str(Path(__file__).resolve()),"--background"]
+    return [str(Path(sys.executable).with_name("pythonw.exe")),"-B",str(getattr(windows,"launcher",Path(__file__).resolve())),"--background"]
 
 
 def register():
@@ -225,7 +225,12 @@ def loop(agent,background):
     try:rt.tray_image=tray_logo()
     except OSError:rt.tray_image=None
     threads=[threading.Thread(target=target,daemon=True) for target in (tray,listen,lambda:work(agent,stop,wake,client))]
+    if getattr(agent,"stable",False):
+        import updater71
+        threads.append(threading.Thread(target=updater71.daily,args=(stop,client.settings),daemon=True))
     for thread in threads:thread.start()
+    if getattr(agent,"stable",False) and getattr(windows,"launcher",None):
+        updater71.healthy(updater71.home_dir())
     if not background:requests.put(0)
     while requests.empty() and not stop.wait(.2):pass
     if not stop.is_set():
@@ -264,10 +269,13 @@ def run():
             msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
             settings=read_private(root/"settings71.dpapi",{})
             agent=windows.Agent(root,api,allowed,can_open=True,settings=settings)
-            loop(agent,background)
+            agent.stable=bool(link)
+            loop(agent,background and settings.get("background",True))
     finally:rt.instance.close()
 
 
 if __name__=="__main__":
-    try:run()
+    try:
+        import updater71
+        if not updater71.launch():run()
     except Exception as error:sys.exit("Client Unified indisponible · "+type(error).__name__)

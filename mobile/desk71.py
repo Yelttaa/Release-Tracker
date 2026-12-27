@@ -64,7 +64,7 @@ def presentation(data):
                 url=f"https://github.com/{name}/releases/tag/{p['tag']}",
                 published=dt.datetime.fromtimestamp(p["at"]/1000,dt.timezone.utc).isoformat())
             if p.get("file"):
-                meta["archives"]=[[f"https://github.com/{name}/releases/download/{p['tag']}/{p['file']}",round(p["size"]*1048576)]]
+                meta["archives"]=[[f"https://github.com/{name}/releases/download/{p['tag']}/{a['file']}",round(a["size"]*1048576)] for a in p.get("archives") or [p]]
         rows.append([name,r["star"],r["active"],meta])
         for p in order:
             if not r["active"] or p.get("dismissed"):continue
@@ -99,7 +99,7 @@ class Unified(Dashboard,Window):
             if self.cfg.get("geometry"):
                 from PySide6.QtCore import QByteArray
                 self.restoreGeometry(QByteArray.fromHex(str(self.cfg["geometry"]).encode()))
-            self.cfg["minimize"]=True
+            self.cfg.setdefault("minimize",True)
         self.sync_timer=QTimer(self)
         self.sync_timer.timeout.connect(self.automatic)
         self.sync_timer.start(1800 if client.preview else 9000)
@@ -229,13 +229,25 @@ class Unified(Dashboard,Window):
     def mark_all(self):
         self.send(action("readAll"))
 
+    def request_zip(self,p,again=False,queue=None):
+        choices=p.get("archives") or []
+        asset=None
+        if choices:
+            labels=[a["file"] for a in choices]
+            name,ok=QInputDialog.getItem(self,"Téléchargement","Archive ZIP",labels,0,False)
+            if not ok:return
+            asset=choices[labels.index(name)]["asset"]
+        cmd=action("again" if again else "download",p["id"],asset)
+        if queue is not None:queue.append(cmd)
+        else:self.send(cmd)
+
     def queue_rows(self,rows):
         changes=[]
         for row in rows:
             source=next((r for r in self.data["repos"] if r["repo"].lower()==row[0].lower()),None)
             if not source or not source["active"]:continue
             p=next((p for p in source["releases"] if p["tag"]==row[3].get("tag")),None)
-            if p and p.get("file") and not self.job(p):changes.append(action("download",p["id"]))
+            if p and p.get("file") and not self.job(p):self.request_zip(p,queue=changes)
         if changes:self.send(*changes)
         else:self.say("Aucune nouvelle archive compatible. Consulte la fiche pour ouvrir un dossier existant.")
 
@@ -343,8 +355,10 @@ class Unified(Dashboard,Window):
                 h.addWidget(button("Dossier",lambda j=job:self.send(action("folder",j["id"])),"folder"))
                 h.addWidget(button("",lambda p=p:self.again(p),"down"))
                 h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
+            elif job and job["state"]=="error":
+                h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
             elif not job and p.get("file"):
-                h.addWidget(button("Télécharger",lambda p=p:self.send(action("download",p["id"])),"down","main"))
+                h.addWidget(button("Télécharger",lambda p=p:self.request_zip(p),"down","main"))
             h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
             h.addWidget(button("Notes",lambda p=p:self.notes(p),"repos"))
             h.addWidget(button("Réactiver" if r.get("ignore")==p["tag"] else "Ignorer",
@@ -379,7 +393,7 @@ class Unified(Dashboard,Window):
 
     def again(self,p):
         if QMessageBox.question(self,"Nouvelle copie","Télécharger une autre copie en préservant le dossier existant ?")==QMessageBox.Yes:
-            self.send(action("again",p["id"]))
+            self.request_zip(p,True)
 
     def open_url(self,url):
         if self.client.preview:return super().open_url(url)
@@ -400,7 +414,7 @@ class Unified(Dashboard,Window):
                 h.addWidget(button("Publication GitHub",lambda:self.open_url(event[-1]),"open","quiet"))
                 h.addStretch()
                 if p.get("file") and not self.job(p):
-                    h.addWidget(button("Télécharger le ZIP",lambda:self.send(action("download",p["id"])),"down","main"))
+                    h.addWidget(button("Télécharger le ZIP",lambda:self.request_zip(p),"down","main"))
                 v.addWidget(bar)
                 box.open()
                 return
@@ -415,7 +429,7 @@ class Unified(Dashboard,Window):
         for j in sorted(self.data["jobs"],key=lambda x:x["at"]):
             if j["release"] not in publications:continue
             r,p=publications[j["release"]]
-            url=f"https://github.com/{r['repo']}/releases/download/{p['tag']}/{p.get('file') or 'archive.zip'}"
+            url=f"https://github.com/{r['repo']}/releases/download/{p['tag']}/{j.get('file') or p.get('file') or 'archive.zip'}"
             total=j.get("total") or round(p.get("size",0)*1048576)
             state="ZIP vérifié" if j.get("zipOnly") and j["state"]=="done" else names[j["state"]]
             if j["state"] in windows.END:
@@ -472,6 +486,8 @@ class Unified(Dashboard,Window):
             ("zipOnly","Télécharger uniquement le ZIP","Vérifier et conserver l’archive sans l’extraire ni déclarer une installation."),
             ("installAfter","Marquer comme installée après extraction","Désactivé par défaut. Ne lance aucun fichier et ne déplace rien dans les jeux."),
             ("keepZip","Conserver le ZIP après extraction","Les archives en échec sont toujours conservées."),
+            ("confirmTransfer","Confirmer les téléchargements","Envoyer une confirmation sur les appareils associés."),
+            ("notifyFailure","Alerter en cas d’échec","Aucune information personnelle dans la bannière."),
             ("alerts","Alertes de publication","Gérer les notifications de la V7 sur les appareils associés."),
             ("quiet","Mode silencieux",f"De {prefs.get('start','22:00')} à {prefs.get('end','07:00')} · heure de Paris."),
             ("sync","Actualisation automatique","Synchroniser à chaque réouverture et lorsque la fenêtre est visible.")):
@@ -481,7 +497,7 @@ class Unified(Dashboard,Window):
             v.addWidget(text(label,14,INK,True))
             v.addWidget(text(description,12,DIM))
             h.addWidget(sub,1)
-            h.addWidget(Switch(bool(prefs.get(key)),lambda val,k=key:self.send(patch(prefs,k,val)),self.accent))
+            h.addWidget(Switch(bool(prefs.get(key,key=='confirmTransfer')),lambda val,k=key:self.send(patch(prefs,k,val)),self.accent))
             card.col.addWidget(w)
             area.addWidget(card)
         area.addWidget(button("Autres paramètres de Windows",lambda:self.settings(1),"settings"))
@@ -520,6 +536,8 @@ class Unified(Dashboard,Window):
             h.addWidget(b)
         card.col.addWidget(bar)
         area.addWidget(card)
+        from controls71 import controls
+        controls(self,area)
         area.addWidget(text("Dernière synchronisation · "+timestamp(self.last_sync*1000),13,DIM))
         area.addStretch()
 

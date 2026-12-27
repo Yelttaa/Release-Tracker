@@ -1,0 +1,192 @@
+"""Canal stable Windows, hors de la file des téléchargements de dépôts."""
+import base64
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+import re
+import sys
+import tempfile
+import threading
+import time
+from urllib.error import HTTPError
+
+import windows
+import Receiver as rt
+import runtime65
+
+require=windows.require
+safe=windows.archive.safe_path
+VERSION=70100
+MANIFEST="mobile/release71.json"
+FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
+    "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",
+    "summary7.py","transfer7.py","updater71.py","controls71.py","public/192.png")))
+mutex=threading.Lock()
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def manifest(source):
+    return {"build":VERSION,"files":{name:digest((source/name).read_bytes()) for name in FILES}}
+
+
+def validate(item):
+    require(type(item.get("build")) is int and VERSION<=item["build"]<80000)
+    require(set(item["files"])==set(FILES))
+    require(all(re.fullmatch("[0-9a-f]{64}",v) for v in item["files"].values()))
+
+
+def read_config(home):
+    from unified71 import read_private
+    return read_private(home/"update.dpapi",{})
+
+
+def save(home,state):
+    from unified71 import save_private
+    save_private(home/"update.dpapi",state)
+
+
+def package(home,item):
+    validate(item)
+    root=safe(home/("build-"+str(item["build"])))
+    require(root.is_dir())
+    for name in FILES:
+        file=safe(root/name)
+        require(file.is_file() and file.stat().st_size<=1000000 and digest(file.read_bytes())==item["files"][name])
+    # Empêcher l'import d'un module local étranger au paquet.
+    expected={root/name for name in FILES}
+    require(set(root.rglob("*"))==expected|{root/"mobile",root/"mobile/public"})
+    return root
+
+
+def fetch(read,name,sha):
+    obj=read(rt.api_url+"/contents/"+name+"?ref="+sha,1600000)
+    require(obj["type"]=="file" and obj["path"]==name and obj["encoding"]=="base64")
+    data=base64.b64decode("".join(obj["content"].split()),validate=True)
+    require(0<len(data)<=1000000 and len(data)==obj["size"])
+    return data
+
+
+def prepare(home,read=rt.read_url):
+    home=safe(home)
+    home.mkdir(parents=True,exist_ok=True)
+    state=read_config(home)
+    entries=read(rt.api_url+"/commits?sha=main&path="+MANIFEST+"&per_page=1")
+    if not entries:return "Aucune version stable publiée."
+    entry=entries[0]
+    sha=entry["sha"]
+    require(re.fullmatch("[a-f0-9]{40}",sha))
+    require((entry.get("author") or {}).get("login","").casefold()==rt.repo.split("/")[0].casefold())
+    require(entry["commit"]["verification"]["verified"] is True)
+    item=json.loads(fetch(read,MANIFEST,sha))
+    validate(item)
+    highest=max([VERSION,state.get("blocked",0)]+[v["build"] for v in (state.get("active"),state.get("pending")) if v])
+    if item["build"]<=highest:return "Aucune version plus récente."
+    dest=safe(home/("build-"+str(item["build"])))
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=home) as tmp:
+            stage=Path(tmp)/"candidate"
+            for name in FILES:
+                data=fetch(read,name,sha)
+                require(digest(data)==item["files"][name])
+                if name.endswith(".py"):compile(data,name,"exec")
+                if name=="mobile/updater71.py":
+                    require(int(re.search(rb"(?m)^VERSION=(\d+)\r?$",data)[1])==item["build"])
+                target=stage/name
+                target.parent.mkdir(parents=True,exist_ok=True)
+                with target.open("xb") as stream:stream.write(data)
+            stage.rename(dest)
+    package(home,item)
+    qt=runtime65.prepare(home,(dest/rt.QT_LOCK).read_bytes())
+    # Essai sans fenêtre, sans profil et sans lancer le client.
+    smoke=("import sys;sys.path[:0]=[x for x in sys.argv[1:] if x];"
+           "import unified71,desk71,controls71,updater71;app=desk71.application();"
+           "sys.exit(0 if app.platformName()=='offscreen' else 1)")
+    require(runtime65.run(["-c",smoke,str(dest/"mobile"),str(dest),str(qt or "")],45))
+    state["pending"]=item
+    save(home,state)
+    return "Version vérifiée et prête pour le prochain démarrage."
+
+
+def restore(home):
+    with mutex:
+        state=read_config(home)
+        if state.get("pending"):
+            item=state.pop("pending")
+        else:
+            item=state.pop("active",None)
+            if state.get("previous"):state["active"]=state.pop("previous")
+        require(item)
+        state["blocked"]=max(item["build"],state.get("blocked",0))
+        state.pop("testing",None)
+        save(home,state)
+        return "Retour préparé pour le prochain lancement."
+
+
+def select(home):
+    state=read_config(home)
+    if state.get("testing"):
+        # Le nouveau programme n'a pas atteint l'initialisation du client.
+        restore(home)
+        state=read_config(home)
+    if state.get("pending"):
+        package(home,state["pending"])
+        state["previous"]=state.get("active")
+        state["active"]=state.pop("pending")
+        state["testing"]=True
+        save(home,state)
+    if state.get("active"):return package(home,state["active"])
+
+
+def healthy(home):
+    state=read_config(home)
+    if state.pop("testing",None):save(home,state)
+
+
+def home_dir():
+    return windows.ROOT.parent/"updates71"
+
+
+def check():
+    if not (windows.ROOT/"profile71.dpapi").is_file():return "Canal de test isolé."
+    if not mutex.acquire(False):return "Vérification en cours."
+    try:
+        try:return prepare(home_dir())
+        except HTTPError as exc:
+            exc.close()
+            return "Accès au canal stable indisponible."
+        except Exception:return "Vérification interrompue. Version actuelle conservée."
+    finally:mutex.release()
+
+
+def daily(stop,settings):
+    while not stop.wait(10):
+        if settings.get("auto_update",True):check()
+        if stop.wait(86400):return
+
+
+def launch():
+    # Le lanceur d’origine reste disponible pour la récupération.
+    if not (windows.ROOT/"profile71.dpapi").is_file():return False
+    if sys.argv[1:] not in ([],["--background"]):return False
+    try:
+        root=select(home_dir())
+        if not root:return False
+        qt=runtime65.target(home_dir(),(root/rt.QT_LOCK).read_bytes())
+        argv=[sys.executable,"-I","-B","-c",
+              "import sys,pathlib;sys.path[:0]=[x for x in sys.argv[1:4] if x];"
+              "import windows;windows.ROOT=pathlib.Path(sys.argv[4]);"
+              "windows.launcher=sys.argv[5];sys.argv=sys.argv[5:];import unified71;unified71.run()",
+              str(root/"mobile"),str(root),str(qt) if qt.is_dir() else "",str(windows.ROOT),
+              str(windows.HERE/"unified71.py"),*sys.argv[1:]]
+        subprocess.Popen(argv,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        return True
+    except Exception:
+        return False
+
+
+if __name__=="__main__" and sys.argv[1:]==["--manifest"]:
+    print(json.dumps(manifest(windows.HERE.parent),indent=2))

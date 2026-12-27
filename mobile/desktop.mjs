@@ -25,10 +25,10 @@ export function desktop(s){
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
-      releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,file:p.file,size:p.size,
+      releases:r.releases.map((p,i)=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,file:p.file,size:p.size,archives:p.archives,
         notes:i<4?(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,1700):''}))})),
-    jobs:s.jobs.map(({id,release,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})=>
-      ({id,release,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})),
+    jobs:s.jobs.map(({id,release,file,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})=>
+      ({id,release,file,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
       .map(({id,release,at,type,text})=>({id,release,at,type,text}))}
 }

@@ -133,10 +133,12 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   if(find(s,rid,false))return
   const at=Date.parse(data.published_at)
   if(!Number.isFinite(at)||at>now+300000||(r.releases[0]&&at<r.releases[0].at))return
-  const zip=(data.assets||[]).find(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name))
+  const archives=(data.assets||[]).filter(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name)).slice(0,12)
+  const zip=archives[0]
   const original=String(data.body||'').trim().slice(0,5000)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
     notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
+  if(archives.length>1)p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
   const muted=preview(p)&&r.followBeta===false
   if(muted)p.read=true
   r.releases.unshift(p)
@@ -222,6 +224,12 @@ function report(s,x,now){
     alert(s,j.release,j.zipOnly?'ZIP vérifié':'Téléchargement et extraction terminés',now,j.zipOnly?'zip':'transfer')
   }
 }
+function selection(p,c){
+  if(c.asset==null)return p
+  const asset=p.archives?.find(a=>a.asset===c.asset)
+  need(asset,'Archive disparue',409)
+  return asset
+}
 function exchange(s,b,now){
   s.seen=now;s.pc=true
   if(b.sources){
@@ -236,7 +244,8 @@ function exchange(s,b,now){
       s.commands.shift()
       if(b.accepted===true&&c.kind==='download'){
         const {p}=find(s,c.target,false)
-        s.jobs.unshift({id:c.id,release:p.id,zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(p.size*1048576),bytes:0,
+        const a=selection(p,c)
+        s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
           speed:0,percent:0,at:now,order:now})
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
@@ -270,8 +279,9 @@ function exchange(s,b,now){
         c.keepZip=!!s.prefs.keepZip
       }
       c.sent=true
+      const a=c.kind==='download'?selection(p,c):p
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
-        release:p.id,asset:p.asset,file:p.file,total:Math.round(p.size*1048576),repeat:!!c.repeat,keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
+        release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
     }
   }
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,

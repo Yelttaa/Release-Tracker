@@ -363,7 +363,7 @@ document.addEventListener('click',async ev=>{
     retain(rest);hide();return resync()
   }
   if(k==='editVersion'||k==='editCategory')return show(k,id)
-  if(k==='again'){if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&await act('again',id))go('download');return}
+  if(k==='again'){if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&await act('again',id,Number($('#archiveChoice')?.value)||null))go('download');return}
   if(k==='installed'||k==='markDownloaded'){
     const r=state.repos.find(r=>k==='installed'?r.releases.some(p=>p.id===id):r.id===id)
     const v=k==='installed'?r.releases.find(p=>p.id===id).tag:r.downloaded
@@ -373,7 +373,7 @@ document.addEventListener('click',async ev=>{
   if(['sourceMute','sourceAlert','sourceTranslate'].includes(k)){
     const r=state.repos.find(r=>r.id===id)
     const field={sourceMute:'mute',sourceAlert:'transferAlert',sourceTranslate:'translate'}[k]
-    return change(r,field,field==='mute'?!r.mute:r[field]===false)
+    return change(r,field,field==='mute'?!r.mute:(r[field]??(field==='transferAlert'?state.prefs.confirmTransfer:true))===false)
   }
   if(k==='followBeta'||k==='policy'||k==='sourceZip'){
     const r=state.repos.find(r=>r.id===id)
@@ -407,7 +407,7 @@ document.addEventListener('click',async ev=>{
     if(await act('pc','',!state.pc))show('devices')
     return
   }
-  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!state.prefs[id])
+  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!(state.prefs[id]??(id==='confirmTransfer')))
   if(k==='color')return act('pref','color',id)
   if(k==='test'){
     const available=releases(state).filter(({p})=>!p.dismissed)
@@ -442,7 +442,7 @@ document.addEventListener('click',async ev=>{
     if(v&&await change(v.p,'read',!v.p.read))hide()
     return
   }
-  if(await act(k,id)){
+  if(await act(k,id,k==='download'?Number($('#archiveChoice')?.value)||null:undefined)){
     if(k==='download'||k==='retry')go('download')
     if(k==='publish'&&!$('#notice'))message('Publication reçue · Consulte les notifications')
     if(['ignore','remind','open'].includes(k))hide()

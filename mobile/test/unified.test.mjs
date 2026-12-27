@@ -263,3 +263,18 @@ test('Retirer du suivi libère la place et conserve les données',()=>{
   assert.equal(t.state().repos.find(v=>v.id===r.id).active,false)
   assert.throws(()=>t.mobile('follow',r.id,true))
 })
+
+test('Choix d’une archive parmi plusieurs fichiers publiés et refus d’un fichier étranger',async()=>{
+  const t=devices()
+  const {recordRelease}=await import('../connected.mjs')
+  const p=recordRelease(t.db.s,t.db.s.repos[0],{id:21,tag_name:'v3',published_at:new Date(Date.now()+3000).toISOString(),
+    assets:[{id:31,name:'a.zip',size:10},{id:32,name:'b.zip',size:12},{id:33,name:'a.exe',size:12}]},Date.now())
+  assert.equal(p.archives.length,2)
+  assert.throws(()=>t.mobile('download',p.id,33))
+  t.mobile('download',p.id,32)
+  const c=t.pc('poll').command
+  assert.deepEqual([c.asset,c.file,c.total],[32,'b.zip',12])
+  t.pc('poll',{ack:c.id,accepted:true})
+  const j=t.pc('desktop').jobs[0]
+  assert.deepEqual([j.file,j.total],['b.zip',12])
+})

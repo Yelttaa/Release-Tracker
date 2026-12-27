@@ -156,6 +156,12 @@ export function ingest(s,record,now){
   return true
 }
 
+function selected(s,target,value){
+  if(value==null)return {}
+  const p=find(s,target)?.p
+  need(Number.isSafeInteger(value)&&p?.archives?.some(a=>a.asset===value),'Archive indisponible',409)
+  return {asset:value}
+}
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
@@ -188,7 +194,7 @@ export function act(s,{kind,target,value},device,now){
     need(found&&found.r.approved!==false&&found.p.file&&old.some(j=>j.state==='done')&&
       old.every(j=>j.state==='done')&&!s.commands.some(c=>c.kind==='download'&&c.target===target)&&s.commands.length<50,
       'Archive indisponible ou déjà demandée',409)
-    s.commands.push({id:id(),device,kind:'download',target,repeat:true,expires:now+21600000})
+    s.commands.push({id:id(),device,kind:'download',target,...selected(s,target,value),repeat:true,expires:now+21600000})
     if(!s.live)consume(s,now)
     return 'Nouvelle copie demandée'
   }
@@ -196,7 +202,7 @@ export function act(s,{kind,target,value},device,now){
     need(can(s,kind,target),'Action indisponible ou archive déjà demandée',409)
     need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
     need(s.commands.length<50,'File de commandes pleine',409)
-    s.commands.push({id:id(),device,kind,target,expires:now+21600000})
+    s.commands.push({id:id(),device,kind,target,...(kind==='download'?selected(s,target,value):{}),expires:now+21600000})
     if(s.live)return s.pc?'Commande transmise au relais':'Commande en attente du PC'
     consume(s,now)
     progress(s,now)

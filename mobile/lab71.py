@@ -145,6 +145,33 @@ def test():
                 raw=json.dumps(mobile("state"))
                 require(str(directory) not in raw and j["proof"] not in raw and "extractedPath" not in raw)
                 print("Version vérifiée sur le PC, confirmée par le relais et relue depuis la session mobile.")
+            other=next(r for r in mobile("state")["repos"] if r["slug"]=="prisme")
+            key=other["id"]
+            action("change",key,dict(field="zipOnly",before=other.get("zipOnly"),next=True))
+            try:
+                entry=other["releases"][0]
+                known=next((x for x in pc.jobs.values() if x["command"]["release"]==entry["id"] and
+                            x["command"].get("zipOnly") and x["state"]=="done"),None)
+                if not known:
+                    again=any(x["release"]==entry["id"] and x["state"]=="done" for x in win["jobs"])
+                    action("again" if again else "download",entry["id"])
+                for _ in range(5):
+                    pc.poll()
+                    for task in pc.workers.values():task.join(10)
+                    s=mobile("state")
+                    if any(x["release"]==entry["id"] and x.get("zipOnly") and x["state"]=="done" for x in s["jobs"]):break
+                done=next(x for x in pc.jobs.values() if x["command"]["release"]==entry["id"] and x["command"].get("zipOnly"))
+                folder=pc.folder(done)
+                require(not folder.exists() and (folder.parent/(folder.name+".zip")).read_bytes()==payload())
+                require(done["verified"] and not done["extracted"] and not done["removed"])
+                snap=api.send(op="desktop")
+                current=next(r for r in s["repos"] if r["id"]==key)
+                require(current.get("local")==other.get("local") and current.get("extracted") is False)
+                require(snap["counts"]["stars"]==sum(bool(r["star"] and r["active"]) for r in s["repos"]))
+                require(snap["counts"]["downloads"]==len([x for x in s["jobs"] if x["state"]=="done"]))
+                print("ZIP seul conservé et vérifié, aucune extraction ou déclaration ajoutée, compteurs concordants.")
+            finally:
+                action("change",key,dict(field="zipOnly",before=True,next=other.get("zipOnly")))
         finally:pc.db.close()
     finally:
         action("logout")

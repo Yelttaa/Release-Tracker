@@ -1,0 +1,84 @@
+"""Paramètres du PC. Aucun accès au démarrage ni aux mises à jour dans la démonstration."""
+from art65 import Card,Switch,text,line,button,INK,DIM
+from PySide6.QtWidgets import QSpinBox,QMessageBox
+import windows
+
+
+def startup(enable=None):
+    import winreg
+    import unified71
+    import subprocess
+    name="ReleaseTrackerUnified71"
+    expected=subprocess.list2cmdline(unified71.startup_args())
+    flags=winreg.KEY_READ|(winreg.KEY_SET_VALUE if enable is not None else 0)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,unified71.rt.RUN,0,flags) as key:
+        try:
+            value,kind=winreg.QueryValueEx(key,name)
+            windows.require(value==expected and kind==winreg.REG_SZ)
+            present=True
+        except FileNotFoundError:present=False
+        if enable is None or present==enable:return present
+        if enable:unified71.register()
+        else:winreg.DeleteValue(key,name)
+    return startup()
+
+
+def controls(win,area):
+    card=Card()
+    area.addWidget(card)
+    card.col.addWidget(text("Démarrage et téléchargements",16,INK,True))
+    live=not win.client.preview and bool(getattr(win.client.agent,"stable",False))
+    def option(label,key,default=True,enabled=True):
+        row,h=line(True)
+        def apply(value):
+            if key=="startup":
+                try:windows.require(startup(value)==value)
+                except (ValueError,OSError):
+                    win.say("Entrée de démarrage non modifiée.")
+                    return win.settings(1)
+            win.cfg[key]=value
+            win.save()
+        switch=Switch(bool(win.cfg.get(key,default)),apply,win.accent)
+        switch.setEnabled(enabled)
+        h.addWidget(text(label,13),1)
+        h.addWidget(switch)
+        card.col.addWidget(row)
+    if live:
+        try:win.cfg["startup"]=startup()
+        except (ValueError,OSError):live=False
+    option("Lancer Unified avec Windows","startup",False,live)
+    option("Démarrer en arrière-plan","background")
+    option("Réduire près de l’horloge","minimize")
+    option("Ouvrir le dossier après vérification","open_folder")
+    option("Garder les versions précédentes hors de _Archives","keep_versions")
+    for key,label,limit,default in (("parallel","Transferts simultanés",4,2),("bandwidth","Limite globale en Mo/s · 0 pour illimité",500,0)):
+        field=QSpinBox()
+        field.setRange(1 if key=="parallel" else 0,limit)
+        field.setValue(win.cfg.get(key,default))
+        def save(value,k=key):
+            win.cfg[k]=value
+            win.save()
+        field.valueChanged.connect(save)
+        row,h=line(True)
+        h.addWidget(text(label,13),1)
+        h.addWidget(field)
+        card.col.addWidget(row)
+    card=Card()
+    area.addWidget(card)
+    card.col.addWidget(text("Mise à jour de Release Tracker pour Windows",16,INK,True))
+    option("Vérifier le canal stable chaque jour","auto_update",True,live)
+    def check():
+        import updater71
+        win.submit("version71",updater71.check,win.say)
+    def revert():
+        import updater71
+        if QMessageBox.question(win,"Retour arrière","Revenir à la version précédente au prochain lancement ?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+            win.submit("version71",lambda:updater71.restore(updater71.home_dir()),win.say)
+    row,h=line(True)
+    for label,fn in [("Vérifier maintenant",check),("Version précédente",revert)]:
+        b=button(label,fn)
+        b.setEnabled(live)
+        h.addWidget(b)
+    card.col.addWidget(row)
+    if not live:card.col.addWidget(text("Le canal stable et le démarrage Windows restent isolés pendant les essais.",12,DIM))
