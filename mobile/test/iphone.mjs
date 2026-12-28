@@ -3,6 +3,11 @@ import {local} from '../dev.mjs'
 import {mkdir} from 'node:fs/promises'
 import {once} from 'node:events'
 import assert from 'node:assert/strict'
+import {appVersion} from '../public/build.js'
+import manifest from '../release71.json' with {type:'json'}
+
+assert.match(appVersion,/^\d+\.\d+\.\d+$/)
+assert.equal(appVersion.split('.').reduce((value,n)=>value*100+Number(n),0),manifest.build)
 
 // Reproduire les deux hauteurs fournies par WebKit en mode installé avec zone de sécurité.
 await mkdir('.local',{recursive:true})
@@ -31,6 +36,17 @@ try{
       if(missing)await tab.evaluate(el=>el.click())
       else await tab.tap()
       await page.waitForSelector('nav [aria-current][data-id="'+id+'"]')
+      if(id==='settings'){
+        const version=page.locator('header .version')
+        assert.equal(await version.innerText(),'Version '+appVersion)
+        assert.ok(await version.evaluate(el=>{
+          const rect=el.getBoundingClientRect()
+          return rect.left>document.querySelector('h1').getBoundingClientRect().right&&
+            rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight&&el.scrollWidth<=el.clientWidth+1
+        }))
+        assert.equal(await page.title(),'Release Tracker · V'+appVersion+' Unified')
+      }
+      if(id==='home')assert.ok((await page.locator('.foot').innerText()).startsWith('V'+appVersion+' Unified'))
       const metrics=await page.evaluate(()=>{
         const pane=document.querySelector('#phone')
         const nav=document.querySelector('nav')

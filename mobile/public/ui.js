@@ -1,3 +1,4 @@
+import {appVersion} from './build.js'
 import {icon,avatar,silk} from './art.js'
 export const escape=v=>String(v??'').replace(/[<>&"']/g,s=>'&#'+s.charCodeAt(0)+';')
 export const btn=(action,body,cls='',label='',id='')=>`<button type="button" class="${cls}" data-action="${action}" data-id="${escape(id)}"${label?' aria-label="'+escape(label)+'"':''}>${body}</button>`
@@ -52,5 +53,5 @@ export function home(s,offline){
     btn('resync',icon('refresh',15)+'<span id="sync-label">'+(offline?'Hors ligne · Réessayer':'Synchroniser')+'</span>','text sync71')
   return head+hero+stats+group('Dernières publications',releases(s).some(v=>!v.p.withdrawn)?panel(releases(s).filter(v=>!v.p.withdrawn).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
     group('Activité récente',activity(s,3),small('history','Voir tout'))+
-    '<p class="foot">V7.1 Unified · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
+    '<p class="foot">V'+appVersion+' Unified · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
 }

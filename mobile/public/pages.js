@@ -1,3 +1,4 @@
+import {appVersion} from './build.js'
 import {availableFiles,format} from './assets.js'
 import {versions,compare,counts,installation,statistics} from './versions.js'
 import {icon,avatar} from './art.js'
@@ -117,7 +118,7 @@ export function settings(s){
   const modes=[['detailed','Détaillées'],['compact','Compactes'],['private','Confidentielles']]
   const lock='<label class="row lockMode">'+icon('phone')+'<span class="grow">Écran verrouillé</span><select id="pushMode" aria-label="Contenu des notifications">'+
     modes.map(([key,label])=>'<option value="'+key+'"'+((p.pushMode||'detailed')===key?' selected':'')+'>'+label+'</option>').join('')+'</select></label>'
-  return title('Réglages')+
+  return title('Réglages','<span class="version">Version '+appVersion+'</span>')+
     group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+lock+on('priority','Priorité aux favoris','star')+on('quiet','Mode silencieux','moon')+
       (p.quiet?time('start','Début · Paris')+time('end','Fin · Paris'):'')+linkRow('Tester une notification','test','activity')+
       (s.lab71&&s.subscribed?linkRow('Tester 4 alertes dans 25 s','lab-series','bell')+linkRow('Essai PC éteint dans 2 min','lab-delay','clock'):'')))+
@@ -129,7 +130,7 @@ export function settings(s){
     (s.demo?group('Démonstration locale',panel(s.repos.some(r=>r.releases.some(v=>v.id==='sample250'))?
       linkRow('Voir la publication simulée','sample','box'):linkRow('Simuler une publication','publish','box'))):'')+
     btn('logout',icon('power',19)+'Se déconnecter','danger wide')+
-    '<p class="foot">V7.1 Unified · '+(s.demo?'Démonstration locale':'Relais privé')+'</p>'
+    '<p class="foot">Release Tracker Unified · '+(s.demo?'Démonstration locale':'Relais privé')+'</p>'
 }
 function publication(s,key,offline){
   const found=releases(s).find(v=>v.p.id===key)

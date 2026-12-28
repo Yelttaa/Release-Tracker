@@ -219,6 +219,11 @@ async function reload(){
     await page.evaluate(async()=>{await (await navigator.serviceWorker.ready).update()})
     await page.waitForFunction(async()=>!(await caches.has('tracker-shell-previous')))
     assert.ok(await page.evaluate(()=>caches.has('cache-independant')))
+    const offlineVersion=await page.evaluate(async()=>{
+      const asset=await caches.match('/build.js')
+      return asset?.text()
+    })
+    assert.equal(offlineVersion,await readFile(join(root,'build.js'),'utf8'))
     const after=await page.context().cookies()
     assert.ok(cookie.every(c=>after.some(a=>a.name===c.name&&a.value===c.value)))
     await page.reload()

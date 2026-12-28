@@ -2,6 +2,9 @@ import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,
 import {repos,alerts,transfers,settings,sheet,repoList} from './pages.js'
 import {icon} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
+import {appVersion} from './build.js'
+
+document.title='Release Tracker · V'+appVersion+' Unified'
 
 const editsKey='rt71-pending'
 let synchronizing=false,conflictKey='',rejected=''
