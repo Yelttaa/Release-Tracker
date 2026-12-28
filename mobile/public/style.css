@@ -248,3 +248,7 @@ body.typing dialog{max-height:calc(var(--visible,100dvh) - env(safe-area-inset-t
 .tags71 span{font-size:11px;color:var(--accent,#66dfc0);border-radius:8px;background:#67e4c016;padding:4px 7px}
 .row strong{overflow-wrap:anywhere;max-width:60%}
 .row .grow strong{max-width:100%}
+
+.lockMode{flex-wrap:wrap;row-gap:7px}
+.lockMode select{min-width:0;max-width:100%;margin-left:auto;background:#202529;color:var(--accent,#66e2c1);border:1px solid #34393e;border-radius:12px;padding:8px;font-size:15px}
+@media(max-width:370px){.lockMode select{width:100%;font-size:16px}}

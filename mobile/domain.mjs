@@ -26,13 +26,13 @@ export function find(s,key,active=true){
   const r=s.repos.find(repo=>(!active||repo.active)&&repo.releases.some(v=>v.id===key))
   return r && {r,p:r.releases.find(v=>v.id===key)}
 }
-export function alert(s,release,text,now,type="release",recipient){
+export function alert(s,release,text,now,type="release",recipient,info={}){
   if(!s.prefs.alerts)return
-  const source=find(s,release,false)?.r
+  const source=find(s,release,false)?.r||s.repos.find(r=>r.id===info.source)
   if(['release','withdrawn'].includes(type)&&source?.mute||['transfer','zip'].includes(type)&&(source?.transferAlert??s.prefs.confirmTransfer)===false)return
   const deferred=postponed(s,source,now)
   const high=!!(source?.star&&s.prefs.priority!==false&&['release','withdrawn','reminder','test'].includes(type))
-  s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient,high})
+  s.notices.unshift({id:id(),release,text,at:now,deferred,type,recipient,high,...info})
   s.notices=s.notices.slice(0,256)
 }
 function check(s,now){
@@ -44,7 +44,7 @@ const finished=j=>['done','cancelled','error'].includes(j.state)
 export function can(s,kind,target,repeat=false) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
-    if(!item||item.p.withdrawn||kind==='open'&&item.r.downloadOnly||item.r.approved===false||item.r.ignore===item.p.tag)return false
+    if(!item||item.p.labOnly||item.p.withdrawn||kind==='open'&&item.r.downloadOnly||item.r.approved===false||item.r.ignore===item.p.tag)return false
     return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
       !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'&&!(repeat&&j.state==='done')))
   }
@@ -194,7 +194,7 @@ export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
     const allowed=['star','active','category','followBeta','installAfter','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
-    const preference=['alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty','digestAt','color','start','end'].includes(field)&&target==='global'
+    const preference=['pushMode','alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty','digestAt','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
     need(r,'Élément introuvable',404)
@@ -224,6 +224,7 @@ export function act(s,{kind,target,value},device,now){
       'Archive indisponible ou déjà demandée',409)
     s.commands.push({id:id(),device,kind:'download',target,...selected(s,target,value),repeat:true,expires:now+21600000})
     if(!s.live)consume(s,now)
+    else if(!s.pc&&device!=='pc')alert(s,target,'Commande en attente du PC',now,'pending',device,{command:s.commands.at(-1).id})
     return 'Nouvelle copie demandée'
   }
   if(actions.includes(kind)){
@@ -231,6 +232,8 @@ export function act(s,{kind,target,value},device,now){
     need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
     need(s.commands.length<50,'File de commandes pleine',409)
     s.commands.push({id:id(),device,kind,target,...(kind==='download'?selected(s,target,value):{}),expires:now+21600000})
+    if(s.live&&!s.pc&&device!=='pc'&&['open','download'].includes(kind))
+      alert(s,target,'Commande en attente du PC',now,'pending',device,{command:s.commands.at(-1).id})
     if(s.live)return s.pc?'Commande transmise au relais':'Commande en attente du PC'
     consume(s,now)
     progress(s,now)
@@ -332,6 +335,7 @@ export function act(s,{kind,target,value},device,now){
   }
   if(kind==='pref'){
     const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty'].includes(target)?typeof value==='boolean':
+      target==='pushMode'?['detailed','compact','private'].includes(value):
       target==='color'?['menthe','bleu','lilas'].includes(value):
       ['start','end','digestAt'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)

@@ -375,3 +375,91 @@ if(process.env.RT71_FULL_CLOCK==='1')test('Essai différé de deux minutes sans 
   assert.equal((await (await pc({op:'poll',ack:c.id,accepted:true})).json()).command,null)
   assert.equal((await (await pc({op:'status'})).json()).transfers,1)
 })
+
+test('Anciennes publications sur le relais, partage PC et mobile sans pulsation Windows',async t=>{
+  const network=`
+    const fetch=async url=>{
+      if(!url.startsWith('https://api.github.com/'))return new Response(null,{status:404})
+      const rows=Array.from({length:5},(_,i)=>({id:40-i,tag_name:'v'+(40-i),body:'Fixed a crash in config.ini.',
+        published_at:new Date(Date.now()-(i+3)*86400000).toISOString(),assets:[]}))
+      return Response.json(rows)
+    }
+  `
+  const ai=`
+    const old=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async(_,q)=>({response:{s0:'Correction du plantage dans QZX1XZQ.'}})}
+      return old.call(this,fn)
+    }
+  `
+  const {mf,pc,call,sign}=await isolatedWorker(t,network,{},ai)
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  assert.equal((await call('action',sign({kind:'add',value:'https://github.com/demo/atlas'}),cookie)).status,200)
+  const worker=await mf.getWorker('relay')
+  const run=await worker.scheduled({scheduledTime:new Date(),cron:'*/30 * * * *'})
+  assert.equal(run.outcome,'ok')
+  let status
+  for(let n=0;n<40;n++){
+    status=await (await pc({op:'status'})).json()
+    if(status.ai?.translated&&status.translations===0)break
+    await new Promise(resolve=>setTimeout(resolve,250))
+  }
+  assert.equal(status.seen,0)
+  assert.equal(status.translations,0)
+  assert.equal(status.ai?.calls,1)
+  assert.equal(status.push,0)
+  for(const id of [36,40]){
+    const target='gh-'+id
+    const a=await (await call('notes',{target},cookie)).json()
+    assert.equal(a.aiStatus,'ready')
+    assert.match(a.notes[0][1],/Correction.*config.ini/)
+    assert.equal(a.original,'Fixed a crash in config.ini.')
+    assert.deepEqual(a,await (await pc({op:'desktop-notes',target})).json())
+  }
+  assert.equal((await call('action',sign({kind:'lab-series'}),cookie)).status,403)
+  assert.equal((await pc({op:'lab-reference'})).status,403)
+})
+
+test('Laboratoire uniquement • les quatre essais ciblent le demandeur sans aucune commande',async t=>{
+  const fixture=`
+    const old=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async()=>({response:{s0:'Nouvelle option de menu.'}})}
+      return old.call(this,(db,now)=>{
+        const result=fn(db,now)
+        if(db.labSeries)db.labSeries.due=now+100
+        return result
+      })
+    }
+  `
+  const network="const fetch=async url=>new Response(null,{status:url.startsWith('https://web.push.apple.com/')?201:403});\n"
+  const {call,pc,sign}=await isolatedWorker(t,network,{LAB71:{type:'text',value:'isolated'}},fixture)
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=(kind,target,value)=>call('action',sign({kind,target,value}),cookie)
+  await pc({op:'poll',sources:[{repo:'demo/azur'}]})
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  const sub={endpoint:'https://web.push.apple.com/'+randomUUID(),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
+  assert.equal((await mobile('subscribe','',sub)).status,200)
+  assert.equal((await pc({op:'lab-reference',tag:'v2',at:new Date(Date.now()-10000).toISOString(),body:'New menu option.'})).status,200)
+  const state=async()=>await (await call('state',null,cookie)).json()
+  for(let n=0;n<40;n++){
+    if((await state()).repos[0].releases.some(p=>p.aiStatus==='ready'))break
+    await new Promise(resolve=>setTimeout(resolve,200))
+  }
+  assert.equal((await mobile('lab-series')).status,200)
+  assert.equal((await mobile('lab-series')).status,409)
+  for(let n=0;n<40;n++){
+    if((await state()).notices.length===4)break
+    await new Promise(resolve=>setTimeout(resolve,200))
+  }
+  const s=await state()
+  assert.deepEqual(s.notices.map(n=>n.type),['failure','transfer','release','release'])
+  assert.ok(s.notices.every(n=>n.trial))
+  assert.equal(s.commands.length,0)
+  assert.equal(s.jobs.length,0)
+  assert.equal((await mobile('download','gh-710001')).status,409)
+})

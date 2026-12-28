@@ -6,7 +6,8 @@ Travailler dans `mobile/` sur `v7-unified`. Les étapes historiques de V7 Mobile
 
 ## V7.1 · dernière recette
 
-- Le relais de laboratoire utilise le modèle de traduction de Cloudflare, une base SQLite privée et des données fictives. Son domaine et ses secrets ne sont pas ceux du relais actif. Il reste sans cron ni clé GitHub. La branche conserve le déclencheur de trente minutes pour la future migration.
+- Le laboratoire privé utilise Workers AI, SQLite, des données fictives et une fiche de référence publique fournie en privé. Son domaine et ses secrets sont indépendants. Il reste sans cron ni clé GitHub. La branche conserve le déclencheur de trente minutes pour la future migration.
+- Le relais a traduit la référence avec le client de recette hors ligne. La file, la reprise après quota, les trois formats et la réception déchiffrée dans le service worker sont testés. La série de quatre bannières est disponible sur l’icône de recette déjà associée. La validation visuelle de l’écran verrouillé par le propriétaire reste à faire. Aucune migration.
 - La lecture étendue à cent publications, le stockage séparé des notes, l’historique paginé, l’autorisation optionnelle par appareil, la priorité des favoris et le bilan de Paris sont implémentés. Les tests de charge et de réouverture utilisent des données fictives.
 - Le manifeste Windows est préparé sur cette branche. Les restaurations automatiques sur échec de démarrage ont été vérifiées. Aucune publication stable ni migration. Les détails matériels et les conditions du retour arrière se trouvent dans [UNIFIED.md](UNIFIED.md).
 - Il reste à observer sur le matériel du propriétaire la bannière de recette après extinction, la remise du ZIP au réveil, la confirmation et l’ouverture de session. Le guide de parité précise les différences résiduelles. Une publication stable nécessite un commit vérifié autorisé par le propriétaire.

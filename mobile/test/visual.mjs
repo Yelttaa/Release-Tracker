@@ -53,6 +53,14 @@ async function run(engine,width,height,full=false){
       await tab(name)
       await shot(name)
     }
+    const mode=page.locator('#pushMode')
+    assert.equal(await mode.inputValue(),'detailed')
+    for(const value of ['compact','private','detailed']){
+      const saved=page.waitForResponse(r=>r.url().endsWith('/api/action')&&r.status()===200)
+      await mode.selectOption(value)
+      await saved
+      await page.waitForFunction(v=>document.querySelector('#pushMode option[selected]')?.value===v,value)
+    }
     await button('logout').evaluate(e=>e.scrollIntoView({block:'end'}))
     assert.ok(await page.evaluate(()=>document.querySelector('[data-action=logout]').getBoundingClientRect().bottom<=document.querySelector('nav').getBoundingClientRect().top))
     await shot('logout')
@@ -192,6 +200,9 @@ async function reload(){
   let srv,browser
   try{
     await cp(new URL('../public/',import.meta.url),root,{recursive:true})
+    const script=join(root,'sw.js')
+    const original=await readFile(script,'utf8')
+    await writeFile(script,original.replace(/tracker-shell-[\w-]+/,'tracker-shell-previous'))
     srv=local({root}).listen(0,'127.0.0.1')
     await once(srv,'listening')
     browser=await chromium.launch({channel:'chrome'})
@@ -199,6 +210,18 @@ async function reload(){
     const page=await browser.newPage({viewport:{width:402,height:889},isMobile:true,hasTouch:true})
     page.setDefaultTimeout(7500)
     await page.goto(origin+'/#repo')
+    await page.waitForFunction(()=>navigator.serviceWorker.controller!==null)
+    const cookie=await page.context().cookies()
+    assert.ok(cookie.length)
+    await page.evaluate(()=>caches.open('cache-independant'))
+    await writeFile(script,original)
+    await page.waitForTimeout(500)
+    await page.evaluate(async()=>{await (await navigator.serviceWorker.ready).update()})
+    await page.waitForFunction(async()=>!(await caches.has('tracker-shell-previous')))
+    assert.ok(await page.evaluate(()=>caches.has('cache-independant')))
+    const after=await page.context().cookies()
+    assert.ok(cookie.every(c=>after.some(a=>a.name===c.name&&a.value===c.value)))
+    await page.reload()
     await page.locator('#query').fill('orbi')
     await page.locator('[data-action=repoInfo]').first().tap()
     await page.locator('dialog[open]').waitFor()

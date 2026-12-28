@@ -96,12 +96,15 @@ export function transfers(s,offline){
 }
 export function settings(s){
   const p=s.prefs
-  const on=(key,label,mark)=>toggle(label,'pref',p[key]??(['priority','confirmTransfer'].includes(key)),key,mark)
+  const on=(key,label,mark)=>toggle(label,'pref',p[key]??(['priority','confirmTransfer','notifyFailure'].includes(key)),key,mark)
   const time=(key,label)=>'<label class="row">'+label+'<input type="time" data-hour="'+key+'" value="'+(p[key]||'19:00')+'"></label>'
+  const modes=[['detailed','Détaillées'],['compact','Compactes'],['private','Confidentielles']]
+  const lock='<label class="row lockMode">'+icon('phone')+'<span class="grow">Écran verrouillé</span><select id="pushMode" aria-label="Contenu des notifications">'+
+    modes.map(([key,label])=>'<option value="'+key+'"'+((p.pushMode||'detailed')===key?' selected':'')+'>'+label+'</option>').join('')+'</select></label>'
   return title('Réglages')+
-    group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+on('priority','Priorité aux favoris','star')+on('quiet','Mode silencieux','moon')+
+    group('Notifications',panel((s.demo?'':linkRow(s.subscribed?'Désactiver Web Push':'Activer Web Push','subscribe','phone'))+on('alerts','Alertes de publication','bell')+lock+on('priority','Priorité aux favoris','star')+on('quiet','Mode silencieux','moon')+
       (p.quiet?time('start','Début · Paris')+time('end','Fin · Paris'):'')+linkRow('Tester une notification','test','activity')+
-      (s.lab71&&s.subscribed?linkRow('Essai PC éteint dans 2 min','lab-delay','clock'):'')))+
+      (s.lab71&&s.subscribed?linkRow('Tester 4 alertes dans 25 s','lab-series','bell')+linkRow('Essai PC éteint dans 2 min','lab-delay','clock'):'')))+
     group('Récapitulatif quotidien',panel(on('digest','Recevoir le bilan','bell')+
       (p.digest?time('digestAt','Heure · Paris')+on('digestStars','Favoris uniquement','star')+on('digestEmpty','Même sans nouveauté','clock'):'')))+
     group('Téléchargements',panel(on('zipOnly','Télécharger uniquement le ZIP','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box')))+
@@ -116,7 +119,7 @@ function publication(s,key,offline){
   const found=releases(s).find(v=>v.p.id===key)
   if(!found)return empty('Publication indisponible')
   const {p,r}=found
-  const prior=r.releases[r.releases.indexOf(p)+1]
+  const prior=p.labPrevious?{tag:p.labPrevious}:r.releases.slice(r.releases.indexOf(p)+1).find(x=>!x.withdrawn&&x.tag!==p.tag)
   const ignored=r.ignore===p.tag
   const reminder=s.reminders.find(v=>v.release===p.id)
   const archive=s.jobs.find(j=>j.release===p.id&&j.state!=='cancelled')
@@ -130,8 +133,8 @@ function publication(s,key,offline){
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
     ${r.extracted!==false&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
-    <div class="notes">${notes||(r.translate===false&&p.original?'':p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.detail&&!p.original?'<p class="muted space">'+(offline?'Notes complètes disponibles en ligne.':'Chargement des notes…')+'</p>':p.original?'<p class="muted space">Notes d’origine · traduction en attente ou indisponible.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
-    ${p.aiStatus==='partial'&&r.translate!==false?'<p class="muted">Traduction partielle · consulte aussi le texte original.</p>':''}
+    <div class="notes">${notes||(r.translate===false&&p.original?'':p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.detail&&!p.original?'<p class="muted space">'+(offline?'Notes complètes disponibles en ligne.':'Chargement des notes…')+'</p>':p.original?'<p class="muted space">Traduction automatique en cours · texte original disponible.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
+    ${p.aiStatus==='retry'&&r.translate!==false?'<p class="muted">Nouvel essai de traduction programmé sur le relais.</p>':p.aiStatus==='partial'&&r.translate!==false?'<p class="muted">Traduction partielle · consulte aussi le texte original.</p>':''}
     ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p class="original">'+e(p.original)+'</p></details>':''}</div>
     ${p.archives?.length>1?'<label>Archive ZIP<select id="archiveChoice">'+p.archives.map(a=>'<option value="'+a.asset+'">'+e(a.file)+' · '+amount(a.size)+'</option>').join('')+'</select></label>':p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>

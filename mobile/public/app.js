@@ -336,13 +336,13 @@ let latestNote=null
 async function loadNotes(id){
   const p=releases(state).find(v=>v.p.id===id)?.p
   if(!p?.detail||p.withdrawn||offline||p.original)return
-  const key=id+':'+p.detail+':'+p.aiStatus
-  if(latestNote?.key===key){Object.assign(p,latestNote.value);return}
+  const key=id+':'+p.detail+':'+p.aiStatus+':'+(p.aiRevision||0)
+  if(latestNote?.key===key){Object.assign(p,latestNote.value);render();return}
   try{
     const {detail,original,notes}=await request('notes',{target:id})
     if(!state||popup!=='detail'||item!==id||p.detail!==detail)return
     const current=releases(state).find(v=>v.p.id===id)?.p
-    if(current?.detail!==detail||p.aiStatus!==current.aiStatus)return
+    if(current?.detail!==detail||p.aiStatus!==current.aiStatus||p.aiRevision!==current.aiRevision)return
     latestNote={key,value:{original,notes}}
     Object.assign(current,latestNote.value)
     render()
@@ -386,7 +386,7 @@ document.addEventListener('click',async ev=>{
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
   if(k==='resync')return resync()
-  if(k==='lab-delay')return act(k)
+  if(k==='lab-delay'||k==='lab-series')return act(k)
   if(k==='ignore'){
     const found=releases(state).find(v=>v.p.id===id)
     if(found&&await change(found.r,'ignore',found.r.ignore===found.p.tag?null:found.p.tag))hide()
@@ -446,7 +446,7 @@ document.addEventListener('click',async ev=>{
     if(await act('pc','',!state.pc))show('devices')
     return
   }
-  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!(state.prefs[id]??(['priority','confirmTransfer'].includes(id))))
+  if(k==='pref')return id==='cache'?act('pref',id,!state.prefs[id]):change(state.prefs,id,!(state.prefs[id]??(['priority','confirmTransfer','notifyFailure'].includes(id))))
   if(k==='color')return act('pref','color',id)
   if(k==='test'){
     const available=releases(state).filter(({p})=>!p.dismissed)
@@ -497,6 +497,10 @@ document.addEventListener('input',ev=>{
 })
 document.addEventListener('change',async ev=>{
   if(ev.target.id==='source'){alertSource=ev.target.value;render();return}
+  if(ev.target.id==='pushMode'){
+    if(!await change(state.prefs,'pushMode',ev.target.value))ev.target.value=state?.prefs.pushMode||'detailed'
+    return
+  }
   if(ev.target.dataset.hour&&!await act('pref',ev.target.dataset.hour,ev.target.value))ev.target.value=state?.prefs[ev.target.dataset.hour]||''
 })
 document.addEventListener('submit',async ev=>{
@@ -624,7 +628,17 @@ async function live(){
   setTimeout(live,1050)
 }
 if(location.hostname==='127.0.0.1')live()
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{})
+if('serviceWorker' in navigator){
+  let checked=Date.now()
+  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(reg=>{
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden&&Date.now()-checked>=3600000){
+        checked=Date.now()
+        reg.update().catch(()=>{})
+      }
+    })
+  }).catch(()=>{})
+}
 async function subscribe(){
   if(!state.vapid||!window.PushManager||!window.Notification||!navigator.serviceWorker){
     return message('Web Push indisponible · Vérifie l’installation et la configuration du relais.')

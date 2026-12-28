@@ -1,3 +1,4 @@
+import {presentation} from './notifications71.mjs'
 import {downloaded,desktop,seed,files} from './desktop.mjs'
 import {preview} from './public/versions.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
@@ -69,15 +70,19 @@ function validateSubscription(sub){
 }
 export async function transmit(sub,env,notification,send=fetch){
   const subscription=validateSubscription(sub)
-  const {release,unread,type,summary}=notification
-  const payload=await buildPushPayload({data:JSON.stringify({release,unread,type,summary}),options:{ttl:3600}},
+  const {release,unread,type,display,notice}=notification
+  const data=JSON.stringify({v:71,release,unread,type,display,event:notice})
+  need(new TextEncoder().encode(data).length<=3000,'Alerte trop longue')
+  const payload=await buildPushPayload({data,options:{ttl:3600}},
     subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
   const headers=new Headers(payload.headers)
+  if(notice)headers.set('Topic',hash(notice).slice(0,32))
   headers.set('Urgency',notification.high?'high':'normal')
   return (await send(subscription.endpoint,{...payload,headers,redirect:'manual',signal:AbortSignal.timeout(8000)})).status
 }
 export function collect(db,now){
   const {s}=db
+  s.notices=s.notices.filter(n=>!n.command||s.commands.some(c=>c.id===n.command))
   for(const n of s.notices){
     if(n.deferred||n.dispatched)continue
     n.dispatched=true
@@ -121,7 +126,7 @@ function syncSources(s,items,now){
     if(!r.localOrigin&&Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
     if(Array.isArray(item.translations))for(const t of item.translations.slice(0,100)){
       const p=r.releases.find(v=>v.id===t.id)
-      if(!p||p.summaryRevision===3||!Array.isArray(t.notes))continue
+      if(!p||p.summaryRevision>=3||p.aiStatus||!Array.isArray(t.notes))continue
       if(t.revision===2)p.summaryRevision=2
       if(!t.notes.length)continue
       need(t.notes.length<=10&&t.notes.every(g=>Array.isArray(g)&&g.length<=12&&g.every(v=>short(v,1300))))
@@ -140,7 +145,7 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   if(!Number.isFinite(at)||at>now+300000)return
   const archives=(data.assets||[]).filter(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name)).slice(0,12)
   const zip=archives[0]
-  const original=String(data.body||'').trim().slice(0,125000)
+  const original=String(data.body||'').slice(0,125000)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
     notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
   if(archives.length>1)p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
@@ -150,13 +155,15 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
     const changed=old.fingerprint&&old.fingerprint!==p.fingerprint
     const message=old.withdrawn?'Publication rétablie':old.beta&&!p.beta?'Version devenue stable':
       old.tag!==tag?'Version renommée':changed?'Fichiers mis à jour':''
-    const revision=old.detail?old.detail!==hash(p.original):old.original!==p.original
+    const revision=old.tag!==p.tag||(old.detail?old.detail!==hash(p.original):old.original!==p.original)
     if(!p.archives)delete old.archives
     Object.assign(old,{...p,read:old.read,notes:revision?[]:old.notes,withdrawn:false})
     if(!revision&&old.detail)old.original=''
     if(revision){
       delete old.detail
       delete old.aiStatus
+      delete old.preview71
+      delete old.aiRevision
       delete old.aiAfter
       delete old.translated
       delete old.summaryRevision
@@ -187,7 +194,7 @@ export function health(s,r,success,now){
   const label=success&&was>=3?'Suivi rétabli':r.failures===3?'Dépôt inaccessible':''
   if(label){
     activity(s,label+' · '+r.name,success?'check':'warning',now)
-    if(!r.mute)alert(s,null,label+' · '+r.name,now,'health')
+    if(!r.mute)alert(s,null,label+' · '+r.name,now,'health',undefined,{source:r.id,availability:success?'up':'down'})
   }
 }
 export function mergeFeed(s,r,items,now,db){
@@ -297,11 +304,12 @@ function report(s,x,now){
   need(Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=j.total&&Number.isFinite(x.speed)&&x.speed>=0)
   if(x.state==='done')need(x.verified===true&&x.bytes===j.total&&
     (j.zipOnly?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
+  const wasError=j.state==='error'
   Object.assign(j,{seq:x.seq,bytes:x.bytes,speed:x.speed,state:x.state,percent:x.bytes*100/j.total,
     extraction:Number.isFinite(x.extraction)?Math.max(0,Math.min(x.extraction,100)):0,
     verified:x.verified===true,extracted:x.state==='done'&&!j.zipOnly,removed:x.state==='done'&&x.removed===true,
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
-  if(j.state==='error'&&s.prefs.notifyFailure){
+  if(j.state==='error'&&!wasError&&s.prefs.notifyFailure!==false){
     activity(s,'Échec du transfert · '+find(s,j.release,false).r.name,'warning',now)
     alert(s,j.release,'Transfert interrompu',now,'failure')
   }
@@ -310,7 +318,7 @@ function report(s,x,now){
     if(Number.isSafeInteger(x.completedAt)&&x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
     downloaded(s,j,true)
     activity(s,(j.zipOnly?'ZIP vérifié · ':'Extraction terminée · ')+find(s,j.release,false).r.name,'check',now)
-    alert(s,j.release,j.zipOnly?'ZIP vérifié':'Téléchargement et extraction terminés',now,j.zipOnly?'zip':'transfer')
+    alert(s,j.release,j.zipOnly?'ZIP vérifié':'Téléchargement et extraction terminés',now,j.zipOnly?'zip':'transfer',undefined,{bytes:j.total})
   }
 }
 function selection(p,c){
@@ -408,7 +416,7 @@ function note(s,target){
   const found=find(s,target)
   need(found&&!found.p.withdrawn,'Publication indisponible',404)
   const {p}=found
-  return {id:p.id,detail:p.detail,original:p.original,notes:p.notes}
+  return {id:p.id,tag:p.tag,detail:p.detail,original:p.original,notes:p.notes,aiStatus:p.aiStatus,aiRevision:p.aiRevision}
 }
 export function route(db,{path,body:b,session,auth},env,now){
   const {s}=db
@@ -441,12 +449,35 @@ export function route(db,{path,body:b,session,auth},env,now){
       if(b.kind==='add')s.repos[0].approved=false
       return {message}
     }
+    if(b.op==='lab-reference'){
+      need(env.LAB71==='isolated'&&env.AI,'Recette seulement',403)
+      const r=s.repos.find(r=>r.active&&key(r)==='demo/azur')
+      need(r&&r.approved&&typeof b.body==='string'&&b.body.length>0&&b.body.length<16000&&
+        typeof b.tag==='string'&&slug.test(b.tag)&&Number.isFinite(Date.parse(b.at))&&Date.parse(b.at)<=now)
+      // Ces fiches du laboratoire sont dépourvues de fichier et de commande PC.
+      const was=r.scanned
+      r.scanned=false
+      try{
+        for(const [id,tag,body,beta] of [[710001,b.tag,b.body,false],[710002,'v3.0.0-beta1','Préversion de démonstration.',true]]){
+          const at=beta?new Date(now).toISOString():b.at
+          recordRelease(s,r,{id,tag_name:tag,body,prerelease:beta,published_at:at,assets:[]},now,true)
+          const p=find(s,'gh-'+id)?.p
+          need(p)
+          p.labOnly=true
+          if(!beta&&typeof b.previous==='string'&&slug.test(b.previous))p.labPrevious=b.previous
+        }
+      }finally{r.scanned=was}
+      r.releases.sort((a,b)=>b.at-a.at)
+      r.tag=r.releases[0].tag
+      db.labBytes=Number.isSafeInteger(b.bytes)&&b.bytes>0&&b.bytes<=1073741824?b.bytes:0
+      return {labReference:true}
+    }
     if(b.op==='lab-translation'){
       need(env.LAB71==='isolated'&&env.AI,'Recette seulement',403)
       return {demoText:true}
     }
     if(b.op==='status'){
-      return {ai:db.ai,labResult:db.labResult,scanUsage:db.scanUsage,devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
+      return {ai:db.ai,aiConfigured:!!env.AI,translations:db.translationQueue?.length||0,labResult:db.labResult,scanUsage:db.scanUsage,devices:db.devices.length,subscriptions:db.devices.filter(d=>d.subscription).length,
         online:s.pc,seen:s.seen,queue:s.commands.length,transfers:s.jobs.length,push:db.out.length,
         tracked:s.repos.filter(r=>r.active).length,stars:s.repos.filter(r=>r.active&&r.star).length,
         monitor:s.monitor,last:s.last,next:s.next,githubConfigured:!!env.V7_PUBLIC_GITHUB_READ,
@@ -558,9 +589,18 @@ export function route(db,{path,body:b,session,auth},env,now){
       ;(db.provenance??={})[s.repos[0].id]=dev.id
       return {message}
     }
+    case 'lab-series':{
+      need(env.LAB71==='isolated'&&dev.subscription&&s.prefs.alerts,'Recette avec Web Push requise',403)
+      need(!db.labSeries&&!db.labTrial&&(!dev.testAt||now-dev.testAt>=120000),'Test déjà demandé',409)
+      const ref=find(s,'gh-710001')?.p
+      need(ref?.labOnly&&ref.aiStatus==='ready'&&find(s,'gh-710002')?.p.labOnly,'Traduction de référence en préparation',409)
+      dev.testAt=now
+      db.labSeries={due:now+25000,device:dev.id,index:0}
+      return {message:'Quatre essais dans 25 s · verrouille ton iPhone'}
+    }
     case 'lab-delay':{
       need(env.LAB71==='isolated'&&dev.subscription&&s.prefs.alerts,'Recette avec Web Push requise',403)
-      need(!db.labTrial&&(!dev.testAt||now-dev.testAt>=60000),'Test déjà demandé',409)
+      need(!db.labTrial&&!db.labSeries&&(!dev.testAt||now-dev.testAt>=60000),'Test déjà demandé',409)
       const r=s.repos.find(r=>r.active&&key(r)==='demo/azur')
       need(r&&r.approved&&r.releases.some(v=>v.id==='gh-803'&&v.file&&!v.withdrawn))
       dev.testAt=now
@@ -634,7 +674,10 @@ export async function dispatchPush(db,env,now,send=fetch){
   const dev=db.devices.find(d=>d.id===item.device)
   let status=0
   if(dev?.subscription){
-    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),type:item.type,high:item.high,summary:item.summary},send)}catch{}
+    const notice=db.s.notices.find(n=>n.id===item.notice)||item
+    const display=presentation(db.s,notice)
+    try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),
+      type:item.type,high:item.high,notice:item.notice,display},send)}catch{}
   }
   if(dev)dev.delivery={at:now,type:item.type,status:status>=200&&status<300?'accepted':
     [404,410].includes(status)?'expired':item.tries>=3?'failed':'retry'}

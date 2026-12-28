@@ -342,7 +342,7 @@ test('Expiration ou révocation de la session connectée • aucun ordre ni envo
     t.act('test','gh-101')
     const now=t.db().devices[0].until-30000
     collect(t.db(),now)
-    assert.equal(t.db().out.length,1)
+    assert.deepEqual(t.db().out.map(n=>n.type).sort(),['pending','test'])
     assert.equal(t.db().s.commands.length,1)
     if(revoke)t.act('revoke',t.state().devices[0].id)
     else t.advance(30000)

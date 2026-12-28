@@ -1,8 +1,8 @@
-const cache='tracker-shell-v71c'
+const cache='tracker-shell-v71d'
 const assets=['/','/style.css','/app.js','/art.js','/ui.js','/versions.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
-  await shell.addAll(assets)
+  await shell.addAll(assets.map(path=>new Request(new URL(path,self.location.origin),{cache:'reload'})))
   await self.skipWaiting()
 })()))
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
@@ -30,13 +30,20 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   const release=valid(data?.release)?data.release:null
   const badge=Number.isSafeInteger(data?.unread)&&data.unread>=0?data.unread:null
   const expiry=/^expiry-(30|7|1|0)$/.exec(data?.type||'')
-  const type=expiry?'expiry':['digest','test','health','withdrawn','failure','zip','transfer','reminder'].includes(data?.type)?data.type:'release'
+  const type=expiry?'expiry':['digest','test','health','down','up','withdrawn','failure','zip','transfer','reminder','pending','extracted'].includes(data?.type)?data.type:'release'
   const summary=/^\d+ publication\(s\) en 24 h · \d+ non lue\(s\)$/.test(data?.summary)?data.summary:'Ton récapitulatif est disponible.'
   const body={digest:summary,expiry:expiry?.[1]==='0'?'Accès GitHub expiré. Consulte les réglages.':'Renouvellement GitHub · J−'+expiry?.[1]+'. Consulte les réglages.',
     test:'Touche pour ouvrir la fiche de la publication.',health:'Changement de disponibilité du suivi.',withdrawn:'Une publication a été retirée.',failure:'Transfert interrompu. Consulte les transferts pour réessayer.',zip:'ZIP téléchargé et vérifié sur le PC.',transfer:'Téléchargement et extraction terminés sur le PC.',
     reminder:'Rappel de publication disponible.',release:'Une nouvelle alerte est disponible.'}[type]
-  await self.registration.showNotification(type==='test'?'[TEST V7] Release Tracker':'Release Tracker',{
-    body,icon:'/192.png',tag:type+'-'+(release||'inbox'),data:{release,expiry:!!expiry}
+  const display=data?.v===71?data.display:null
+  const validText=(s,max)=>typeof s==='string'&&s.trim()&&s.length<=max&&!/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s)
+  const rich=validText(display?.title,156)&&!display.title.includes('\n')&&validText(display.body,420)
+  const title=rich?display.title:type==='test'?'[TEST V7] Release Tracker':'Release Tracker'
+  // Seul un identifiant interne est navigable. Aucune URL du message n’est ouverte.
+  const key=valid(data?.event)?data.event:(release||'inbox')
+  await self.registration.showNotification(title,{
+    body:rich?display.body:(body||'Une nouvelle alerte est disponible.'),icon:'/192.png',
+    tag:type+'-'+(release||key),renotify:false,data:{release,expiry:!!expiry}
   })
   if(badge!==null)try{await self.navigator.setAppBadge?.(badge)}catch{}
 })()))

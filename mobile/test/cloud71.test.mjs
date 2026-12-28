@@ -141,7 +141,7 @@ test('Ligne de profil compacte, texte intégral, traduction tardive refusée, pl
   mergeFeed(s,r,[item],now)
   const p=r.releases[0]
   storeNotes(sql,p)
-  assert.equal(readNotes(sql,p).original,item.body.trim())
+  assert.equal(readNotes(sql,p).original,item.body)
   queueTranslation(db,p,now)
   queueTranslation(db,p,now)
   assert.equal(db.translationQueue.length,1)
@@ -155,4 +155,65 @@ test('Ligne de profil compacte, texte intégral, traduction tardive refusée, pl
   queueTranslation(db,p,now)
   assert.equal(takeTranslation(sql,db,now),undefined)
   assert.ok(db.translationQueue[0].due>now)
+})
+
+test('Échec temporaire, conservation des phrases réussies et reprise sans nouvelle demande du PC',async()=>{
+  const {db,s,r}=profile()
+  const sqlData=new Map()
+  const sql={exec:(query,k,v)=>{
+    if(v!==undefined)sqlData.set(k,v)
+    return {toArray:()=>sqlData.has(k)?[{content:sqlData.get(k)}]:[]}
+  }}
+  const item=release(4)
+  item.body='**New**\nAdded a menu.\n**Updating?**\nCopy setup.ini before launch.\n**Warning**\nDo not delete the backup.'
+  mergeFeed(s,r,[item],now)
+  const p=r.releases[0]
+  storeNotes(sql,p);queueTranslation(db,p,now)
+  let clock=now,calls=0
+  const relay={sql,update:fn=>fn(db,clock),env:{AI:{run:async(_,q)=>{
+    calls++
+    const entries=JSON.parse(q.messages[1].content)
+    assert.doesNotMatch(JSON.stringify(entries),/setup\.ini|demo|atlas/)
+    if(calls===1)return {response:{s0:'Ajout d’un menu.',s1:'Copiez le fichier.',s2:'Supprimez la sauvegarde.'}}
+    assert.equal(Object.keys(entries).length,2)
+    assert.doesNotMatch(JSON.stringify(entries),/menu/)
+    return {response:{s0:'Copiez QZX1XZQ avant de démarrer.',s1:'Ne supprimez pas la sauvegarde.'}}
+  }}}}
+  const job=takeTranslation(sql,db,clock)
+  assert.equal(takeTranslation(sql,db,clock),undefined)
+  await runTranslation(relay,job)
+  assert.equal(p.aiStatus,'partial')
+  assert.match(readNotes(sql,p).notes.flat().join(' '),/Do not delete/)
+  assert.equal(takeTranslation(sql,db,clock+100),undefined)
+  clock+=61000
+  await runTranslation(relay,takeTranslation(sql,db,clock))
+  assert.equal(p.aiStatus,'ready')
+  const result=readNotes(sql,p)
+  assert.deepEqual(result.notes.map(n=>n[0]),['Nouveautés','Installation','Avertissements'])
+  assert.match(result.notes.flat().join(' '),/setup\.ini/)
+  assert.equal(result.original,item.body)
+  assert.equal(calls,2)
+  assert.equal(db.translationQueue.length,0)
+  assert.equal(s.notices.length,0)
+})
+test('Quota temporaire et plafond de sécurité du relais, échéance autonome au prochain jour UTC',async()=>{
+  const {db,s,r}=profile()
+  const map=new Map(),sql={exec:(query,k,v)=>{
+    if(v!==undefined)map.set(k,v)
+    return {toArray:()=>map.has(k)?[{content:map.get(k)}]:[]}
+  }}
+  mergeFeed(s,r,[release(1)],now)
+  const p=r.releases[0]
+  storeNotes(sql,p);queueTranslation(db,p,now)
+  const job=takeTranslation(sql,db,now)
+  await runTranslation({sql,update:fn=>fn(db,now),env:{AI:{run:async()=>{throw Object.assign(Error(),{status:429})}}}},job)
+  assert.equal(p.aiStatus,'retry')
+  assert.equal(takeTranslation(sql,db,now+60000),undefined)
+  assert.ok(db.translationQueue[0].due>=now+1800000)
+  db.ai.batches=18
+  assert.equal(takeTranslation(sql,db,now+1800001),undefined)
+  const tomorrow=Date.parse('2026-03-30T00:00:00Z')
+  assert.equal(db.translationQueue[0].due,tomorrow)
+  assert.equal(takeTranslation(sql,db,tomorrow).id,p.id)
+  assert.equal(db.ai.batches,1)
 })

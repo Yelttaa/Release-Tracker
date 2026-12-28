@@ -77,7 +77,7 @@ export class PrivateRelay extends DurableObject{
   }
   schedule(db){
     const next=Math.max(Date.now()+250,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due),
-      db.s.digestDue||Infinity,db.translationQueue?.[0]?.due||Infinity,db.labTrial?.due||Infinity,
+      db.s.digestDue||Infinity,Math.max(db.aiBusy||0,Math.min(...(db.translationQueue||[]).map(x=>x.due))),db.labTrial?.due||Infinity,db.labSeries?.due||Infinity,
       db.s.notices.some(n=>n.deferred)?Math.floor(Date.now()/60000)*60000+60000:Infinity))
     // Un lecteur fréquent ne doit jamais repousser l’alarme qui livre une notification.
     if(!Number.isFinite(next)||this.alarmAt&&this.alarmAt<=next)return
@@ -89,6 +89,16 @@ export class PrivateRelay extends DurableObject{
     // Le réseau reste en dehors de la mutation. Une réservation bornée évite deux envois concurrents.
     const batch=this.update((db,now)=>{
       advance(db,now)
+      if(this.env.LAB71==='isolated'&&db.labSeries?.due<=now){
+        const {index,device}=db.labSeries
+        const type=['release','release','transfer','failure'][index]
+        const id=index===1?'gh-710002':'gh-710001'
+        if(db.s.prefs.alerts&&find(db.s,id)?.p.labOnly&&db.devices.some(d=>d.id===device&&d.subscription)){
+          alert(db.s,id,'[TEST V7] Simulation sur écran verrouillé',now,type,device,{trial:true,bytes:db.labBytes})
+          if(index<3)db.labSeries={due:now+15000,index:index+1,device}
+          else delete db.labSeries
+        }else delete db.labSeries
+      }
       if(this.env.LAB71==='isolated'&&db.labTrial?.due<=now){
         const {id,device}=db.labTrial
         delete db.labTrial
@@ -104,7 +114,15 @@ export class PrivateRelay extends DurableObject{
         const job=takeTranslation(this.sql,db,now)
         return job?{translation:job}:null
       }
+      const item=find(db.s,entry.release)
+      let translation
+      if(this.env.AI&&entry.type==='release'&&item?.p.detail&&!item.p.translated&&item.r.translate!==false&&
+        (!db.s.prefs.pushMode||db.s.prefs.pushMode==='detailed')){
+        queueTranslation(db,item.p,now,true)
+        translation=takeTranslation(this.sql,db,now,item.p.id)
+      }
       const copy=structuredClone(db)
+      if(translation)copy.previewJob=translation
       entry.due=now+60000
       copy.out=[copy.out.find(x=>x.id===entry.id)]
       return copy
@@ -112,6 +130,23 @@ export class PrivateRelay extends DurableObject{
     if(!batch)return
     if(batch.translation)return runTranslation(this,batch.translation)
     const {id,device,notice}=batch.out[0]
+    if(batch.previewJob){
+      // L’alerte n’attend jamais plus de 1,5 s pour son aperçu. L’alarme
+      // reprend le travail réservé si le processus s'interrompt.
+      const work=runTranslation(this,batch.previewJob).catch(()=>{})
+      this.ctx.waitUntil(work)
+      await Promise.race([work,new Promise(resolve=>setTimeout(resolve,1500))])
+      const current=this.update(db=>{
+        const item=db.out.find(x=>x.id===id)
+        if(!item||!db.devices.find(d=>d.id===device)?.subscription)return
+        const src=find(db.s,item.release)
+        return {mode:db.s.prefs.pushMode,preview:src?.r.translate===false?'':src?.p.preview71}
+      })
+      if(!current)return
+      batch.s.prefs.pushMode=current.mode
+      const copy=find(batch.s,batch.out[0].release)
+      if(copy)copy.p.preview71=current.preview
+    }
     const endpoint=batch.devices.find(d=>d.id===device)?.subscription?.endpoint
     await dispatchPush(batch,this.env,Date.now())
     const respondedAt=Date.now()
@@ -205,9 +240,10 @@ export class PrivateRelay extends DurableObject{
       }
       db.scanUsage={at:now,requests,avatars,unchanged:results.filter(x=>!x.data).length,active:repos.length}
       for(const r of s.repos.filter(r=>r.active)){
-        for(const [index,p] of r.releases.entries()){
+        for(const p of r.releases){
           if(p.original)storeNotes(this.sql,p)
-          if(this.env.AI&&r.translate!==false&&(index===0||p.detected>now-86400000)&&!p.translated)queueTranslation(db,p,now)
+          if(this.env.AI&&r.translate!==false&&(!p.translated||p.aiStatus==='partial'||p.aiStatus==='retry'))
+            queueTranslation(db,p,now,p.detected===now)
         }
       }
       db.scanning=0
@@ -230,6 +266,16 @@ export class PrivateRelay extends DurableObject{
           append(this.sql,events)
           return {received:events.length}
         }
+        if(this.env.LAB71==='isolated'&&answer.labReference){
+          const {p}=find(db.s,'gh-710001')
+          if(p.summaryRevision!==5||p.original){
+            db.translationQueue=(db.translationQueue||[]).filter(x=>x.id!==p.id)
+            delete p.aiAfter
+          }
+          storeNotes(this.sql,p)
+          queueTranslation(db,p,now,true)
+          return {queued:true,offline:!db.s.pc}
+        }
         if(data.path==='/api/pc'&&data.body.op==='lab-translation'&&answer.demoText){
           const {p}=find(db.s,'gh-803')||{}
           need(p&&this.env.LAB71==='isolated'&&this.env.AI,'Essai indisponible',409)
@@ -247,19 +293,12 @@ export class PrivateRelay extends DurableObject{
         }
         if(data.path==='/api/notes'||data.body?.op==='desktop-notes'&&data.path==='/api/pc'){
           const {r,p}=find(db.s,answer.id)
-          if(this.env.AI&&r.translate!==false)queueTranslation(db,p,now)
+          if(this.env.AI&&r.translate!==false)queueTranslation(db,p,now,true)
           return readNotes(this.sql,answer)
         }
         if(data.path==='/api/pc'&&data.body.op==='poll'&&answer.sources){
-          // Windows ne prend le relais qu'en cas d'échec du nuage.
-          for(const row of answer.sources){
-            if(row.pending.length)continue
-            const r=db.s.repos.find(x=>(x.owner+'/'+x.slug).toLowerCase()===row.repo)
-            if(r?.active&&r.approved&&r.translate!==false){
-              const p=r.releases.find(x=>x.detail&&!x.withdrawn&&(!this.env.AI||x.aiStatus==='original')&&!x.summaryRevision)
-              if(p)row.pending=[{id:p.id,tag:p.tag,original:readNotes(this.sql,p).original.slice(0,5000)}]
-            }
-          }
+          // La traduction est autonome. Aucun transfert des notes vers Windows pour inférence.
+          for(const row of answer.sources)row.pending=[]
         }
         return answer
       })
