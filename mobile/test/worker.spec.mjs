@@ -7,13 +7,13 @@ import {generateVAPIDKeys} from 'web-push'
 import {chromium} from 'playwright'
 import {hash} from '../connected.mjs'
 
-async function isolatedWorker(t,network,bindings={}){
+async function isolatedWorker(t,network,bindings={},fixture=''){
   const origin='https://tracker.example.invalid'
   const token=randomBytes(32).toString('base64url')
   const keys=generateVAPIDKeys()
   const mf=new Miniflare({workers:[{config:{
     name:'relay',compatibilityDate:'2026-03-01',compatibilityFlags:['nodejs_compat'],
-    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:network+readFileSync('.local/build/worker.js','utf8')}}},
+    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:network+readFileSync('.local/build/worker.js','utf8')+fixture}}},
     exports:{PrivateRelay:{type:'durable-object',storage:'sqlite'}},
     env:{...bindings,RELAY:{type:'durable-object',worker:'relay',exportName:'PrivateRelay'},
       VAPID_PUBLIC:{type:'text',value:keys.publicKey},VAPID_PRIVATE:{type:'text',value:keys.privateKey},
@@ -27,6 +27,47 @@ async function isolatedWorker(t,network,bindings={}){
   const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
   return {mf,origin,call,sign,pc}
 }
+
+test('Migration V7 déjà initialisée • copie privée unique et écriture atomique',async t=>{
+  // Dans le Worker local seulement, reproduire la ligne SQLite de V7 Mobile
+  // et interrompre la première écriture du nouveau format.
+  const fixture=String.raw`
+    const originalUpdate=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      const read=id=>this.sql.exec('SELECT body FROM profile WHERE id=?',id).toArray()[0]?.body
+      if(!this.seeded){
+        this.seeded=true
+        originalUpdate.call(this,db=>{db.s.activity=[]})
+        const old=JSON.parse(read(1))
+        delete old.history71
+        old.downloadHistoryV1=true
+        old.s.activity=[{at:12345,text:'Test de reprise',icon:'box'}]
+        old.s.prefs.color='menthe'
+        const raw=JSON.stringify(old)
+        this.sql.exec('UPDATE profile SET body=? WHERE id=1',raw)
+        this.sql.exec('DELETE FROM history71')
+        const {repos,jobs,activity,prefs,notices,last,next}=old.s
+        this.expected=JSON.stringify({repos,jobs,activity,prefs,notices,last,next})
+        this.sql.exec("CREATE TRIGGER stop71 BEFORE INSERT ON profile WHEN NEW.id=1 BEGIN SELECT RAISE(ABORT,'arrêt simulé'); END")
+        let failed=false
+        try{originalUpdate.call(this,db=>{db.s.prefs.color='bleu'})}catch{failed=true}
+        this.sql.exec('DROP TRIGGER stop71')
+        if(!failed||read(1)!==raw||read(2)||this.sql.exec('SELECT k FROM history71').toArray().length)
+          throw new Error('Conversion interrompue non atomique')
+        originalUpdate.call(this,db=>{db.s.prefs.color='bleu'})
+      }
+      const result=originalUpdate.call(this,fn)
+      if(read(2)!==this.expected||!JSON.parse(read(1)).history71)
+        throw new Error('Copie absente ou remplacée')
+      return result
+    }
+  `
+  const {pc}=await isolatedWorker(t,'',{},fixture)
+  assert.equal((await pc({op:'status'})).status,200)
+  const history=await pc({op:'desktop-history'})
+  assert.equal(history.status,200)
+  assert.equal((await history.json()).events.filter(e=>e.at===12345).length,1)
+})
 
 test('Worker SQLite local • fermeture par défaut et appairage concurrent à usage unique',async t=>{
   // Le module de test intercepte toutes les sorties. Aucun accès au réseau réel.

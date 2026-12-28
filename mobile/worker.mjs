@@ -36,14 +36,10 @@ export class PrivateRelay extends DurableObject{
     const prior=rows.map(row=>row.body).join('')
     const db=prior?JSON.parse(prior):initial(now)
     const previous=db.history71?db.s.activity[0]:null
-    const migrate=prior&&!db.downloadHistoryV1
+    // V7 Mobile peut déjà avoir repris les téléchargements. Seul history71
+    // indique que le format Unified est en place.
+    const migrate=prior&&!db.history71
     const result=fn(db,now)
-    if(migrate&&db.downloadHistoryV1){
-      // Conserver les données antérieures sans copier les accès ou les commandes rejouables.
-      const {repos,jobs,activity,prefs,notices,last,next}=JSON.parse(prior).s
-      this.sql.exec('INSERT OR IGNORE INTO profile(id,body) VALUES(2,?)',
-        JSON.stringify({repos,jobs,activity,prefs,notices,last,next}))
-    }
     digest(db.s,now)
     const count=previous?db.s.activity.indexOf(previous):-1
     const fresh=db.s.activity.slice(0,count<0?undefined:count)
@@ -52,10 +48,18 @@ export class PrivateRelay extends DurableObject{
     collect(db,now)
     const body=JSON.stringify(db)
     need(new TextEncoder().encode(body).length<8000000,'Profil plein',507)
-    append(this.sql,fresh)
-    if(body!==prior){
-      // La copie de migration (ligne 2) reste intacte. Aucune ligne ne dépasse 1,5 Mo.
+    if(body!==prior||fresh.length){
+      // La copie, la reprise des événements et le nouveau profil sont indivisibles.
       this.ctx.storage.transactionSync(()=>{
+        if(migrate){
+          // Exclure les accès, les appareils et la file de commandes de la copie.
+          const {repos,jobs,activity,prefs,notices,last,next}=JSON.parse(prior).s
+          this.sql.exec('INSERT OR IGNORE INTO profile(id,body) VALUES(2,?)',
+            JSON.stringify({repos,jobs,activity,prefs,notices,last,next}))
+        }
+        append(this.sql,fresh)
+        if(body===prior)return
+        // La ligne 2 reste intacte. Aucune ligne ne dépasse 1,5 Mo.
         let i=0,part=0
         while(i<body.length){
           let stop=Math.min(i+480000,body.length)
