@@ -252,3 +252,14 @@ body.typing dialog{max-height:calc(var(--visible,100dvh) - env(safe-area-inset-t
 .lockMode{flex-wrap:wrap;row-gap:7px}
 .lockMode select{min-width:0;max-width:100%;margin-left:auto;background:#202529;color:var(--accent,#66e2c1);border:1px solid #34393e;border-radius:12px;padding:8px;font-size:15px}
 @media(max-width:370px){.lockMode select{width:100%;font-size:16px}}
+
+.assets{margin:18px 0 8px;min-width:0;padding:0;border:0}
+.assets legend{padding:0;font-size:15px;font-weight:650}
+.assets .file{margin:7px 0;cursor:pointer;min-height:54px;border:1px solid transparent}
+.assets .file:has(:checked){background:color-mix(in srgb,var(--a) 10%,#101418);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
+.assets input[type=checkbox]{width:21px;height:21px;min-height:21px;flex:none;padding:0;accent-color:var(--a);margin:0}
+.file .grow,.job .sub{overflow-wrap:anywhere;white-space:normal}
+.asset-kind{color:var(--a);background:color-mix(in srgb,var(--a) 12%,transparent);font-size:11px;letter-spacing:.03em;font-weight:700;padding:5px 7px;border-radius:7px}
+.asset-size{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap;font-size:13px}
+.asset-state{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--sub)}
+.asset-state .row{font-size:13px;color:var(--a);width:auto}

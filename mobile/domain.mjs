@@ -1,3 +1,4 @@
+import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
 import sample from './sample.json' with {type:'json'}
 // Machine d’états du banc local. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
@@ -41,15 +42,17 @@ function check(s,now){
 }
 const actions=['open','download','pause','resume','cancel','folder','retry']
 const finished=j=>['done','cancelled','error'].includes(j.state)
-export function can(s,kind,target,repeat=false) {
+export function can(s,kind,target,repeat=false,asset) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
     if(!item||item.p.labOnly||item.p.withdrawn||kind==='open'&&item.r.downloadOnly||item.r.approved===false||item.r.ignore===item.p.tag)return false
-    return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
-      !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'&&!(repeat&&j.state==='done')))
+    if(kind==='open')return true
+    const a=filesFor(item.p).find(x=>x.asset===(asset??item.p.asset))
+    return !!a&&allowedName(a.file)&&a.size>0&&a.size<=1024&&
+      !s.jobs.some(j=>j.release===target&&matchAsset(j,a)&&j.state!=='cancelled'&&!(repeat&&j.state==='done'))
   }
   const j=s.jobs.find(job=>job.id===target)
-  if(kind==='folder')return j?.state==='done'&&(!!j.extracted||!!j.zipOnly&&!!j.verified)
+  if(kind==='folder')return j?.state==='done'&&(!!j.extracted||(!!j.zipOnly||!!j.fileOnly)&&!!j.verified)
   if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)
   if(!j||finished(j))return false
   if(kind==='pause')return ['queued','running'].includes(j.state)
@@ -66,12 +69,16 @@ function consume(s,now){
     if(cmd.expires<=now){activity(s,'Commande expirée','clock',now);continue}
     if(!s.pc)continue
     const {kind,target}=cmd
-    if(!can(s,kind,target,cmd.repeat)){activity(s,'Commande devenue sans objet','mute',now);continue}
+    if(!can(s,kind,target,cmd.repeat,cmd.asset)){activity(s,'Commande devenue sans objet','mute',now);continue}
     if(kind==='open')activity(s,'Ouverture simulée sur le PC','pc',now)
     else if(kind==='folder')activity(s,'Ouverture simulée du dossier','pc',now)
     else if(kind==='download'){
-      s.jobs.unshift({id:cmd.id,release:target,zipOnly:!!(find(s,target).r.zipOnly??s.prefs.zipOnly),state:'queued',percent:0,at:now,order:nextOrder(s)})
-      activity(s,'Archive ajoutée à la file','download',now)
+      const {r,p}=find(s,target)
+      const a=filesFor(p).find(x=>x.asset===(cmd.asset??p.asset))
+      const fileOnly=!isArchive(a.file)
+      s.jobs.unshift({id:cmd.id,release:target,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),fileOnly,
+        zipOnly:!fileOnly&&!!(r.zipOnly??s.prefs.zipOnly),state:'queued',percent:0,at:now,order:nextOrder(s)})
+      activity(s,'Fichier ajouté à la file','download',now)
     }else{
       const j=s.jobs.find(v=>v.id===target)
       if(kind==='retry'){j.percent=0;delete j.error}
@@ -94,17 +101,18 @@ function progress(s,now) {
   const {p,r}=find(s,j.release,false)
   const elapsed=Math.max(0,now-j.at)
   if(j.state==='running'&&elapsed>=250){
-    j.percent=Math.min(100,j.percent+elapsed/1000*3.2/p.size*100)
+    j.percent=Math.min(100,j.percent+elapsed/1000*3.2/(j.total/1048576||p.size)*100)
     j.at=now
     if(j.percent===100)j.state='checking'
   }else if(j.state==='checking'&&elapsed>=1600){
     j.verified=true
     j.at=now
-    if(j.zipOnly){
+    if(j.zipOnly||j.fileOnly){
       Object.assign(j,{state:'done',extracted:false,removed:false,count:0})
       Object.assign(r,{downloaded:p.tag,downloadedAt:now,downloadedRelease:p.id,extracted:false})
-      activity(s,r.name+' '+p.tag+' · ZIP vérifié','check',now)
-      alert(s,p.id,'ZIP vérifié',now,'zip')
+      const label=format(j.file||p.file)+' vérifié'
+      activity(s,r.name+' '+p.tag+' · '+label,'check',now)
+      alert(s,p.id,label,now,'zip',undefined,{format:format(j.file||p.file),bytes:j.total})
     }else j.state='extracting'
   }else if(j.state==='extracting'&&elapsed<3000){
     j.extraction=elapsed/30
@@ -175,7 +183,7 @@ export function ingest(s,record,now){
   if(find(s,record.id,false)||r.releases.some(v=>v.tag===record.tag))return false
   need(/^[a-zA-Z0-9_-]{1,60}$/.test(record.id)&&/^v?[0-9]+(?:[.][0-9]+){1,3}$/.test(record.tag))
   need(Array.isArray(record.notes)&&record.notes.every(g=>Array.isArray(g)&&g.every(line=>typeof line==='string'&&line.length<=1200)))
-  need(!record.file||(/^[a-z0-9_.-]+[.]zip$/i.test(record.file)&&record.size>0&&record.size<=1024))
+  need(!record.file||(allowedName(record.file)&&record.size>0&&record.size<=1024))
   const {id,tag,notes,file,size,beta,original}=record
   r.releases.unshift({id,tag,notes,file,size,beta,original,at:now,read:false})
   r.tag=tag
@@ -184,11 +192,27 @@ export function ingest(s,record,now){
   return true
 }
 
-function selected(s,target,value){
-  if(value==null)return {}
-  const p=find(s,target)?.p
-  need(Number.isSafeInteger(value)&&p?.archives?.some(a=>a.asset===value),'Archive indisponible',409)
-  return {asset:value}
+function enqueueDownloads(s,target,value,device,now,repeat){
+  const found=find(s,target)
+  need(found,'Publication indisponible',409)
+  const p=found.p, choices=filesFor(p)
+  const ids=value==null?[p.asset]:Array.isArray(value)?value:[value]
+  need(ids.length>0&&ids.length<=50&&new Set(ids).size===ids.length&&s.commands.length+ids.length<=50,
+    'Sélection vide, dupliquée ou file pleine',409)
+  // Valider tout le lot avant la première mutation. Figer les identifiants même pour un fichier unique.
+  const commands=ids.map(asset=>{
+    need(Number.isSafeInteger(asset)||(!s.live&&asset==null&&value==null),'Fichier indisponible',409)
+    const a=choices.find(x=>x.asset===asset)
+    need(a&&can(s,'download',target,repeat,asset)&&
+      !s.commands.some(c=>c.kind==='download'&&c.target===target&&matchAsset(c,a)),
+      'Fichier indisponible, déjà demandé ou en attente',409)
+    if(repeat)need(s.jobs.some(j=>j.release===target&&matchAsset(j,a)&&j.state==='done'),'Copie indisponible',409)
+    return {id:id(),device,kind:'download',target,asset,file:a.file,repeat,expires:now+21600000}
+  })
+  s.commands.push(...commands)
+  if(!s.live){consume(s,now);progress(s,now)}
+  else if(!s.pc&&device!=='pc')alert(s,target,'Commande en attente du PC',now,'pending',device,{command:commands[0].id})
+  return repeat?'Nouvelle copie demandée':s.pc?'Téléchargement demandé':'Commande en attente du PC'
 }
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
@@ -216,23 +240,13 @@ export function act(s,{kind,target,value},device,now){
     r[field]=next
     return
   }
-  if(kind==='again'){
-    const found=find(s,target)
-    const old=s.jobs.filter(j=>j.release===target&&j.state!=='cancelled')
-    need(found&&!found.p.withdrawn&&found.r.approved!==false&&found.p.file&&old.some(j=>j.state==='done')&&
-      old.every(j=>j.state==='done')&&!s.commands.some(c=>c.kind==='download'&&c.target===target)&&s.commands.length<50,
-      'Archive indisponible ou déjà demandée',409)
-    s.commands.push({id:id(),device,kind:'download',target,...selected(s,target,value),repeat:true,expires:now+21600000})
-    if(!s.live)consume(s,now)
-    else if(!s.pc&&device!=='pc')alert(s,target,'Commande en attente du PC',now,'pending',device,{command:s.commands.at(-1).id})
-    return 'Nouvelle copie demandée'
-  }
+  if(kind==='again'||kind==='download')return enqueueDownloads(s,target,value,device,now,kind==='again')
   if(actions.includes(kind)){
-    need(can(s,kind,target),'Action indisponible ou archive déjà demandée',409)
+    need(can(s,kind,target),'Action indisponible',409)
     need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
     need(s.commands.length<50,'File de commandes pleine',409)
-    s.commands.push({id:id(),device,kind,target,...(kind==='download'?selected(s,target,value):{}),expires:now+21600000})
-    if(s.live&&!s.pc&&device!=='pc'&&['open','download'].includes(kind))
+    s.commands.push({id:id(),device,kind,target,expires:now+21600000})
+    if(s.live&&!s.pc&&device!=='pc'&&kind==='open')
       alert(s,target,'Commande en attente du PC',now,'pending',device,{command:s.commands.at(-1).id})
     if(s.live)return s.pc?'Commande transmise au relais':'Commande en attente du PC'
     consume(s,now)

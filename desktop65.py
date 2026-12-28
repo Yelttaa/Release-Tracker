@@ -1017,17 +1017,18 @@ class Window(QMainWindow):
         for key,label,fn in [
             ("open","Ouvrir sur GitHub",lambda:self.open_url(url)),
             ("repos","Voir la dernière publication",lambda:self.detail(row)),
-            ("down","Télécharger le ZIP",lambda:self.queue_rows([row])),
+            ("down","Télécharger" if getattr(self,"unified",False) else "Télécharger le ZIP",lambda:self.queue_rows([row])),
             ("copy","Copier le lien",lambda:QApplication.clipboard().setText(url)),
             ("star","Retirer des favoris" if star else "Ajouter aux favoris",lambda:self.edit([row],"star2")),
             ("tag","Nom et catégorie",lambda:self.customize(row)),
-            ("box","Extraction des ZIP",lambda:self.archive_settings(row)),
+            ("box","Gestion des fichiers" if getattr(self,"unified",False) else "Extraction des ZIP",lambda:self.archive_settings(row)),
             ("folder","Dossier des téléchargements",lambda:self.folder(row,False)),
             ("bell","Notifications",lambda:self.rules(row)),
             ("device","Associer un dossier installé",lambda:self.folder(row,True)),
             ("box","Installation et sauvegardes",lambda:self.install(row)),
             ("pause","Suspendre le suivi" if active else "Réactiver le suivi",lambda:self.edit([row],"remove1" if active else "restore1")),
             ("close","Retirer du suivi" if active else "Rétablir",lambda:self.edit([row],"remove1" if active else "restore1"))]:
+            if key=="down" and getattr(self,"unified",False) and not self.download_options(row):continue
             menu.addAction(icon(key),label,fn)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
@@ -1342,7 +1343,7 @@ class Window(QMainWindow):
 
     def archive_batch(self):
         dlg,v=self.dialog("Tout télécharger")
-        options=["Mises à jour identifiées uniquement","Toutes les archives compatibles"]
+        options=["Mises à jour identifiées uniquement","Tous les fichiers compatibles" if getattr(self,"unified",False) else "Toutes les archives compatibles"]
         field=combo(options,options[0])
         v.addWidget(field)
         v.addWidget(text("Les versions locales inconnues sont exclues du premier choix.",12,DIM))
@@ -1351,9 +1352,12 @@ class Window(QMainWindow):
             rows=self.updates() if field.currentIndex()==0 else self.rows
             self.queue_rows([r for r in rows if r[3].get("tag")!=r[3].get("rule",{}).get("ignore")])
 
+    def download_options(self,row):
+        return model.archive_options(self.rt,row)
+
     def downloads(self):
         bar,h=line(True)
-        for i,title in enumerate(["File d’attente","Historique","ZIP disponibles"]):
+        for i,title in enumerate(["File d’attente","Historique","Fichiers disponibles" if getattr(self,"unified",False) else "ZIP disponibles"]):
             h.addWidget(button(title,lambda idx=i:self.tab(idx),None,"active" if self.transfer_tab==i else "quiet"))
         h.addStretch()
         h.addWidget(button("Tout télécharger",self.archive_batch,"down","main"))
@@ -1411,7 +1415,7 @@ class Window(QMainWindow):
         if mode==0 and self.job_signature and self.job_signature[1] and not jobs and history:
             self.transfer_tab=1
             return self.navigate(3)
-        options=[r for r in self.rows if model.archive_options(self.rt,r)]
+        options=[r for r in self.rows if self.download_options(r)]
         signature=(mode,tuple((url,j["state"]) for url,j in jobs.items()),len(history),len(options))
         if self.job_signature!=signature:
             self.job_signature=signature
@@ -1431,7 +1435,12 @@ class Window(QMainWindow):
                     h.addWidget(self.avatar(name))
                     h.addWidget(text(compact(self.alias(name),22),14,INK,True),1)
                     h.addWidget(text(compact(m.get("tag","—"),14),12,DIM))
-                    h.addWidget(badge(str(len(model.archive_options(self.rt,row)))+" ZIP",self.accent))
+                    assets=self.download_options(row)
+                    label=str(len(assets))+" ZIP"
+                    if getattr(self,"unified",False):
+                        label=(assets[0][0].rsplit(".",1)[-1].upper()+" · "+size_text(assets[0][1])
+                               if len(assets)==1 else str(len(assets))+" fichiers")
+                    h.addWidget(badge(label,self.accent))
                     h.addWidget(button("",lambda r=row:self.folder(r,False),"folder"))
                     h.addWidget(button("Télécharger",lambda r=row:self.queue_rows([r]),"down"))
                     card.col.addWidget(bar)
@@ -1457,7 +1466,7 @@ class Window(QMainWindow):
                         if extracted or archive:
                             dest=extracted or str(Path(archive).parent)
                             h.addWidget(button("Ouvrir le dossier",lambda p=dest:self.destination(p),"folder"))
-                        verified=item[5] if len(item)>5 and item[5] in ("CRC vérifié","CRC et SHA-256","Dossier vérifié") else ""
+                        verified=item[5] if len(item)>5 and item[5] in ("CRC vérifié","CRC et SHA-256","Dossier vérifié","SHA-256 vérifié") else ""
                         msg="   •   ".join(filter(None,[item[1],size_text(item[4] if len(item)>4 else None),verified]))
                         result=text(msg,12,self.accent if item[2] or extracted else DIM)
                         result.setWordWrap(True)
@@ -1480,7 +1489,7 @@ class Window(QMainWindow):
                 card.col.addWidget(glyph("down",self.accent,35),0,Qt.AlignCenter)
                 msg=text("Aucun transfert en cours" if mode==0 else "Aucun élément disponible",16,INK,True)
                 card.col.addWidget(msg,0,Qt.AlignCenter)
-                if mode==0:card.col.addWidget(button("Explorer les archives",lambda:self.tab(2),"box"),0,Qt.AlignCenter)
+                if mode==0:card.col.addWidget(button("Explorer les fichiers" if getattr(self,"unified",False) else "Explorer les archives",lambda:self.tab(2),"box"),0,Qt.AlignCenter)
                 v.addWidget(card)
             v.addStretch()
         for url,(progress,detail) in self.job_views.items():

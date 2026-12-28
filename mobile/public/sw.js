@@ -1,5 +1,5 @@
-const cache='tracker-shell-v71e'
-const assets=['/','/style.css','/app.js','/art.js','/ui.js','/versions.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
+const cache='tracker-shell-v712'
+const assets=['/','/style.css','/app.js','/art.js','/assets.js','/ui.js','/versions.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
   await shell.addAll(assets.map(path=>new Request(new URL(path,self.location.origin),{cache:'reload'})))
@@ -54,7 +54,7 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   const type=expiry?'expiry':['digest','test','health','down','up','withdrawn','failure','zip','transfer','reminder','pending','extracted'].includes(data?.type)?data.type:'release'
   const summary=/^\d+ publication\(s\) en 24 h · \d+ non lue\(s\)$/.test(data?.summary)?data.summary:'Ton récapitulatif est disponible.'
   const body={digest:summary,expiry:expiry?.[1]==='0'?'Accès GitHub expiré. Consulte les réglages.':'Renouvellement GitHub · J−'+expiry?.[1]+'. Consulte les réglages.',
-    test:'Touche pour ouvrir la fiche de la publication.',health:'Changement de disponibilité du suivi.',withdrawn:'Une publication a été retirée.',failure:'Transfert interrompu. Consulte les transferts pour réessayer.',zip:'ZIP téléchargé et vérifié sur le PC.',transfer:'Téléchargement et extraction terminés sur le PC.',
+    test:'Touche pour ouvrir la fiche de la publication.',health:'Changement de disponibilité du suivi.',withdrawn:'Une publication a été retirée.',failure:'Transfert interrompu. Consulte les transferts pour réessayer.',zip:'Fichier téléchargé et vérifié sur le PC.',transfer:'Téléchargement et extraction terminés sur le PC.',
     reminder:'Rappel de publication disponible.',release:'Une nouvelle alerte est disponible.'}[type]
   const display=data?.v===71?data.display:null
   const validText=(s,max)=>typeof s==='string'&&s.trim()&&s.length<=max&&!/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(s)
@@ -64,7 +64,7 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   const key=valid(data?.event)?data.event:(release||'inbox')
   await self.registration.showNotification(title,{
     body:rich?display.body:(body||'Une nouvelle alerte est disponible.'),icon:'/192.png',
-    tag:type+'-'+(release||key),renotify:false,data:{release,expiry:!!expiry}
+    tag:type+'-'+(['zip','transfer','failure','pending'].includes(type)?key:(release||key)),renotify:false,data:{release,expiry:!!expiry}
   })
   if(badge!==null)try{await self.navigator.setAppBadge?.(badge)}catch{}
 })()))

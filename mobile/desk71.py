@@ -11,9 +11,9 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 import windows
 import Receiver as rt
-from desktop65 import Window, application, scroll, compact
+from desktop65 import Window, application, scroll, compact, size_text
 from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
-from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QComboBox
+from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QComboBox, QCheckBox
 from PySide6.QtCore import QTimer, Qt
 
 
@@ -51,6 +51,11 @@ def timestamp(ms):
     return dt.datetime.fromtimestamp(ms/1000).strftime("%d/%m à %H:%M") if ms else "—"
 
 
+def file_caption(a):
+    size=size_text(round(a["size"]*1048576)).replace(".",",")
+    return f'{a["file"].rsplit(".",1)[-1].upper()}   ·   {a["file"]}   ·   {size}'
+
+
 def presentation(data):
     rows,alerts,read=[],[],set()
     for r in data["repos"]:
@@ -85,7 +90,7 @@ class Unified(Dashboard,Window):
     def __init__(self,client,stop=None,requests=None):
         self.client=client
         self.file_preview=client.preview
-        self.environment="Démo liée" if client.preview else "V7.1"
+        self.environment="Démo liée" if client.preview else "V7.1.2"
         self.details=None
         self.detail_key=None
         self.transfers={}
@@ -94,7 +99,7 @@ class Unified(Dashboard,Window):
         self.error=False
         self.busy=False
         super().__init__(rt,stop or threading.Event(),requests or queue.Queue(),None,True)
-        self.setWindowTitle("Release Tracker   ·   V7.1 Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
+        self.setWindowTitle("Release Tracker   ·   V7.1.2 Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
         if not client.preview:
             self.cfg=client.settings
             self.expanded=self.cfg.get("collapsed") not in (True,"true","1")
@@ -233,14 +238,47 @@ class Unified(Dashboard,Window):
     def mark_all(self):
         self.send(action("readAll"))
 
-    def request_zip(self,p,again=False,queue=None):
-        choices=p.get("archives") or []
+    def download_options(self,row):
+        return row[3].get("archives",[]) if row[2] and not row[3].get("failed") else []
+
+    def eligible(self,p,again=False):
+        if not p.get("file") or p.get("withdrawn"):return []
+        result=[]
+        for a in p.get("archives") or [p]:
+            if any(c["kind"]=="download" and c["target"]==p["id"] and c.get("file",p["file"])==a["file"]
+                   for c in self.data.get("commands",[])):continue
+            existing=self.job(p,a["file"])
+            if (not existing and not again) or (again and existing and existing["state"]=="done"):
+                result.append(a)
+        return result
+
+    def request_files(self,p,again=False,queue=None):
+        choices=self.eligible(p,again)
+        if not choices:return self.say("Aucun fichier disponible pour cette action.")
         asset=None
-        if choices:
-            labels=[a["file"] for a in choices]
-            name,ok=QInputDialog.getItem(self,"Téléchargement","Archive ZIP",labels,0,False)
-            if not ok:return
-            asset=choices[labels.index(name)]["asset"]
+        if p.get("archives"):
+            box,v=self.dialog("Choisir les fichiers",580)
+            v.addWidget(text("Sélectionne un ou plusieurs fichiers de cette publication.",13,DIM))
+            body,items=line(False,8,(2,2,10,2))
+            checks=[]
+            for a in choices:
+                option=QCheckBox(file_caption(a))
+                option.setToolTip(file_caption(a))
+                option.setChecked(not checks)
+                items.addWidget(option)
+                checks.append(option)
+            items.addStretch()
+            area=scroll(body)
+            area.setMinimumHeight(min(330,len(choices)*48+40))
+            v.addWidget(area)
+            confirm=button("Télécharger",box.accept,"down","main")
+            def update_selection():
+                confirm.setEnabled(0<sum(opt.isChecked() for opt in checks)<=50)
+            for option in checks:option.toggled.connect(update_selection)
+            v.addWidget(confirm)
+            if not box.exec():return
+            asset=[a["asset"] for a,opt in zip(choices,checks) if opt.isChecked()]
+            if not asset:return
         cmd=action("again" if again else "download",p["id"],asset)
         if queue is not None:queue.append(cmd)
         else:self.send(cmd)
@@ -251,12 +289,20 @@ class Unified(Dashboard,Window):
             source=next((r for r in self.data["repos"] if r["repo"].lower()==row[0].lower()),None)
             if not source or not source["active"]:continue
             p=next((p for p in source["releases"] if p["tag"]==row[3].get("tag")),None)
-            if p and p.get("file") and not self.job(p):self.request_zip(p,queue=changes)
+            if p and self.eligible(p):self.request_files(p,queue=changes)
         if changes:self.send(*changes)
-        else:self.say("Aucune nouvelle archive compatible. Consulte la fiche pour ouvrir un dossier existant.")
+        else:self.say("Aucun nouveau fichier compatible. Consulte la fiche pour ouvrir un dossier existant.")
 
-    def job(self,p):
-        return next((j for j in self.data.get("jobs",[]) if j["release"]==p["id"] and j["state"]!="cancelled"),None)
+    def job(self,p,file=None):
+        return next((j for j in self.data.get("jobs",[]) if j["release"]==p["id"] and
+                     j["state"]!="cancelled" and (file is None or (j.get("file") or p["file"])==file)),None)
+
+    def file_info(self,p):
+        files=p.get("archives") or [p]
+        label=text(file_caption(files[0]) if len(files)==1 else f"{len(files)} fichiers disponibles",12,DIM)
+        label.setWordWrap(True)
+        label.setToolTip("\n".join(map(file_caption,files)))
+        return label
 
     def customize(self,row):
         r=row[3]["source"]
@@ -335,7 +381,7 @@ class Unified(Dashboard,Window):
         h.addWidget(text("Marquer comme installée après extraction"),1);h.addWidget(select)
         v.addWidget(bar)
         mode=QComboBox()
-        mode.addItems(["Réglage global","ZIP seul","Extraire"])
+        mode.addItems(["Réglage global","Archive seule","Extraire"])
         mode.setCurrentIndex([None,True,False].index(r.get("zipOnly")))
         mode.activated.connect(lambda i:set_value("zipOnly",[None,True,False][i]))
         bar,h=line(True)
@@ -354,15 +400,16 @@ class Unified(Dashboard,Window):
                 if flag:h.addWidget(badge(label,self.accent))
             card.col.addWidget(bar)
             bar,h=line(True)
+            if p.get("file"):card.col.addWidget(self.file_info(p))
             job=self.job(p)
+            if self.eligible(p):
+                h.addWidget(button("Télécharger",lambda p=p:self.request_files(p),"down","main"))
             if job and job["state"]=="done":
                 h.addWidget(button("Dossier",lambda j=job:self.send(action("folder",j["id"])),"folder"))
                 h.addWidget(button("",lambda p=p:self.again(p),"down"))
                 h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
             elif job and job["state"]=="error":
                 h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
-            elif not job and p.get("file"):
-                h.addWidget(button("Télécharger",lambda p=p:self.request_zip(p),"down","main"))
             h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
             h.addWidget(button("Notes",lambda p=p:self.notes(p),"repos"))
             h.addWidget(button("Réactiver" if r.get("ignore")==p["tag"] else "Ignorer",
@@ -404,6 +451,8 @@ class Unified(Dashboard,Window):
         view=scroll(self.note_label(box,p))
         view.setMinimumHeight(290)
         v.addWidget(view)
+        if p.get("file"):v.addWidget(self.file_info(p))
+        if self.eligible(p):v.addWidget(button("Télécharger",lambda:self.request_files(p),"down","main"))
         v.addWidget(button("Fermer",box.accept))
         box.open()
         if not p.get("read"):self.send(patch(p,"read",True))
@@ -417,7 +466,7 @@ class Unified(Dashboard,Window):
 
     def again(self,p):
         if QMessageBox.question(self,"Nouvelle copie","Télécharger une autre copie en préservant le dossier existant ?")==QMessageBox.Yes:
-            self.request_zip(p,True)
+            self.request_files(p,True)
 
     def open_url(self,url):
         if self.client.preview:return super().open_url(url)
@@ -436,8 +485,11 @@ class Unified(Dashboard,Window):
                 bar,h=line(True)
                 h.addWidget(button("Publication GitHub",lambda:self.open_url(event[-1]),"open","quiet"))
                 h.addStretch()
-                if p.get("file") and not self.job(p):
-                    h.addWidget(button("Télécharger le ZIP",lambda:self.request_zip(p),"down","main"))
+                if p.get("file"):v.addWidget(self.file_info(p))
+                if self.eligible(p):
+                    h.addWidget(button("Télécharger",lambda:self.request_files(p),"down","main"))
+                elif self.eligible(p,True):
+                    h.addWidget(button("Télécharger à nouveau",lambda:self.again(p),"down","main"))
                 v.addWidget(bar)
                 box.open()
                 return
@@ -454,10 +506,12 @@ class Unified(Dashboard,Window):
             r,p=publications[j["release"]]
             url=f"https://github.com/{r['repo']}/releases/download/{p['tag']}/{j.get('file') or p.get('file') or 'archive.zip'}"
             total=j.get("total") or round(p.get("size",0)*1048576)
-            state="ZIP vérifié" if j.get("zipOnly") and j["state"]=="done" else names[j["state"]]
+            state=names[j["state"]]
+            if j["state"]=="done" and (j.get("zipOnly") or j.get("fileOnly")):
+                state=url.rsplit(".",1)[-1].upper()+" vérifié"
             if j["state"] in windows.END:
                 done=j["state"]=="done"
-                history.append((url,[j["at"]//1000,state,"","",total,"CRC vérifié" if j.get("verified") else "",
+                history.append((url,[j["at"]//1000,state,"","",total,"SHA-256 vérifié" if j.get("verified") else "",
                                      total if done else 0,j["id"] if done else ""]))
             else:
                 self.transfers[url]=dict(id=j["id"],state=state,total=total,speed=j.get("speed",0),
@@ -496,7 +550,7 @@ class Unified(Dashboard,Window):
             folder=windows.archive.safe_path(windows.Path(key))
             if folder.is_dir():windows.os.startfile(str(folder))
             return
-        if any(j["id"]==key and (j.get("extracted") or j.get("zipOnly") and j["state"]=="done") for j in self.data["jobs"]):
+        if any(j["id"]==key and (j.get("extracted") or (j.get("zipOnly") or j.get("fileOnly")) and j["state"]=="done") for j in self.data["jobs"]):
             self.send(action("folder",key))
 
     def preferences(self):
@@ -507,9 +561,9 @@ class Unified(Dashboard,Window):
         area.addWidget(text("Préférences communes",18,INK,True))
         prefs=self.data.get("prefs",{})
         for key,label,description in (
-            ("zipOnly","Télécharger uniquement le ZIP","Vérifier et conserver l’archive sans l’extraire ni déclarer une installation."),
+            ("zipOnly","Conserver les archives sans extraction","Vérifier et conserver l’archive sans l’extraire ni déclarer une installation."),
             ("installAfter","Marquer comme installée après extraction","Désactivé par défaut. Ne lance aucun fichier et ne déplace rien dans les jeux."),
-            ("keepZip","Conserver le ZIP après extraction","Les archives en échec sont toujours conservées."),
+            ("keepZip","Conserver l’archive après extraction","Les archives en échec sont toujours conservées."),
             ("confirmTransfer","Confirmer les téléchargements","Envoyer une confirmation sur les appareils associés."),
             ("notifyFailure","Alerter en cas d’échec","Aucune information personnelle dans la bannière."),
             ("alerts","Alertes de publication","Gérer les notifications de la V7 sur les appareils associés."),

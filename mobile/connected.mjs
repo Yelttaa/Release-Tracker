@@ -1,3 +1,4 @@
+import {allowedName,filesFor,isArchive,format} from './public/assets.js'
 import {presentation} from './notifications71.mjs'
 import {downloaded,desktop,seed,files} from './desktop.mjs'
 import {preview} from './public/versions.js'
@@ -119,7 +120,7 @@ function syncSources(s,items,now){
     if(!r.releases.length&&r.active&&Array.isArray(item.bootstrap)&&item.bootstrap.length){
       const entries=item.bootstrap.slice(0,100)
       need(entries.every(x=>plain(x)&&Number.isSafeInteger(x.id)&&typeof x.tag_name==='string'&&
-        typeof x.body==='string'&&x.body.length<=5000&&Array.isArray(x.assets)&&x.assets.length<=1&&
+        typeof x.body==='string'&&x.body.length<=5000&&Array.isArray(x.assets)&&x.assets.length<=100&&
         x.assets.every(a=>plain(a)&&typeof a.name==='string'&&Number.isSafeInteger(a.id))))
       mergeFeed(s,r,entries,now)
       if(r.releases.length&&!s.last)s.monitor='Import initial du PC'
@@ -144,11 +145,18 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   if(prior&&prior.r!==r)return
   const at=Date.parse(data.published_at)
   if(!Number.isFinite(at)||at>now+300000)return
-  const archives=(data.assets||[]).filter(a=>Number.isSafeInteger(a.id)&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=1073741824&&/^[\w.+-]{1,115}\.zip$/i.test(a.name)).slice(0,12)
-  const zip=archives[0]
+  // Les liens tarball_url/zipball_url générés par GitHub ne sont jamais des assets.
+  const seen=new Set()
+  const archives=(data.assets||[]).filter(a=>{
+    if(!a||!Number.isSafeInteger(a.id)||a.id<=0||seen.has(a.id)||!allowedName(a.name)||
+       a.state!=null&&a.state!=='uploaded'||!Number.isSafeInteger(a.size)||a.size<=0||a.size>1073741824)return false
+    seen.add(a.id)
+    return true
+  }).slice(0,100)
+  const first=archives[0]
   const original=String(data.body||'').slice(0,125000)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
-    notes:[],size:zip?zip.size/1048576:0,file:zip?.name||null,asset:zip?.id||null}
+    notes:[],size:first?first.size/1048576:0,file:first?.name||null,asset:first?.id||null}
   if(archives.length>1)p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
   p.fingerprint=hash(JSON.stringify((data.assets||[]).map(a=>[a.id,a.name,a.size,a.digest||null]).sort()))
   if(prior){
@@ -303,12 +311,14 @@ function report(s,x,now){
   need(Number.isSafeInteger(x.seq)&&['running','checking','extracting','paused','queued','done','error','cancelled'].includes(x.state))
   need(!['done','cancelled'].includes(j.state))
   need(Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=j.total&&Number.isFinite(x.speed)&&x.speed>=0)
+  const retained=j.zipOnly||j.fileOnly||x.retained===true&&['RAR','7Z'].includes(format(j.file))
   if(x.state==='done')need(x.verified===true&&x.bytes===j.total&&
-    (j.zipOnly?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
+    (retained?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
+  if(x.state==='done'&&retained&&!j.fileOnly)j.zipOnly=true
   const wasError=j.state==='error'
   Object.assign(j,{seq:x.seq,bytes:x.bytes,speed:x.speed,state:x.state,percent:x.bytes*100/j.total,
     extraction:Number.isFinite(x.extraction)?Math.max(0,Math.min(x.extraction,100)):0,
-    verified:x.verified===true,extracted:x.state==='done'&&!j.zipOnly,removed:x.state==='done'&&x.removed===true,
+    verified:x.verified===true,extracted:x.state==='done'&&!retained,removed:x.state==='done'&&x.removed===true,
     count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
   if(j.state==='error'&&!wasError&&s.prefs.notifyFailure!==false){
     activity(s,'Échec du transfert · '+find(s,j.release,false).r.name,'warning',now)
@@ -318,14 +328,15 @@ function report(s,x,now){
     // Une coupure après extraction peut différer la réception du rapport.
     if(Number.isSafeInteger(x.completedAt)&&x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
     downloaded(s,j,true)
-    activity(s,(j.zipOnly?'ZIP vérifié · ':'Extraction terminée · ')+find(s,j.release,false).r.name,'check',now)
-    alert(s,j.release,j.zipOnly?'ZIP vérifié':'Téléchargement et extraction terminés',now,j.zipOnly?'zip':'transfer',undefined,{bytes:j.total})
+    const label=retained?format(j.file)+' vérifié':'Téléchargement et extraction terminés'
+    activity(s,label+' · '+find(s,j.release,false).r.name,'check',now)
+    alert(s,j.release,label,now,retained?'zip':'transfer',undefined,{bytes:j.total,format:format(j.file)})
   }
 }
 function selection(p,c){
   if(c.asset==null)return p
-  const asset=p.archives?.find(a=>a.asset===c.asset)
-  need(asset,'Archive disparue',409)
+  const asset=filesFor(p).find(a=>a.asset===c.asset)
+  need(asset,'Fichier retiré',409)
   return asset
 }
 function exchange(s,b,now){
@@ -342,8 +353,8 @@ function exchange(s,b,now){
       s.commands.shift()
       if(b.accepted===true&&c.kind==='download'){
         const {p}=find(s,c.target,false)
-        const a=selection(p,c)
-        s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
+        const a=c.dispatchedFile||selection(p,c)
+        s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,fileOnly:!isArchive(a.file),zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
           speed:0,percent:0,at:now,order:now})
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
@@ -366,8 +377,7 @@ function exchange(s,b,now){
   if(s.transfers71?.length>500)s.transfers71=s.transfers71.sort((a,b)=>b.at-a.at).slice(0,500)
   while(s.commands.length){
     const head=s.commands[0]
-    if(can(s,head.kind,head.target,head.repeat)&&
-       (head.asset==null||find(s,head.target)?.p.archives?.some(a=>a.asset===head.asset)))break
+    if(can(s,head.kind,head.target,head.repeat,head.asset))break
     s.commands.shift()
     activity(s,'Commande devenue indisponible','warning',now)
   }
@@ -379,11 +389,13 @@ function exchange(s,b,now){
     if(source){
       const {r,p}=source
       if(c.kind==='download'&&!c.sent){
-        c.zipOnly=!!(r.zipOnly??s.prefs.zipOnly)
+        const {file,asset,size}=selection(p,c)
+        c.dispatchedFile={file,asset,size}
+        c.zipOnly=isArchive(file)&&!!(r.zipOnly??s.prefs.zipOnly)
         c.keepZip=!!s.prefs.keepZip
       }
       c.sent=true
-      const a=c.kind==='download'?selection(p,c):p
+      const a=c.kind==='download'?c.dispatchedFile||selection(p,c):p
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
         release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
     }
@@ -564,7 +576,7 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/notes')return note(s,b.target)
   if(path==='/api/state'){
     const {commands,notices,...rest}=s
-    return {...rest,lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
+    return {...rest,lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,dispatchedFile,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
       delivery:dev.delivery,demo:false,associationUntil:dev.until,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,

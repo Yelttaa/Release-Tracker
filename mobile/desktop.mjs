@@ -4,7 +4,7 @@ import {find,need,hours} from './domain.mjs'
 import {versions,counts,statistics,timeline} from './public/versions.js'
 
 export function downloaded(s,j,automatic=false){
-  if(j.state!=='done'||!j.verified||(!j.zipOnly&&(!j.extracted||!j.count))||!j.total||j.bytes!==j.total)return
+  if(j.state!=='done'||!j.verified||(!j.zipOnly&&!j.fileOnly&&(!j.extracted||!j.count))||!j.total||j.bytes!==j.total)return
   const source=find(s,j.release,false)
   const at=j.completedAt||j.at
   if(!source||!Number.isSafeInteger(at)||at<=(source.r.downloadedAt||0))return
@@ -21,14 +21,14 @@ export function desktop(s){
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
     activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
     recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.filter(p=>!p.withdrawn).map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
-    commands:s.commands.map(({target,kind})=>({target,kind})),
+    commands:s.commands.map(({target,kind,file})=>({target,kind,file})),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
       releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
         detail:p.detail,aiRevision:p.aiRevision,aiStatus:p.aiStatus,notes:p.withdrawn?'Publication retirée.':(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,900)}))})),
-    jobs:s.jobs.map(({id,release,file,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})=>
-      ({id,release,file,at,state,percent,verified,zipOnly,extracted,count,speed,bytes,total,extraction})),
+    jobs:s.jobs.map(({id,release,file,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction})=>
+      ({id,release,file,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
       .map(({id,release,at,type,text})=>({id,release,at,type,text}))}
 }

@@ -157,7 +157,10 @@ function render(animated=false){
     if(content&&lastSheet!==html){
       const offset=dlg.scrollTop
       const expanded=content.querySelector('details')?.open
+      const selected=new Set([...content.querySelectorAll('input[name=asset]:checked')].map(el=>el.value))
+      const hadChoices=!!content.querySelector('input[name=asset]')
       content.innerHTML=html
+      if(hadChoices)for(const el of content.querySelectorAll('input[name=asset]'))el.checked=selected.has(el.value)
       if(expanded&&content.querySelector('details'))content.querySelector('details').open=true
       lastSheet=html
       dlg.scrollTop=offset
@@ -468,7 +471,12 @@ document.addEventListener('click',async ev=>{
     retain(rest);hide();return resync()
   }
   if(k==='editVersion'||k==='editCategory')return show(k,id)
-  if(k==='again'){if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&await act('again',id,Number($('#archiveChoice')?.value)||null))go('download');return}
+  if(k==='again'){
+    const multi=!!dlg.querySelector('.assets')
+    if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&
+       await act('again',multi?item:id,multi?Number(id):null))go('download')
+    return
+  }
   if(k==='installed'||k==='markDownloaded'){
     const r=state.repos.find(r=>k==='installed'?r.releases.some(p=>p.id===id):r.id===id)
     const v=k==='installed'?r.releases.find(p=>p.id===id).tag:r.downloaded
@@ -550,7 +558,13 @@ document.addEventListener('click',async ev=>{
     if(v&&await change(v.p,'read',!v.p.read))hide()
     return
   }
-  if(await act(k,id,k==='download'?Number($('#archiveChoice')?.value)||null:undefined)){
+  let selection
+  if(k==='download'&&dlg.querySelector('.assets')){
+    selection=[...dlg.querySelectorAll('input[name=asset]:checked')].map(el=>Number(el.value))
+    if(!selection.length)return message('Sélectionne au moins un fichier.')
+    if(selection.length>50)return message('Sélectionne au maximum 50 fichiers à la fois.')
+  }
+  if(await act(k,id,selection)){
     if(k==='download'||k==='retry')go('download')
     if(k==='publish'&&!$('#notice'))message('Publication reçue · Consulte les notifications')
     if(['ignore','remind','open'].includes(k))hide()

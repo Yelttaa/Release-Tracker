@@ -17,7 +17,7 @@ import runtime65
 
 require=windows.require
 safe=windows.archive.safe_path
-VERSION=70101
+VERSION=70102
 MANIFEST="mobile/release71.json"
 FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
     "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",

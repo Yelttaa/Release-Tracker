@@ -21,8 +21,8 @@ class Update(unittest.TestCase):
             stub.start()
             self.addCleanup(stub.stop)
         self.files={p:(u.windows.HERE.parent/p).read_bytes() for p in u.FILES}
-        self.files["mobile/updater71.py"]=self.files["mobile/updater71.py"].replace(b"VERSION=70101",b"VERSION=70102")
-        self.info=dict(build=70102,files={k:u.digest(v) for k,v in self.files.items()})
+        self.files["mobile/updater71.py"]=self.files["mobile/updater71.py"].replace(b"VERSION=70102",b"VERSION=70103")
+        self.info=dict(build=70103,files={k:u.digest(v) for k,v in self.files.items()})
         self.entry=dict(committer=dict(login="web-flow"),author=dict(login=u.rt.repo.split("/")[0]),commit=dict(verification=dict(verified=True)),sha="a"*40)
         stub=patch.object(u.runtime65,"prepare",return_value=None)
         self.prepare=stub.start()
@@ -42,7 +42,7 @@ class Update(unittest.TestCase):
         self.assertIn("prête",u.prepare(self.root,self.fake))
         self.prepare.assert_called_once()
         active=u.select(self.root)
-        self.assertEqual(active.name,"build-70102")
+        self.assertEqual(active.name,"build-70103")
         u.healthy(self.root)
         self.assertEqual(u.select(self.root),active)
         u.restore(self.root)
@@ -64,7 +64,7 @@ class Update(unittest.TestCase):
             return subprocess.Popen([sys.executable,"-I","-B","-c","raise SystemExit(7)"],
                                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         self.assertFalse(u.supervise(self.root,early_exit))
-        self.assertEqual(u.read_config(self.root)["blocked"],70102)
+        self.assertEqual(u.read_config(self.root)["blocked"],70103)
         self.assertIsNone(u.select(self.root))
 
     def test_fallback_immediate_to_previous(self):
@@ -72,8 +72,8 @@ class Update(unittest.TestCase):
             u.prepare(self.root,self.fake)
         old=u.select(self.root)
         u.healthy(self.root)
-        self.files["mobile/updater71.py"]=self.files["mobile/updater71.py"].replace(b"VERSION=70102",b"VERSION=70103")
-        self.info=dict(build=70103,files={k:u.digest(v) for k,v in self.files.items()})
+        self.files["mobile/updater71.py"]=self.files["mobile/updater71.py"].replace(b"VERSION=70103",b"VERSION=70104")
+        self.info=dict(build=70104,files={k:u.digest(v) for k,v in self.files.items()})
         with patch.object(u.runtime65,"run",return_value=True):
             u.prepare(self.root,self.fake)
         launches=[]
@@ -81,7 +81,7 @@ class Update(unittest.TestCase):
             launches.append(path.name)
             if path!=old:raise OSError()
         self.assertTrue(u.supervise(self.root,start))
-        self.assertEqual(launches,["build-70103","build-70102"])
+        self.assertEqual(launches,["build-70104","build-70103"])
         self.assertEqual(u.select(self.root),old)
 
     def test_foreign_committer_refused(self):
@@ -91,7 +91,7 @@ class Update(unittest.TestCase):
     def test_tampering_rejected_before_select(self):
         with patch.object(u.runtime65,"run",return_value=True):
             u.prepare(self.root,self.fake)
-        (self.root/"build-70102/mobile/windows.py").write_text("pass")
+        (self.root/"build-70103/mobile/windows.py").write_text("pass")
         with self.assertRaises(ValueError):u.select(self.root)
 
     def test_signature_owner_and_hash(self):

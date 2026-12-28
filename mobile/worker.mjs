@@ -178,7 +178,8 @@ export class PrivateRelay extends DurableObject{
         db.s.next=Math.ceil(db.throttled/intervals)*intervals
         return
       }
-      if(!db.feed100){db.etags={};db.feed100=true}
+      // Relire les assets des publications connues une fois, même si les ETag n'ont pas changé.
+      if(!db.assets712){db.etags={};db.assets712=true}
       db.scanning=now+120000
       db.s.monitor='Contrôle en cours'
       return db.s.repos.filter(r=>r.active).map(r=>({id:r.id,owner:r.owner,slug:r.slug,avatar:r.avatar,tag:db.etags?.[r.id]}))

@@ -43,6 +43,30 @@ win.detail(win.visible[i])
 QTest.qWait(150)
 win.details.grab().save(".local/qt71-detail.png")
 win.details.reject()
+
+# La sélection de deux fichiers produit une commande atomique.
+from PySide6.QtCore import QTimer
+picked=[]
+def select_pair():
+    dialog=app.activeModalWidget()
+    if not dialog:return
+    try:
+        options=dialog.findChildren(desk71.QCheckBox)
+        assert len(options)==2
+        confirm=next(b for b in dialog.findChildren(QPushButton) if b.text()=="Télécharger")
+        options[0].click()
+        assert not confirm.isEnabled()
+        for option in options:option.click()
+        assert confirm.isEnabled()
+        dialog.grab().save(".local/qt712-files.png")
+        confirm.click()
+    finally:
+        if dialog.isVisible():dialog.reject()
+
+QTimer.singleShot(100,select_pair)
+win.request_files(dict(id="batch",file="atlas.asi",archives=[
+    dict(file="atlas.asi",asset=11,size=1.5),dict(file="atlas.ini",asset=12,size=.001)]),queue=picked)
+assert picked==[desk71.action("download","batch",[11,12])]
 star=win.tree.cellWidget(i,0).findChild(QPushButton)
 star.click()
 for _ in range(40):

@@ -11,10 +11,10 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 import uuid
-from transfer7 import receive
+from transfer7 import receive, windows_reader, unpack_native
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE / ".local" / "pc"
@@ -30,6 +30,15 @@ END = {"error", "cancelled", "done"}
 def require(ok):
     if not ok:
         raise ValueError("Donnée non autorisée")
+
+
+ARCHIVES={"zip","rar","7z"}
+
+
+def asset_format(name):
+    require(isinstance(name,str) and re.fullmatch(
+        r"[a-z0-9_+()-][a-z0-9_.+() -]{0,134}\.(asi|dll|zip|rar|7z|ini|json|xml)",name,re.ASCII|re.I))
+    return archive.component(name).rsplit(".",1)[-1].lower()
 
 
 def protect(value, decrypt=False):
@@ -112,7 +121,9 @@ class Transport:
         require("gh-" + str(meta["id"]) == c["release"] and meta["tag_name"] == tag and not meta["draft"])
         if c["kind"] == "open":
             return "https://github.com/" + repo + "/releases/tag/" + tag
+        asset_format(c["file"])
         asset = next(a for a in meta["assets"] if a["id"] == c["asset"])
+        require(asset.get("state","uploaded")=="uploaded")
         require(asset["name"] == c["file"] and asset["size"] == c["total"])
         digest = asset.get("digest")
         if digest:
@@ -121,7 +132,7 @@ class Transport:
         published = urlsplit(meta.get("html_url") or "").path.split("/")
         if len(published) >= 3 and "/".join(published[1:3]).lower() == repo:
             repo = "/".join(published[1:3])
-        return "https://github.com/" + repo + "/releases/download/" + tag + "/" + c["file"], digest
+        return "https://github.com/" + repo + "/releases/download/" + tag + "/" + quote(c["file"],safe=".+-"), digest
 
     def stream(self, url, offset=0):
         require(urlsplit(url).netloc == "github.com" and urlsplit(url).scheme == "https")
@@ -161,7 +172,9 @@ class Agent:
             job = self.jobs[key] = json.loads(raw)
             if job["state"] not in END:
                 job["started"] = False
-                if job.get("proof") and self.valid_folder(job):
+                if job.get("fileHash") and self.valid_file(job):
+                    self.update(job,state="done",verified=True,extracted=False,removed=False,count=0)
+                elif job.get("proof") and self.valid_folder(job):
                     self.update(job, state="done", extracted=True, verified=True)
                 else:
                     self.update(job, state="error", speed=0)
@@ -215,6 +228,18 @@ class Agent:
         return archive.safe_path(self.root / "files" / job["id"] / "contenu")
 
     def assign_title(self, job):
+        c=job["command"]
+        fmt=asset_format(c["file"])
+        if fmt not in ARCHIVES and not c.get("repeat"):
+            for other in self.jobs.values():
+                oc=other["command"]
+                if (other.get("layout")==2 and other["state"] not in ("cancelled","error")
+                    and other["id"]!=job["id"] and oc["repo"]==c["repo"] and oc["release"]==c["release"]
+                    and oc["tag"]==c["tag"] and asset_format(oc["file"]) not in ARCHIVES
+                    and other.get("location71")==job.get("location71") and other.get("copy")==1
+                    and oc["file"].casefold()!=c["file"].casefold()):
+                    job.update(layout=2,naming=71,copy=1)
+                    return
         pending = {self.title(j).casefold() for j in self.jobs.values()
                    if j.get("layout") == 2 and j["state"] != "cancelled" and j["id"] != job["id"]}
         for number in range(1,1001):
@@ -222,7 +247,7 @@ class Agent:
             folder = self.folder(attempt)
             if folder.name.casefold() in pending or folder.exists():
                 continue
-            if not (folder.parent / (folder.name + ".zip")).exists():
+            if not (folder.parent / (folder.name + "." + fmt)).exists():
                 job.update(layout=2, naming=71, copy=number)
                 return
         raise ValueError("Aucun nom disponible")
@@ -234,11 +259,26 @@ class Agent:
         except (ValueError, OSError):
             return False
 
+    def valid_file(self,job):
+        try:
+            name=job["command"]["file"]
+            require(asset_format(name) not in ARCHIVES)
+            path=archive.safe_path(self.folder(job)/name)
+            stamp=archive.stamp(path)
+            return (stamp[2]==job["command"]["total"] and self.file_hash(path)==job.get("fileHash")
+                    and archive.stamp(path)==stamp)
+        except (ValueError,OSError):
+            return False
+
     def checked_destination(self, job):
         require(self.can_open and job["state"] == "done" and job["verified"])
         require((job["command"]["repo"] in self.approved or job["command"]["repo"] in self.automatic) and ORDER.fullmatch(job["id"]))
-        if job["command"].get("zipOnly"):
-            path = archive.safe_path(self.folder(job).parent / (self.title(job)+".zip"))
+        fmt=asset_format(job["command"]["file"])
+        if fmt not in ARCHIVES:
+            require(self.valid_file(job))
+            return str(self.folder(job))
+        if job["command"].get("zipOnly") or job.get("retained"):
+            path = archive.safe_path(self.folder(job).parent / (self.title(job)+"."+fmt))
             require(path.is_file() and self.file_hash(path)==job.get("archiveHash"))
             return str(path.parent)
         require(job.get("extracted") and self.valid_folder(job))
@@ -269,9 +309,10 @@ class Agent:
             if op=="download":c=dict(c,publicId=pin[1])
         require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
         if op == "download":
-            require(re.fullmatch(r"[\w.+-]{1,115}\.zip", c["file"], re.ASCII | re.I))
-            require(0 < c["total"] <= 1073741824)
-            require(not any(j["command"]["release"] == c["release"] and j["state"] != "cancelled"
+            asset_format(c["file"])
+            require(type(c["asset"]) is int and c["asset"]>0)
+            require(type(c["total"]) is int and 0 < c["total"] <= 1073741824)
+            require(not any(j["command"]["release"] == c["release"] and j["command"]["asset"]==c["asset"] and j["state"] != "cancelled"
                             and not (c.get("repeat") is True and j["state"]=="done")
                             for j in self.jobs.values()))
             job = dict(id=ident, command=c, state="queued", bytes=0, seq=1, speed=0)
@@ -301,9 +342,10 @@ class Agent:
                 self.db.execute("UPDATE operations SET accepted=1 WHERE id=?", (ident,))
             return True
         if op == "retry":
-            require(j["state"] == "error" and not self.folder(j).exists())
+            require(j["state"] == "error" and (not self.folder(j).exists() or
+                    asset_format(j["command"]["file"]) not in ARCHIVES and not self.valid_file(j)))
             self.assign_title(j)
-            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, count=0)
+            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, fileHash=None, count=0)
         elif op == "cancel":
             require(j["state"] in ("running", "queued", "paused", "checking"))
             self.update(j, state="cancelled", speed=0)
@@ -327,12 +369,38 @@ class Agent:
                 if j["state"] != "cancelled":
                     self.update(j, state="error", speed=0, started=False)
 
+    def publish_file(self,j,path,digest,tick):
+        # Uniquement un dossier neuf ou celui créé pour des fichiers frères de la même publication.
+        folder=self.folder(j)
+        c=j["command"]
+        target=archive.safe_path(folder/c["file"])
+        with self.lock:
+            tick()
+            if folder.exists():
+                require(any(t is not j and t["state"]=="done" and t.get("fileHash")
+                    and t["command"]["repo"]==c["repo"] and t["command"]["release"]==c["release"]
+                    and self.folder(t)==folder and self.valid_file(t) for t in self.jobs.values()))
+            else:
+                folder.mkdir()
+            require(not archive.safe_path(target).exists())
+            require(archive.stamp(path)[:2]==j["identity"] and self.file_hash(path)==digest)
+            self.update(j,fileHash=digest,completedAt=int(time.time()*1000))
+            if os.name=="nt":
+                path.rename(target)  # Refuse de remplacer une destination apparue entre-temps.
+            else:
+                os.link(path,target)
+                path.unlink()
+            require(self.valid_file(j))
+            self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False)
+
     def download(self, j):
         c = j["command"]
+        fmt=asset_format(c["file"])
+        individual=fmt not in ARCHIVES
         folder = self.folder(j)
         folder.parent.mkdir(parents=True, exist_ok=True)
         archive.safe_path(folder.parent)
-        require(not folder.exists())
+        require(individual or not folder.exists())
         archive.free_space(folder.parent, c["total"])
         if c.get("publicId"):
             pin=self.automatic.get(c["repo"])
@@ -344,8 +412,9 @@ class Agent:
             if len(parts) >= 3 and parts[2].isascii() and "/".join(parts[1:3]).lower() == c["repo"]:
                 self.update(j, display_name=parts[2])
                 folder = self.folder(j)
-                require(not folder.exists())
-        path = archive.safe_path(folder.parent / (self.title(j) + ".zip"))
+                require(individual or not folder.exists())
+        path = archive.safe_path(folder.parent / ((".rt-"+secrets.token_hex(16)+".part") if individual
+                                                   else self.title(j)+"."+fmt))
         def tick():
             while j["state"] == "paused":
                 time.sleep(.1)
@@ -358,29 +427,42 @@ class Agent:
         def remember(target):
             self.update(j, partial=target.name, identity=archive.stamp(target)[:2])
 
+        streamed=[]
         received = receive(self.api, url, reference, c["total"], path, tick, record, remember,
-                           lambda size:self.throttle(size,tick))
+                           lambda size:self.throttle(size,tick),streamed)
         while True:
             tick()
             with self.lock:
                 if j["state"] == "running":
                     self.update(j, bytes=received, speed=0, state="checking")
                     break
+        require(archive.stamp(path)[:2]==j["identity"])
+        if os.name=="nt":
+            Path(str(path)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
         original = archive.stamp(path)
         digest = self.file_hash(path)
+        require(streamed==[digest] and original[:2]==j["identity"] and original[2]==c["total"])
         require(not reference or "sha256:" + digest == reference)
-        archive.inspect(path, tick)
+        policy=self.settings.get("archive71",{}).get(c["repo"],{})
+        if individual:
+            self.publish_file(j,path,digest,tick)
+            return self.open_result(j,policy)
+        native=windows_reader(fmt) if fmt!="zip" else None
+        retained=fmt!="zip" and native is None
+        if fmt=="zip":
+            archive.inspect(path,tick)
+        elif not retained and c.get("zipOnly"):
+            unpack_native(native,path,fmt,None,tick,lambda n:None,None)
         with self.lock:
             tick()
-            if not c.get("zipOnly"):
+            if not (c.get("zipOnly") or retained):
                 self.update(j, verified=True, state="extracting", extraction=0)
-        policy=self.settings.get("archive71",{}).get(c["repo"],{})
-        if c.get("zipOnly"):
+        if c.get("zipOnly") or retained:
             require(archive.stamp(path)==original and self.file_hash(path)==digest and archive.stamp(path)==original)
             with self.lock:
                 tick()
                 self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False,
-                            archiveHash=digest,completedAt=int(time.time()*1000))
+                            archiveHash=digest,retained=retained,completedAt=int(time.time()*1000))
             return self.open_result(j,policy)
 
         meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié")
@@ -394,7 +476,18 @@ class Agent:
         def prepare(target, proof, count, sha):
             self.update(j, proof=proof, count=count)
 
-        proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
+        if native is None:
+            proof, count = archive.extract(self, path, digest, folder, meter, progress, prepare)
+        else:
+            def confirm(proof,count):
+                require(archive.stamp(path)==original and self.file_hash(path)==digest)
+                prepare(folder,proof,count,digest)
+            def native_progress(seen):
+                # La taille décompressée totale n’est connue qu’à la fin du flux.
+                if seen>=meter.get("next",0):
+                    meter["next"]=seen+1048576
+                    self.update(j,unpacked=seen)
+            proof,count=unpack_native(native,path,fmt,folder,tick,native_progress,confirm)
         require(archive.fingerprint(folder) == proof)
         removed = False
         if (self.delete and not policy.get("keepZip",c.get("keepZip")) and j.get("identity") == original[:2] and archive.stamp(path) == original
@@ -497,12 +590,12 @@ class Agent:
         fields = {"trust71":True}
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.1 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.1.2 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
             # Le rapport reste publicable même si une future version ajoute des données locales.
-            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt")
+            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked")
             reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]}
                        for key in list(self.dirty)[:24]]
         if self.ack:

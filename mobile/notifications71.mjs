@@ -41,8 +41,11 @@ export function presentation(s,n){
   }else if(['transfer','zip','extracted'].includes(type)){
     const bytes=n.bytes
     lines.push(type==='transfer'?'Téléchargement et extraction terminés':type==='zip'?'Téléchargement terminé':'Extraction terminée')
-    lines.push([tag,Number.isSafeInteger(bytes)&&bytes>0?size.format(bytes/1048576)+' Mo':''].filter(Boolean).join(' · '))
-    if(!compact)lines.push('Disponible sur ton PC.')
+    lines.push([tag,Number.isSafeInteger(bytes)&&bytes>0?(bytes<1024?bytes+' o':bytes<104858?size.format(bytes/1024)+' ko':size.format(bytes/1048576)+' Mo'):''].filter(Boolean).join(' · '))
+    if(!compact){
+      const ext=/^(ASI|DLL|INI|JSON|XML|RAR|7Z|ZIP)$/.test(n.format)?n.format:''
+      lines.push(type==='zip'&&ext?'Fichier '+ext+' disponible sur ton PC.':'Disponible sur ton PC.')
+    }
   }else if(p){
     const status=p.beta?'🟣 Préversion':'🟢 Version stable'
     const tags=before?before+' → '+tag:tag

@@ -60,6 +60,37 @@ try{
   assert.equal(s.repos[0].local,'v2.4.0')
   assert.equal(s.repos[0].category,'Audio')
   assert.equal(s.repos[0].star,false)
+  // Vérifie le sélecteur avec le PC hors ligne, sans contourner l'interface tactile.
+  await page.route('**/api/state',async route=>{
+    const res=await route.fetch({headers:{...route.request().headers(),'if-none-match':''}})
+    const s=await res.json()
+    const p=s.repos.flatMap(r=>r.releases).find(p=>p.id==='p0')
+    p.archives=[{file:'atlas.asi',asset:11,size:1.5},{file:'atlas.ini',asset:12,size:.001}]
+    Object.assign(p,p.archives[0])
+    s.jobs=[]
+    s.commands=[]
+    s.pc=false
+    await route.fulfill({json:s})
+  })
+  let batch
+  await page.route('**/api/action',route=>{
+    const input=route.request().postDataJSON()
+    if(input.kind!=='download')return route.continue()
+    batch=input
+    return route.fulfill({json:{message:'Transfert en attente'}})
+  })
+  await page.goto(origin+'/?selection=1#p/p0')
+  await page.locator('dialog input[name=asset][value="12"]').tap()
+  assert.equal(await page.locator('dialog input[name=asset]:checked').count(),2)
+  assert.ok(await page.locator('dialog .assets').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+  const download=page.locator('dialog [data-action=download]')
+  assert.match(await download.textContent(),/attente/)
+  await download.scrollIntoViewIfNeeded()
+  await page.screenshot({path:'.local/mobile712-files.png'})
+  await download.tap()
+  await page.locator('dialog[open]').waitFor({state:'hidden'})
+  assert.equal(batch.target,'p0')
+  assert.deepEqual(batch.value,[11,12])
   assert.deepEqual(errors,[])
   console.log('Version manuelle, catégorie et modification hors connexion conservées après expiration du cache et réouverture')
 }finally{
