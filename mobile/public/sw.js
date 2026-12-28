@@ -1,4 +1,4 @@
-const cache='tracker-shell-v71d'
+const cache='tracker-shell-v71e'
 const assets=['/','/style.css','/app.js','/art.js','/ui.js','/versions.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
@@ -24,9 +24,30 @@ self.addEventListener('fetch',event=>{
   })())
 })
 const valid=value=>typeof value==='string'&&/^[\w-]{1,60}$/.test(value)
+self.addEventListener('message',event=>{
+  if(event.data?.type==='can-restore')event.ports[0]?.postMessage(true)
+})
 self.addEventListener('push',event=>event.waitUntil((async()=>{
   let data
   try{data=event.data.json()}catch{data={}}
+  if(data?.v===71&&data.type==='reconnect'&&typeof data.proof==='string'&&/^[\w-]{43}$/.test(data.proof)){
+    // Échanger la preuve directement contre un cookie HttpOnly. Aucun secret
+    // dans les fenêtres, le cache, les URL ou sur l'écran verrouillé.
+    let ok=false
+    try{
+      const response=await fetch('/api/reconnect/finish',{method:'POST',credentials:'same-origin',
+        redirect:'error',cache:'no-store',headers:{'Content-Type':'application/json','X-RT-Client':'mobile'},
+        body:JSON.stringify({proof:data.proof}),signal:AbortSignal.timeout(7000)})
+      ok=response.ok
+    }catch{}
+    if(ok)for(const c of await self.clients.matchAll({type:'window',includeUncontrolled:true}))
+      if(new URL(c.url).origin===self.location.origin)c.postMessage({restored:true})
+    await self.registration.showNotification(ok?'iPhone reconnu':'Reconnexion interrompue',{
+      body:ok?'Accès rétabli sur cet appareil.':'Rouvre l’application pour réessayer.',
+      icon:'/192.png',tag:'restore-device',data:{home:true}
+    })
+    return
+  }
   const release=valid(data?.release)?data.release:null
   const badge=Number.isSafeInteger(data?.unread)&&data.unread>=0?data.unread:null
   const expiry=/^expiry-(30|7|1|0)$/.exec(data?.type||'')
@@ -51,10 +72,11 @@ self.addEventListener('notificationclick',event=>{
   event.notification.close()
   event.waitUntil((async()=>{
     const id=event.notification.data?.release
-    const target=new URL(event.notification.data?.expiry?'/#settings':valid(id)?'/#p/'+id:'/#bell',self.location.origin)
+    const target=new URL(event.notification.data?.home?'/#home':event.notification.data?.expiry?'/#settings':valid(id)?'/#p/'+id:'/#bell',self.location.origin)
     const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true})
     const app=windows.find(c=>new URL(c.url).origin===target.origin&&new URL(c.url).pathname==='/')
     if(!app)return self.clients.openWindow(target.href)
+    if(event.notification.data?.home)return app.focus()
     if(valid(id))app.postMessage({release:id})
     else await app.navigate(target.href)
     return app.focus()

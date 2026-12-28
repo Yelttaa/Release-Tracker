@@ -200,7 +200,7 @@ function go(name){
   render(true)
   pane.scrollTop=destination
 }
-function clear(keepPending=false){
+function clear(keepPending=false,showJoin=false){
   latestNote=null
   sequence++
   hide()
@@ -218,16 +218,85 @@ function clear(keepPending=false){
   nav.hidden=true;nav.innerHTML=''
   lastBody=null
   updateBadge(0)
-  view.innerHTML=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker')+
-    '<h2>Associer cet appareil</h2><p class="muted">Utilise le code temporaire fourni par le client Windows. En démonstration, il se trouve dans Réglages → Appareils associés.</p>'+
+  const logo=title('<img width="35" height="35" src="/logo.svg" alt="">Release Tracker')
+  if(!showJoin&&/iPhone|iPad/.test(navigator.userAgent)){
+    const help=navigator.standalone?
+      'Vérifie ta connexion et les notifications de cette app, puis réessaie. Si ton accès a expiré ou a été révoqué, utilise un nouveau code.':
+      'Ouvre l’app depuis son icône sur l’écran d’accueil de ton iPhone pour retrouver ta session.'
+    view.innerHTML=logo+'<h2>Retrouver mon accès</h2><p class="muted">'+help+'</p>'+
+      '<button class="primary wide space" id="restore-phone">Réessayer</button><button class="secondary wide space" id="new-phone">Utiliser un nouveau code</button>'
+    $('#restore-phone').onclick=()=>location.reload()
+    $('#new-phone').onclick=()=>clear(false,true)
+    return
+  }
+  view.innerHTML=logo+
+    '<h2>Associer cet appareil</h2><p class="muted">Saisis le code à usage unique pour autoriser un nouvel appareil.</p>'+
     '<form data-form="join"><input aria-label="Code temporaire" name="value" autocomplete="off" autocapitalize="off" required placeholder="Code à usage unique"><button class="primary wide space">Associer</button></form>'
 }
-async function request(path,data,match=''){
+let reconnecting,signalRestored
+async function restorePhone(){
+  if(!navigator.serviceWorker||!window.PushManager||window.Notification?.permission!=='granted')return false
+  const reg=await registration||await navigator.serviceWorker.getRegistration()
+  const sub=await reg?.pushManager?.getSubscription()
+  if(!sub)return false
+  // Ne pas adresser le défi à l'ancienne version lors d'une mise à jour.
+  const ready=await new Promise(resolve=>{
+    const channel=new MessageChannel()
+    const finish=ok=>{
+      clearTimeout(timer)
+      navigator.serviceWorker.removeEventListener('controllerchange',ask)
+      channel.port1.close()
+      resolve(ok)
+    }
+    const ask=()=>{
+      const worker=reg.active
+      if(!worker||reg.installing||reg.waiting)return
+      navigator.serviceWorker.removeEventListener('controllerchange',ask)
+      worker.postMessage({type:'can-restore'},[channel.port2])
+    }
+    channel.port1.onmessage=e=>finish(e.data===true)
+    const timer=setTimeout(()=>finish(false),4000)
+    navigator.serviceWorker.addEventListener('controllerchange',ask)
+    ask()
+  })
+  if(!ready)return false
+  const {endpoint,keys}=sub.toJSON()
+  if(!endpoint||!keys?.auth)return false
+  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(endpoint+'\n'+keys.auth))
+  const hint=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')
+  if(!state){
+    $('#splash').hidden=true
+    view.innerHTML=title('Release Tracker')+'<p class="muted">Reconnexion à cet iPhone…</p>'
+  }
+  const done=new Promise(resolve=>{signalRestored=resolve})
+  const response=await fetch('/api/reconnect',{method:'POST',credentials:'same-origin',cache:'no-store',
+    redirect:'error',headers:{'X-RT-Client':'mobile','Content-Type':'application/json'},
+    body:JSON.stringify({hint}),signal:AbortSignal.timeout(7000)})
+  if(!response.ok)return false
+  let timeout
+  await Promise.race([done,new Promise(resolve=>{timeout=setTimeout(resolve,9500)})])
+  clearTimeout(timeout)
+  const check=await fetch('/api/start',{method:'POST',headers:{'X-RT-Client':'mobile','Content-Type':'application/json'},
+    credentials:'same-origin',cache:'no-store',body:'{}',signal:AbortSignal.timeout(7000)})
+  return check.ok
+}
+async function request(path,data,match='',retried=false){
   const res=await fetch('/api/'+path,{method:data?'POST':'GET',headers:{'X-RT-Client':'mobile','Content-Type':'application/json',...(match?{'If-None-Match':match}:{})},
     credentials:'same-origin',cache:'no-store',body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(7000)})
   if(res.status===304)return {same:true}
   const result=await res.json()
-  if(res.status===401)clear()
+  if(res.status===401){
+    if(!retried&&path!=='join'){
+      reconnecting??=restorePhone().catch(()=>false).finally(()=>{reconnecting=null;signalRestored=null})
+      if(await reconnecting){
+        if(path==='start')return {}
+        if(['state','notes','history'].includes(path))return request(path,data,'',true)
+        // Ne pas rejouer une commande après une coupure.
+        throw Object.assign(new Error('Accès rétabli. Vérifie la commande avant de réessayer.'),{status:409})
+      }
+    }
+    clear()
+  }
   if(!res.ok)throw Object.assign(new Error(result.error||'Demande refusée'),{status:res.status})
   return path==='state'?{value:result,tag:res.headers.get('etag')||''}:result
 }
@@ -316,7 +385,7 @@ async function act(kind,target,value){
   control?.classList.add('spinning')
   try{
     const res=await request('action',{kind,target,value,stamp:Date.now(),nonce:crypto.randomUUID()})
-    if(res.exit){clear();return true}
+    if(res.exit){clear(false,true);return true}
     if(control)await new Promise(r=>setTimeout(r,370))
     if(!await sync(true))return false
     if(res.pin){
@@ -604,6 +673,14 @@ for(const event of ['pointerup','keydown'])document.addEventListener(event,ev=>{
   if(ev.isTrusted&&state&&!offline&&!state.demo&&Date.now()-renewedAt>=3600000)resume()
 },{passive:true})
 navigator.serviceWorker?.addEventListener('message',async event=>{
+  if(event.data?.restored){
+    if(signalRestored)signalRestored()
+    else if(!state){
+      await resume()
+      if(state)route()
+    }
+    return
+  }
   const id=event.data?.release
   if(typeof id==='string'&&/^[\w-]{1,60}$/.test(id)){
     if(!await sync(true)&&(!state||!releases(state).some(v=>v.p.id===id))){
@@ -628,9 +705,11 @@ async function live(){
   setTimeout(live,1050)
 }
 if(location.hostname==='127.0.0.1')live()
-if('serviceWorker' in navigator){
+const registration=navigator.serviceWorker?.register('/sw.js',{updateViaCache:'none'}).catch(()=>null)
+if(registration){
   let checked=Date.now()
-  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(reg=>{
+  registration.then(reg=>{
+    if(!reg)return
     document.addEventListener('visibilitychange',()=>{
       if(!document.hidden&&Date.now()-checked>=3600000){
         checked=Date.now()

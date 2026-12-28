@@ -127,6 +127,16 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
   const subscription={endpoint:'https://web.push.apple.com/'+randomBytes(20).toString('base64url'),
     keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
   assert.equal((await call('action',sign({kind:'subscribe',value:subscription}),cookie)).status,200)
+  const hint=hash(subscription.endpoint+'\n'+subscription.keys.auth)
+  // Les réponses ne confirment ni l’existence du téléphone ni celle de sa session.
+  for(const key of [hash(subscription.endpoint),hint,hint]){
+    const response=await call('reconnect',{hint:key})
+    assert.equal(response.status,200)
+    assert.equal(await response.text(),'{}')
+    assert.equal(response.headers.has('set-cookie'),false)
+  }
+  assert.equal((await call('reconnect/finish',{proof:randomBytes(32).toString('base64url')})).status,401)
+  assert.equal((await call('state')).status,401)
   assert.equal((await call('action',sign({kind:'test',target:'gh-701'}),cookie)).status,200)
   const delivered=await until(s=>s.delivery)
   assert.equal(delivered.delivery.status,'accepted')

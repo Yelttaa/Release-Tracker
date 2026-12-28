@@ -1,6 +1,6 @@
 import {initHistory,append,historyPage,normalized} from './history71.mjs'
 import {DurableObject} from 'cloudflare:workers'
-import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
+import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth,transmit} from './connected.mjs'
 import {need,find,digest,alert} from './domain.mjs'
 import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation} from './notes71.mjs'
 import {delivered} from './parallel.mjs'
@@ -302,6 +302,14 @@ export class PrivateRelay extends DurableObject{
         }
         return answer
       })
+      if(data.path==='/api/reconnect'){
+        // Toujours la même réponse, même sans abonnement correspondant.
+        // Ne pas sérialiser le défi, les clés ou l'adresse de l'abonnement.
+        const delivery=result.recovery
+        if(delivery)this.ctx.waitUntil(transmit(delivery.subscription,this.env,
+          {recovery:delivery.proof,high:true}).catch(()=>{}))
+        return answer({},req)
+      }
       if(result.scan)this.ctx.waitUntil(this.scan())
       if(this.env.LAB71==='isolated'&&result.avatar)return new Response(null,{status:404})
       return result.avatar?await photo(result.avatar):answer(result,req)

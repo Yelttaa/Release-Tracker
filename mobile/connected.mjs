@@ -14,7 +14,6 @@ const day=86400000
 const month=28*day
 // L'ouverture de l’app renouvelle l’association. Les contrôles en arrière-plan ne la prolongent pas.
 function renew(dev,session,now){
-  if(dev.pending?.deadline<=now)delete dev.pending
   if(dev.pending)return {}
   if(now-(dev.rotated||0)>=day){
     const cookie=token()
@@ -71,9 +70,11 @@ function validateSubscription(sub){
 export async function transmit(sub,env,notification,send=fetch){
   const subscription=validateSubscription(sub)
   const {release,unread,type,display,notice}=notification
-  const data=JSON.stringify({v:71,release,unread,type,display,event:notice})
+  const data=JSON.stringify(notification.recovery?
+    {v:71,type:'reconnect',proof:notification.recovery}:
+    {v:71,release,unread,type,display,event:notice})
   need(new TextEncoder().encode(data).length<=3000,'Alerte trop longue')
-  const payload=await buildPushPayload({data,options:{ttl:3600}},
+  const payload=await buildPushPayload({data,options:{ttl:notification.recovery?120:3600}},
     subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
   const headers=new Headers(payload.headers)
   if(notice)headers.set('Topic',hash(notice).slice(0,32))
@@ -402,6 +403,10 @@ function enforceTrust(db){
 export function advance(db,now){
   const {s}=db
   db.devices=db.devices.filter(d=>d.until>now)
+  for(const d of db.devices){
+    if(d.recovery?.until<=now)delete d.recovery
+    if(d.pending?.deadline<=now)delete d.pending
+  }
   enforceTrust(db)
   s.commands=s.commands.filter(c=>c.device==='pc'||db.devices.some(d=>d.id===c.device))
   // Reprendre une seule fois les extractions antérieures, sans réémettre leurs alertes.
@@ -521,6 +526,30 @@ export function route(db,{path,body:b,session,auth},env,now){
     return reply
   }
   const dev=deviceFor(db,session,now)
+  // L'empreinte choisit seulement la destination déjà inscrite. Elle n'ouvre
+  // aucun accès. La preuve n'est livrée qu'au service worker de cet appareil.
+  if(path==='/api/reconnect'){
+    if(dev||!env.VAPID_PRIVATE||!env.VAPID_PUBLIC||!env.VAPID_SUBJECT||
+      typeof b.hint!=='string'||!/^[a-f0-9]{64}$/.test(b.hint))return {}
+    const owner=db.devices.find(d=>d.subscription&&hash(d.subscription.endpoint+'\n'+d.subscription.keys.auth)===b.hint)
+    if(!owner||owner.recovery?.until>now)return {}
+    const proof=token()
+    owner.recovery={digest:hash(proof),until:now+120000}
+    return {recovery:{subscription:owner.subscription,proof}}
+  }
+  if(path==='/api/reconnect/finish'){
+    need(typeof b.proof==='string'&&validKey.test(b.proof),'Accès refusé',401)
+    const digest=hash(b.proof)
+    const owner=db.devices.find(d=>d.subscription&&d.recovery?.until>now&&d.recovery.digest===digest)
+    need(owner&&(!dev||dev===owner),'Accès refusé',401)
+    delete owner.recovery
+    if(dev)return {}
+    // Ne jamais réinscrire un appareil. La session précédente reste valide
+    // jusqu'à la première requête du téléphone avec son nouveau cookie.
+    const cookie=token()
+    owner.pending={digest:hash(cookie),at:now,deadline:now+120000}
+    return {cookie}
+  }
   if(path==='/api/join'){
     need(!dev&&typeof b.pin==='string'&&validKey.test(b.pin)&&db.pair?.until>now&&
       db.pair.digest===hash(b.pin)&&db.devices.length<6,'Code invalide, expiré ou déjà utilisé',403)
@@ -569,14 +598,17 @@ export function route(db,{path,body:b,session,auth},env,now){
     case 'subscribe':
       need(env.VAPID_PUBLIC&&env.VAPID_PRIVATE&&env.VAPID_SUBJECT,'Web Push non configuré')
       dev.subscription=validateSubscription(value)
+      delete dev.recovery
       // Un abonnement Apple réutilisé après réassociation ne doit pas recevoir deux exemplaires.
       for(const other of db.devices)if(other!==dev&&other.subscription?.endpoint===dev.subscription.endpoint){
         delete other.subscription
+        delete other.recovery
         delete other.delivery
       }
       delete dev.delivery
       return {message:'Notifications activées'}
     case 'unsubscribe':
+      delete dev.recovery
       delete dev.subscription
       delete dev.delivery
       return {message:'Notifications désactivées'}
@@ -653,7 +685,7 @@ export async function decode(req,origin){
     body,auth:h.get('authorization')}
 }
 export function answer(data,req){
-  const {cookie,...result}=data
+  const {cookie,recovery,...result}=data
   const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
   if(cookie||data.exit)headers['Set-Cookie']='__Host-rt7='+(cookie||'')+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age='+(cookie?month/1000:0)
   if(req.method==='GET'){

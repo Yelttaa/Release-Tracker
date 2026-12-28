@@ -87,6 +87,14 @@ python -B windows.py pair
 
 Edge affiche le QR local temporaire. Ne pas le partager. Sa valeur est placée dans le fragment de l’adresse et retirée par la PWA avant la demande d’association. Le serveur conserve une empreinte et délivre une session individuelle HttpOnly, Secure et SameSite strict. L’accès expire après 28 jours sans réouverture ou activité dans la PWA. Un retour au premier plan renouvelle la session. Le secret de session change à la première réouverture après 24 h. Le serveur confirme le changement dès la première requête utilisant le nouveau cookie. Un échec réseau avant réception laisse le précédent utilisable. Ni les contrôles du PC ni les envois Web Push ne prolongent l’accès. La révocation retire les commandes non traitées de cet appareil. La copie hors ligne des données connectées est facultative par appareil. Si elle est activée, le navigateur conserve une copie locale lisible des données du profil. Au rechargement hors ligne, l’application vérifie une ancienneté maximale de 24 h. Une révocation à distance ne peut effacer un appareil déconnecté avant son retour en ligne.
 
+### Retrouver l’accès sur le même iPhone en V7.1
+
+Ouvrir l’app depuis l’icône déjà associée sur l’écran d’accueil. Une session valide donne directement accès au tableau de bord. Si le cookie manque, l’app peut retrouver la même association avec les notifications autorisées et l’abonnement Web Push d’origine. Laisser l’app ouverte quelques secondes avec Internet. La bannière « iPhone reconnu » confirme la récupération. Le PC peut rester éteint.
+
+L’empreinte de l’abonnement sert uniquement à retrouver une destination déjà enregistrée. Le relais adresse une preuve chiffrée à cette destination, valable deux minutes et utilisable une seule fois. Le service worker l’échange contre un cookie HttpOnly sur la même origine. Le téléphone rejoint son association existante. Aucune commande interrompue n’est relancée par la reconnexion.
+
+Si la livraison échoue, vérifier le réseau et les notifications puis réessayer après deux minutes. Ne pas désinstaller l’app ni effacer ses données. Une première installation, une révocation ou 28 jours sans activité nécessitent une nouvelle association. Il en va de même en cas de perte simultanée de la session et de l’abonnement. Les icônes de test et de production ont des accès distincts.
+
 ## Limites et vérifications à faire avant tout usage quotidien
 
 - La recette connectée interroge uniquement les publications publiques. Elle examine jusqu’à quatre publications récentes par dépôt, y compris les préversions, sur un maximum de 20 dépôts. L’état initial n’envoie pas d’anciennes alertes. Les nouveaux contrôles sont indépendants du PC. Les contrôles manuels sont limités à un toutes les 30 minutes en plus du contrôle planifié.
