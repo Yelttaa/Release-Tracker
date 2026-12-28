@@ -10,6 +10,7 @@ import uuid
 from urllib.request import build_opener, ProxyHandler, Request
 
 import windows
+import updater71
 import Receiver as rt
 from desktop65 import Window, application, scroll, compact, size_text
 from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
@@ -90,7 +91,8 @@ class Unified(Dashboard,Window):
     def __init__(self,client,stop=None,requests=None):
         self.client=client
         self.file_preview=client.preview
-        self.environment="Démo liée" if client.preview else "V7.1.2"
+        self.version=updater71.display_version()
+        self.environment="Démo liée" if client.preview else "V"+self.version
         self.details=None
         self.detail_key=None
         self.transfers={}
@@ -99,7 +101,7 @@ class Unified(Dashboard,Window):
         self.error=False
         self.busy=False
         super().__init__(rt,stop or threading.Event(),requests or queue.Queue(),None,True)
-        self.setWindowTitle("Release Tracker   ·   V7.1.2 Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
+        self.setWindowTitle(f"Release Tracker   ·   V{self.version} Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
         if not client.preview:
             self.cfg=client.settings
             self.expanded=self.cfg.get("collapsed") not in (True,"true","1")

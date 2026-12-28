@@ -418,7 +418,7 @@ class Window(QMainWindow):
             col.addSpacing(8)
         f,h=line(True,3)
         if wide:
-            h.addWidget(text("  v7.1   •   Unified" if getattr(self,"unified",False) else "  v6.5   •   "+("Aperçu" if self.demo else "En arrière-plan"),12,DIM))
+            h.addWidget(text(f"  v{self.version}   •   Unified" if getattr(self,"unified",False) else "  v6.5   •   "+("Aperçu" if self.demo else "En arrière-plan"),12,DIM))
             h.addStretch()
         quit_button=button("",self.stop.set,"power","quiet",DIM)
         quit_button.setToolTip("Quitter Release Tracker")

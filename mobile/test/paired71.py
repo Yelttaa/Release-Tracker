@@ -9,7 +9,7 @@ import re
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 os.environ["QT_QPA_PLATFORM"]="offscreen"
 import desk71
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QPushButton, QLabel
 from PySide6.QtTest import QTest
 from PySide6.QtCore import Qt
 
@@ -26,6 +26,9 @@ win.show()
 win.sync_timer.stop()
 win.timer.stop()
 win.received(client.load())
+version=desk71.updater71.display_version()
+assert f"V{version} Unified" in win.windowTitle()
+assert any(label.text().strip()==f"v{version}   •   Unified" for label in win.sidebar.findChildren(QLabel))
 assert win.data["counts"]["stars"]==13
 assert win.data["counts"]["installed"]==12
 assert win.data["counts"]["updates"]==len(win.updates())

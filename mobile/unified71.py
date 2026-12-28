@@ -226,12 +226,12 @@ def loop(agent,background):
     def listen():
         while not stop.is_set():
             if rt.instance.requested(400):requests.put(0)
-    rt.label="V7.1 Unified"
+    import updater71
+    rt.label=f"V{updater71.display_version()} Unified"
     try:rt.tray_image=tray_logo()
     except OSError:rt.tray_image=None
     threads=[threading.Thread(target=target,daemon=True) for target in (tray,listen,lambda:work(agent,stop,wake,client))]
     if getattr(agent,"stable",False):
-        import updater71
         threads.append(threading.Thread(target=updater71.daily,args=(stop,client.settings),daemon=True))
     for thread in threads:thread.start()
     def ready():

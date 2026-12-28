@@ -17,12 +17,19 @@ import runtime65
 
 require=windows.require
 safe=windows.archive.safe_path
-VERSION=70102
+VERSION=70103
 MANIFEST="mobile/release71.json"
 FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
     "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",
     "summary7.py","transfer7.py","updater71.py","controls71.py","public/192.png")))
 mutex=threading.Lock()
+
+
+def display_version():
+    """Version du paquet en cours d'exécution, y compris après un retour arrière."""
+    major,rest=divmod(VERSION,10000)
+    minor,patch=divmod(rest,100)
+    return f"{major}.{minor}.{patch}"
 
 
 def digest(raw):
