@@ -1,5 +1,6 @@
 """Assistant de recette iPhone. N’utilise que le profil et le relais réservés aux essais."""
 import sys
+from pathlib import Path
 import time
 import subprocess
 import threading
@@ -9,6 +10,27 @@ from PySide6.QtGui import QPixmap
 from lab71 import Lab,lab,agent,windows
 from unified71 import Client,work
 from desk71 import Unified,application,theme,button,text,COLORS,INK,DIM
+
+
+RUN_ONCE=r"Software\Microsoft\Windows\CurrentVersion\RunOnce"
+
+
+def schedule_once(enable=True):
+    """Activé uniquement par clic dans l'assistant. Aucun remplacement d'une valeur existante."""
+    import winreg
+    args=[str(Path(sys.executable).with_name("pythonw.exe")),"-B",str(Path(__file__).resolve()),"--once"]
+    windows.require(Path(args[0]).is_file())
+    command=subprocess.list2cmdline(args)
+    windows.require(len(command)<=260)
+    name="ReleaseTracker71LabOnce"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,RUN_ONCE,0,winreg.KEY_READ|winreg.KEY_SET_VALUE) as key:
+        try:
+            value=winreg.QueryValueEx(key,name)
+            windows.require(value==(command,winreg.REG_SZ))
+            if not enable:winreg.DeleteValue(key,name)
+        except FileNotFoundError:
+            if enable:winreg.SetValueEx(key,name,0,winreg.REG_SZ,command)
+        if enable:windows.require(winreg.QueryValueEx(key,name)==(command,winreg.REG_SZ))
 
 
 def qr(url):
@@ -47,9 +69,21 @@ class Pair(QDialog):
         self.make=button("Générer le QR d’association",self.issue,"device","main")
         v.addWidget(self.make)
         v.addWidget(button("Ouvrir le client de test Windows",self.accept,"repos"))
+        self.once=button("Lancer le test à la prochaine connexion",self.plan,"clock")
+        self.scheduled=False
+        v.addWidget(self.once)
         self.clock=QTimer(self)
         self.clock.timeout.connect(self.tick)
         self.finished.connect(self.reset)
+
+    def plan(self):
+        try:
+            schedule_once(not self.scheduled)
+            self.scheduled=not self.scheduled
+            self.once.setText("Annuler le lancement unique" if self.scheduled else "Lancer le test à la prochaine connexion")
+            self.stamp.setText("Lancement unique prévu · données fictives" if self.scheduled else "Lancement annulé")
+        except (OSError,ValueError):
+            QMessageBox.warning(self,"Démarrage de test","Le lancement unique n’a pas pu être vérifié.")
 
     def issue(self):
         self.reset()
@@ -88,19 +122,21 @@ def run():
             dialog.reset()
             print("Assistant de recette et QR local validés, aucune association créée.")
             return
-        windows.require(len(sys.argv)==1)
+        once=sys.argv[1:]==["--once"]
+        windows.require(once or len(sys.argv)==1)
         with (lab/"recette.lock").open("a+b") as lock:
             lock.seek(0)
             msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-            dialog=Pair(api)
-            if not dialog.exec():return
+            if not once:
+                dialog=Pair(api)
+                if not dialog.exec():return
             pc=agent(api)
             stop,wake=threading.Event(),threading.Event()
             client=Client(pc,wake)
             client.preview=True
             thread=threading.Thread(target=work,args=(pc,stop,wake,client),daemon=True)
             window=Unified(client,stop)
-            window.setWindowTitle("Test RT 7.1 · Cloudflare · Données fictives")
+            window.setWindowTitle("Test RT 7.1 · "+("Démarrage unique · " if once else "")+"Cloudflare · Données fictives")
             window.sync_timer.setInterval(5000)
             thread.start()
             window.reveal()

@@ -7,7 +7,9 @@ const action=(kind,id,mark,name,cls='secondary')=>btn(kind,icon(mark,19)+name,cl
 const choice=(name,selected,values)=>'<div class="choices">'+values.map(([k,label])=>btn(name,label,k===selected?'chip chosen':'chip','',k)).join('')+'</div>'
 const toggle=(label,kind,checked,id,mark)=>`<button role="switch" aria-checked="${checked}" data-action="${kind}" data-id="${e(id)}" class="row switch">${icon(mark)}<span class="grow">${label}</span><i></i></button>`
 const linkRow=(name,kind,mark)=>btn(kind,icon(mark)+'<span class="grow">'+name+'</span>'+icon('right',17),'row')
-const amount=n=>n.toLocaleString('fr-FR',{maximumFractionDigits:1})+' Mo'
+const amount=n=>n>0&&n<1/1024?Math.max(1,Math.round(n*1048576))+' o':
+  n>0&&n<.1?(1024*n).toLocaleString('fr-FR',{maximumFractionDigits:1})+' ko':
+  n.toLocaleString('fr-FR',{maximumFractionDigits:1})+' Mo'
 const date=t=>short(t)+' à '+clock(t)
 const jobLabel=j=>j.zipOnly&&j.state==='done'?'ZIP vérifié':states[j.state]
 const active=j=>!['done','cancelled','error'].includes(j.state)
@@ -133,7 +135,7 @@ function publication(s,key,offline){
     ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p class="original">'+e(p.original)+'</p></details>':''}</div>
     ${p.archives?.length>1?'<label>Archive ZIP<select id="archiveChoice">'+p.archives.map(a=>'<option value="'+a.asset+'">'+e(a.file)+' · '+amount(a.size)+'</option>').join('')+'</select></label>':p.file?'<div class="file">'+icon('box')+'<span class="grow">'+e(p.file)+'</span>'+amount(p.size)+'</div>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
-    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
+    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
     ${!p.withdrawn&&archive?.state==='done'?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
     ${p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
     <a class="row" href="${urlFor(r,p)}" rel="noopener noreferrer" target="_blank">${icon('link',18)} Publication GitHub</a>
@@ -161,7 +163,7 @@ export function sheet(s,type,key,offline){
       field('Version Windows',s.demo?'Simulation':s.version)+
       field('Synchronisation',s.synced?date(s.synced):s.demo?date(s.last):'—')+
       field('Transferts actifs',String(s.jobs.filter(active).length))+
-      field('Commandes',offline?'—':String(s.commands.length))+
+      (s.labResult?field('Dernier essai différé',(s.labResult.offline?'PC hors ligne':'PC connecté')+' · '+date(s.labResult.at)):'')+field('Commandes',offline?'—':String(s.commands.length))+
       field('Surveillance',s.demo?'Simulation':s.monitor||'Inconnue'))+linkRow('Appareils associés','devices','pc')]
     case 'context':{
       const r=s.repos.find(r=>r.id===key)
@@ -210,7 +212,7 @@ export function sheet(s,type,key,offline){
       const v=statistics(s,days)
       return group(days+' jours · UTC',panel(field('Contrôles réussis',v.success)+field('Téléchargements',String(v.downloads))+
         field('Volume transféré',amount(v.bytes/1048576))+v.top.map(([n,name])=>field(e(name),String(n)+' publ.')).join('')))
-    }).join('')+group('Activité',activity(s,5000))]
+    }).join('')+(s.demo||offline?'':linkRow('Historique complet','journal','clock'))+group('Activité',activity(s,5000))]
     case 'devices':return ['Appareils',panel((s.demo?toggle('PC Windows simulé','pc',s.pc,'','pc'):'')+(s.devices||[]).map((d,i)=>'<div class="row">'+icon('phone')+'<span class="grow">'+(d.self?'Cet appareil':'Appareil '+(i+1))+(d.mark?'<span class="sub">'+e(d.mark)+'</span>':'')+'</span>'+btn('revoke','Révoquer','red','',d.id)+'</div>').join(''))+(s.demo?'<p class="muted space">Désactive le PC pour tester la file hors ligne. Les commandes sont simulées.</p>'+btn('pair','Associer un navigateur local','primary wide space'):'<p class="muted space">Utilise le QR temporaire du client Windows pour associer un autre appareil.</p>')]
     case 'diag':return ['Diagnostic',panel(field(s.demo?'Serveur local':'Relais privé',offline?'Hors ligne':'Connecté')+field(s.demo?'PC simulé':'PC Windows',offline?'État inconnu':s.pc?'En ligne':'Hors ligne')+field('Dernier contrôle',s.last?date(s.last):'—')+field('Prochain contrôle',s.next?date(s.next):'—')+
       field('Publications',String(counts(s).releases))+field('Téléchargements',String(counts(s).downloads))+

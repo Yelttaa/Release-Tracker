@@ -222,3 +222,115 @@ test('Déclencheur autonome • première lecture, nouveauté, livraison unique 
   assert.equal(status.seen,0)
   assert.deepEqual(status.checks,[2,1,0].map(i=>({at:start+i*1800000,result:'ok',online:false})))
 })
+
+test('Historique SQLite privé paginé sur deux appareils, ordre stable et double import',async t=>{
+  const {call,pc,sign}=await isolatedWorker(t,'')
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  assert.equal((await call('history',{})).status,401)
+  const sources=[{repo:'demo/atlas',star:true}]
+  await pc({op:'poll',sources})
+  const snap=await (await pc({op:'desktop'})).json()
+  const id=snap.repos[0].id
+  assert.equal((await pc({op:'desktop-seed',revision:snap.revision,items:[{id}],
+    legacy:{rules:[{id}],prefs:{},transfers:[]}})).status,200)
+  const at=Date.now()-100
+  const upload=events=>pc({op:'desktop-import-history',events})
+  const events=Array.from({length:100},(_,ordinal)=>({ordinal,at,source:id,tag:'v2',kind:'release'}))
+  for(let i=0;i<2;i++)assert.equal((await upload(events)).status,200)
+  await upload([{...events[0],at:at-1,kind:'down'}])
+  assert.equal((await upload([{...events[0],tag:'private/path'}])).status,400)
+  const first=await (await call('history',{},cookie)).json()
+  assert.equal(first.events.length,100)
+  assert.deepEqual(first,await (await pc({op:'desktop-history'})).json())
+  const last=await (await call('history',{cursor:first.next},cookie)).json()
+  assert.equal(last.events.length,1)
+  assert.equal(last.next,null)
+  assert.equal((await call('history',{cursor:[1,'bad']},cookie)).status,400)
+  assert.equal((await call('action',sign({kind:'desktop-import-history'}),cookie)).status,403)
+})
+
+test('Vingt dépôts à cent publications et plusieurs ZIP, textes hors profil et second contrôle 304',async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      const m=/sample(\\d+)\\/releases/.exec(url)
+      if(!m)return new Response(null,{status:404})
+      if(new Headers(options.headers).has('If-None-Match'))return new Response(null,{status:304})
+      const start=Number(m[1])*100
+      const rows=Array.from({length:100},(_,i)=>({
+        id:start+i,tag_name:'v'+(start+i),published_at:new Date(Date.now()-(i+1)*60000).toISOString(),
+        author:{id:123,login:'demo'},body:'Version '+(start+i)+'\\n'+'Éléments publics. '.repeat(350),
+        assets:Array.from({length:8},(_,j)=>({name:'exemple-public-'+j+'-v1234567890.zip',id:10*(start+i)+j,size:2048}))
+      }))
+      return Response.json(rows,{headers:{etag:'"v1"'}})
+    }
+  `
+  const {mf,pc,call}=await isolatedWorker(t,network)
+  const sources=Array.from({length:20},(_,i)=>({repo:'demo/sample'+(i+1)}))
+  await pc({op:'poll',sources})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const worker=await mf.getWorker('relay')
+  for(let i=0;i<2;i++){
+    const run=await worker.scheduled({scheduledTime:new Date(Math.floor(Date.now()/1800000)*1800000+i*1800000),cron:'*/30 * * * *'})
+    assert.equal(run.outcome,'ok')
+    const status=await (await pc({op:'status'})).json()
+    assert.equal(status.scanUsage.requests,20)
+    assert.equal(status.scanUsage.unchanged,i*20)
+    const s=await (await call('state',null,cookie)).json()
+    assert.equal(s.notices.length,0)
+    assert.equal(s.repos.length,20)
+    assert.ok(s.repos.every(r=>r.releases.length===100))
+    const p=s.repos[0].releases[0]
+    assert.equal(p.archives.length,8)
+    assert.equal(p.original,'')
+    const note=await (await call('notes',{target:p.id},cookie)).json()
+    assert.ok(note.original.length>5000)
+    assert.deepEqual(note,await (await pc({op:'desktop-notes',target:p.id})).json())
+    assert.equal((await call('notes',{target:p.id})).status,401)
+  }
+})
+
+if(process.env.RT71_FULL_CLOCK==='1')test('Essai différé de deux minutes sans pulsation du PC, puis remise unique au réveil',{timeout:165000},async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      const req=new Request(url,options)
+      if(!url.startsWith('https://web.push.apple.com/')||req.method!=='POST'||
+        req.headers.get('content-encoding')!=='aes128gcm')throw Error('Envoi non prévu')
+      return new Response(null,{status:201})
+    }
+  `
+  const {call,pc,sign}=await isolatedWorker(t,network,{LAB71:{type:'text',value:'isolated'}})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=(kind,target,value)=>call('action',sign({kind,target,value}),cookie)
+  const src={repo:'demo/azur',bootstrap:[{id:803,tag_name:'v1.2.0',body:'Essai',
+    published_at:new Date().toISOString(),assets:[{name:'exemple.zip',id:503,size:291}]}]}
+  await pc({op:'poll',sources:[src]})
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  const sub={endpoint:'https://web.push.apple.com/'+randomUUID(),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
+  assert.equal((await mobile('subscribe','',sub)).status,200)
+  const start=Date.now()
+  assert.equal((await mobile('lab-delay')).status,200)
+  assert.equal((await mobile('lab-delay')).status,409)
+  await new Promise(resolve=>setTimeout(resolve,121000))
+  let status
+  for(let i=0;i<30;i++){
+    status=await (await pc({op:'status'})).json()
+    if(status.pushStatus[0]?.status==='accepted')break
+    await new Promise(resolve=>setTimeout(resolve,500))
+  }
+  assert.equal(status.labResult.offline,true)
+  assert.ok(status.labResult.at>=start+119500)
+  assert.equal(status.pushStatus[0].status,'accepted')
+  assert.equal(status.push,0)
+  assert.equal((await mobile('download','gh-803')).status,200)
+  assert.equal((await mobile('download','gh-803')).status,409)
+  const c=(await (await pc({op:'poll'})).json()).command
+  assert.equal(c.kind,'download')
+  assert.equal(c.release,'gh-803')
+  assert.equal((await (await pc({op:'poll',ack:c.id,accepted:true})).json()).command,null)
+  assert.equal((await (await pc({op:'status'})).json()).transfers,1)
+})

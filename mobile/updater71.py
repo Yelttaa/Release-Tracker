@@ -17,7 +17,7 @@ import runtime65
 
 require=windows.require
 safe=windows.archive.safe_path
-VERSION=70100
+VERSION=70101
 MANIFEST="mobile/release71.json"
 FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
     "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",
@@ -30,7 +30,11 @@ def digest(raw):
 
 
 def manifest(source):
-    return {"build":VERSION,"files":{name:digest((source/name).read_bytes()) for name in FILES}}
+    # Le canal GitHub fournit les octets Git (LF), même si Windows a extrait le fichier en CRLF.
+    def raw(name):
+        data=(source/name).read_bytes()
+        return data if name.endswith(".png") else data.replace(b"\r\n",b"\n")
+    return {"build":VERSION,"files":{name:digest(raw(name)) for name in FILES}}
 
 
 def validate(item):
@@ -81,6 +85,8 @@ def prepare(home,read=rt.read_url):
     require(re.fullmatch("[a-f0-9]{40}",sha))
     require((entry.get("author") or {}).get("login","").casefold()==rt.repo.split("/")[0].casefold())
     require(entry["commit"]["verification"]["verified"] is True)
+    signer=(entry.get("committer") or {}).get("login","").casefold()
+    require(signer in (rt.repo.split("/")[0].casefold(),"web-flow"))
     item=json.loads(fetch(read,MANIFEST,sha))
     validate(item)
     highest=max([VERSION,state.get("blocked",0)]+[v["build"] for v in (state.get("active"),state.get("pending")) if v])
@@ -168,13 +174,33 @@ def daily(stop,settings):
         if stop.wait(86400):return
 
 
+def supervise(home,start):
+    """Le parent ne quitte qu'après le signal de santé, ou la reprise du dernier paquet valide."""
+    for attempt in range(2):
+        try:
+            root=select(home)
+            if not root:return False
+            process=start(root)
+            if not read_config(home).get("testing"):return True
+            limit=time.monotonic()+45
+            while time.monotonic()<limit:
+                if not read_config(home).get("testing"):return True
+                if process.poll() is not None:break
+                time.sleep(.2)
+            if not read_config(home).get("testing"):return True
+            # Un programme vivant, même lent, conserve son verrou. Ne jamais le doubler ni le tuer.
+            if process.poll() is None:return True
+        except (ValueError,OSError,KeyError,TypeError):
+            if not any(read_config(home).get(k) for k in ("active","pending")):return False
+        restore(home)
+    return False
+
+
 def launch():
     # Le lanceur d’origine reste disponible pour la récupération.
     if not (windows.ROOT/"profile71.dpapi").is_file():return False
     if sys.argv[1:] not in ([],["--background"]):return False
-    try:
-        root=select(home_dir())
-        if not root:return False
+    def start(root):
         qt=runtime65.target(home_dir(),(root/rt.QT_LOCK).read_bytes())
         argv=[sys.executable,"-I","-B","-c",
               "import sys,pathlib;sys.path[:0]=[x for x in sys.argv[1:4] if x];"
@@ -182,10 +208,18 @@ def launch():
               "windows.launcher=sys.argv[5];sys.argv=sys.argv[5:];import unified71;unified71.run()",
               str(root/"mobile"),str(root),str(qt) if qt.is_dir() else "",str(windows.ROOT),
               str(windows.HERE/"unified71.py"),*sys.argv[1:]]
-        subprocess.Popen(argv,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-        return True
+        return subprocess.Popen(argv,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    gate=rt.Instance(False,scope="ReleaseTrackerPC.71.Launch",show=False)
+    try:
+        # Un second clic sur un client actif doit seulement réafficher sa fenêtre.
+        existing=rt.Instance(False,scope="ReleaseTrackerPC.71",show="--background" not in sys.argv)
+        try:
+            if not existing.primary or not gate.primary:return True
+        finally:existing.close()
+        return supervise(home_dir(),start)
     except Exception:
         return False
+    finally:gate.close()
 
 
 if __name__=="__main__" and sys.argv[1:]==["--manifest"]:

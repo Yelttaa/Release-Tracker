@@ -234,8 +234,10 @@ def loop(agent,background):
         import updater71
         threads.append(threading.Thread(target=updater71.daily,args=(stop,client.settings),daemon=True))
     for thread in threads:thread.start()
-    if getattr(agent,"stable",False) and getattr(windows,"launcher",None):
-        updater71.healthy(updater71.home_dir())
+    def ready():
+        if getattr(agent,"stable",False) and getattr(windows,"launcher",None):
+            updater71.healthy(updater71.home_dir())
+    if background:ready()
     if not background:requests.put(0)
     while requests.empty() and not stop.wait(.2):pass
     if not stop.is_set():
@@ -243,6 +245,7 @@ def loop(agent,background):
         app=desk71.application()
         win=desk71.Unified(client,stop,requests)
         win.reveal()
+        if not background:ready()
         app.exec()
     stop.set()
     wake.set()

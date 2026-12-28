@@ -107,6 +107,8 @@ function syncSources(s,items,now){
       r.star=item.star===true
     }
     r.approved=true
+    if(item.downloadOnly===true)r.downloadOnly=true
+    else delete r.downloadOnly
     // Amorçage en lecture seule par le PC associé, uniquement pour une liste encore vide.
     if(!r.releases.length&&r.active&&Array.isArray(item.bootstrap)&&item.bootstrap.length){
       const entries=item.bootstrap.slice(0,100)
@@ -380,9 +382,19 @@ function exchange(s,b,now){
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
     pending:r.active&&r.approved!==false&&r.translate!==false?r.releases.filter(p=>p.original&&(b.summaryRevision===2?p.summaryRevision!==2:!p.translated)).slice(0,1).map(({id,tag,original})=>({id,tag,original})):[]})):undefined}
 }
+function enforceTrust(db){
+  // Une révocation doit s'appliquer avant la prochaine commande, même si le PC
+  // n'a pas encore mis à jour son instantané local des appareils.
+  for(const r of db.s.repos){
+    if(!r.downloadOnly||db.devices.some(d=>d.id===db.provenance?.[r.id]))continue
+    r.approved=false
+    db.s.commands=db.s.commands.filter(c=>c.kind!=='download'||!r.releases.some(v=>v.id===c.target))
+  }
+}
 export function advance(db,now){
   const {s}=db
   db.devices=db.devices.filter(d=>d.until>now)
+  enforceTrust(db)
   s.commands=s.commands.filter(c=>c.device==='pc'||db.devices.some(d=>d.id===c.device))
   // Reprendre une seule fois les extractions antérieures, sans réémettre leurs alertes.
   if(!db.downloadHistoryV1){
@@ -408,6 +420,11 @@ export function route(db,{path,body:b,session,auth},env,now){
     if(b.op==='desktop-seed'){
       if(b.legacy)need(b.revision===hash(JSON.stringify(desktop(s))),'Catalogue modifié',409)
       return seed(db,b.items,now,b.declare,b.legacy)
+    }
+    if(b.op==='desktop-history')return {historyPage:true}
+    if(b.op==='desktop-import-history'){
+      need(db.legacyImported,'Import initial requis',409)
+      return {importEvents:true}
     }
     if(b.op==='desktop-notes')return note(s,b.target)
     if(b.op==='desktop-files')return files(s,b,now)
@@ -456,6 +473,7 @@ export function route(db,{path,body:b,session,auth},env,now){
     }
     need(b.op==='poll')
     const reply=exchange(s,b,now)
+    enforceTrust(db)
     // Seule l'API du PC expose les identifiants de confiance, sans cookie ni jeton.
     if(b.trust71){
       // Les ajouts et révocations sont visibles dès le prochain battement.
@@ -482,10 +500,11 @@ export function route(db,{path,body:b,session,auth},env,now){
   }
   need(dev,'Association nécessaire',401)
   if(path==='/api/start')return renew(dev,session,now)
+  if(path==='/api/history')return {historyPage:true}
   if(path==='/api/notes')return note(s,b.target)
   if(path==='/api/state'){
     const {commands,notices,...rest}=s
-    return {...rest,lab71:env.LAB71==='isolated',prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
+    return {...rest,lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
       delivery:dev.delivery,demo:false,associationUntil:dev.until,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
@@ -507,6 +526,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       const key=kind==='logout'?dev.id:target
       need(db.devices.some(d=>d.id===key))
       db.devices=db.devices.filter(d=>d.id!==key)
+      enforceTrust(db)
       s.commands=s.commands.filter(c=>c.device!==key)
       return {exit:key===dev.id,message:'Accès révoqué'}
     }

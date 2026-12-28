@@ -1,5 +1,6 @@
 """Migration réversible. L'historique brut et les chemins restent chiffrés sur le PC."""
 import io
+import re
 from pathlib import Path
 import tempfile
 import uuid
@@ -106,6 +107,41 @@ def legacy_payload(profile,snap,metadata):
     return dict(prefs=dict(zipOnly=not prefs.get("extract",True),keepZip=not prefs.get("delete_zip",True),
                            confirmTransfer=bool(prefs.get("notify",True)),notifyFailure=bool(prefs.get("notify_failure",False))),
                 rules=rules,transfers=sorted(events.values(),key=lambda x:x["at"],reverse=True)[:200])
+
+
+def history_events(record,snap):
+    """Exporter uniquement des événements structurés, jamais le titre ou le corps ntfy."""
+    sources={r["repo"].lower():r["id"] for r in snap["repos"]}
+    seen={}
+    def row(stamp,kind,name=None,tag=None):
+        source=sources.get(name)
+        if not source or not tag or not TAG.fullmatch(tag):tag=None
+        at=int(stamp*1000)
+        index=(at,kind,source,tag)
+        pos=seen.get(index,0)
+        seen[index]=pos+1
+        return dict(at=at,kind=kind,source=source,tag=tag,ordinal=pos)
+    for _,stamp,title,body in record.get("alerts",[]):
+        kind={"Dépôt inaccessible":"down","Suivi rétabli":"up","Rappel de mise à jour":"reminder"}.get(title)
+        m=re.search(r"https://github[.]com/([a-z0-9_.-]+/[a-z0-9_.-]+)/releases/tag/([a-z0-9_.+-]{1,90})(?:\s|$)",body,re.I)
+        if body.startswith("Version retirée"):kind="withdrawn"
+        yield row(stamp,kind or ("release" if m else "other"),m[1].lower() if m else None,m[2] if m else None)
+    profile=record["desktop"]
+    unique=set()
+    for url,item in list(profile.get("completed",{}).items())+profile.get("preferences",{}).get("transfers",[]):
+        if len(item)<2 or not legacy.valid_link(url,True) or (url,item[0]) in unique:continue
+        unique.add((url,item[0]))
+        name,tag=windows.archive.identify(url)
+        complete=item[1].startswith(("Terminé","Extraction terminée","Déjà extrait"))
+        yield row(item[0],"transfer" if complete else "failed",name.lower(),tag)
+
+
+def sync_history(api,record,snap):
+    events=list(history_events(record,snap))
+    for pos in range(0,len(events),100):
+        batch=events[pos:pos+100]
+        require(api.send(op="desktop-import-history",events=batch).get("received")==len(batch))
+    return len(events)
 
 
 def preserve(base,profile,meta):

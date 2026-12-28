@@ -86,7 +86,7 @@ class Transport:
             "Content-Type": "application/json", "User-Agent": "Release-Tracker-Mobile",
             "Authorization": "Bearer " + self.credential})
         with build_opener(NoRedirect()).open(req, timeout=12) as response:
-            return json.loads(response.read(4 * 1024 * 1024))
+            return json.loads(response.read(8 * 1024 * 1024))
 
     def public_id(self,name):
         url="https://api.github.com/repos/"+validate_repo(name)
@@ -496,7 +496,7 @@ class Agent:
         full = time.monotonic() >= self.sync_at
         fields = {"trust71":True}
         if full:
-            catalog={**{name:{"star":False} for name in self.automatic},**self.approved.copy()}
+            catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
             fields.update(summaryRevision=2, machine="PC Windows", version="7.1 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])

@@ -348,6 +348,22 @@ async function loadNotes(id){
     render()
   }catch{if(state&&item===id)message('Notes indisponibles · rouvre la fiche pour réessayer')}
 }
+let journalCursor=[null],journalIndex=0,journalNext=null
+async function journal(index){
+  if(offline||!state)return message('Reconnecte-toi pour consulter les archives.')
+  const snap=state
+  try{
+    const data=await request('history',{cursor:journalCursor[index]})
+    if(!state||state!==snap||!['history','journal'].includes(popup))return
+    const entries=data.events.map(a=>'<div class="row history"><div class="grow">'+safe(a.text)+'</div><time>'+short(a.at)+' · '+clock(a.at)+'</time></div>')
+    popup='journal'
+    journalIndex=index
+    journalNext=data.next
+    modal('Historique complet',btn('history','Retour au bilan','row')+
+      (entries.join('')||'<p class="muted">Aucun événement pour le moment.</p>')+
+      (index?btn('journalBack','Plus récents','row'):'')+(journalNext?btn('journalNext','Plus anciens','row'):''))
+  }catch{if(state)message('Historique indisponible · réessaie après la reconnexion.')}
+}
 async function detail(id){
   const v=releases(state).find(({p})=>p.id===id)
   $('#notice')?.remove()
@@ -408,6 +424,9 @@ document.addEventListener('click',async ev=>{
   if(k==='filter'){filter=id;return render()}
   if(k==='alerts'){alertFilter=id;return render()}
   if(k==='close')return hide()
+  if(k==='journal'){journalCursor=[null];return journal(0)}
+  if(k==='journalBack'&&journalIndex)return journal(journalIndex-1)
+  if(k==='journalNext'&&journalNext){journalCursor[journalIndex+1]=journalNext;return journal(journalIndex+1)}
   if(k==='detail')return detail(id)
   if(k==='sample')return detail('sample250')
   if(['connection','context','jobInfo','add','repoInfo','devices','history','diag','cancel','logout','revoke'].includes(k))return show(k,id)

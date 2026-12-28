@@ -60,6 +60,7 @@ def probe():
 
 
 def check():
+    import iphone71
     api=Lab()
     status=api.send(op="status")
     assert status["tracked"]==3 and not status["devices"] and not status["queue"]
@@ -74,6 +75,12 @@ def check():
                 args=app.startup_args()
                 assert recorded==(subprocess.list2cmdline(args),winreg.REG_SZ)
                 assert Path(args[0]).is_file() and Path(args[2]).is_file() and args[-1]=="--background"
+            with patch.object(iphone71,"RUN_ONCE",path):
+                iphone71.schedule_once()
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,path) as key:
+                    cmd,kind=winreg.QueryValueEx(key,"ReleaseTracker71LabOnce")
+                    assert cmd.endswith("--once") and "iphone71.py" in cmd and kind==winreg.REG_SZ
+                iphone71.schedule_once(False)
         finally:
             try:winreg.DeleteKey(winreg.HKEY_CURRENT_USER,path)
             except FileNotFoundError:pass

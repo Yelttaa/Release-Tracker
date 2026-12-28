@@ -2,7 +2,14 @@
 
 ## Reprise
 
-Travailler exclusivement dans `mobile/` sur `v7-mobile`. Conserver la version stable, ses données et sa surveillance. Ne pas initialiser de nouvelle identité, écraser le profil, publier les fichiers de `.local/` ou réassocier un appareil qui fonctionne. Le guide [DEPLOIEMENT.md](DEPLOIEMENT.md) décrit le renouvellement, les vérifications et le retour arrière.
+Travailler dans `mobile/` sur `v7-unified`. Les étapes historiques de V7 Mobile restent documentées ci-dessous. La comparaison est clôturée et ne doit pas être relancée. Conserver la version stable, ses données et sa surveillance. Ne pas initialiser de nouvelle identité, écraser le profil, publier les fichiers de `.local/` ou réassocier un appareil qui fonctionne. Le guide [DEPLOIEMENT.md](DEPLOIEMENT.md) décrit le renouvellement, les vérifications et le retour arrière.
+
+## V7.1 · dernière recette
+
+- Le relais de laboratoire utilise le modèle de traduction de Cloudflare, une base SQLite privée et des données fictives. Son domaine et ses secrets ne sont pas ceux du relais actif. Il reste sans cron ni clé GitHub. La branche conserve le déclencheur de trente minutes pour la future migration.
+- La lecture étendue à cent publications, le stockage séparé des notes, l’historique paginé, l’autorisation optionnelle par appareil, la priorité des favoris et le bilan de Paris sont implémentés. Les tests de charge et de réouverture utilisent des données fictives.
+- Le manifeste Windows est préparé sur cette branche. Les restaurations automatiques sur échec de démarrage ont été vérifiées. Aucune publication stable ni migration. Les détails matériels et les conditions du retour arrière se trouvent dans [UNIFIED.md](UNIFIED.md).
+- Il reste à observer sur le matériel du propriétaire la bannière de recette après extinction, la remise du ZIP au réveil, la confirmation et l’ouverture de session. Le guide de parité précise les différences résiduelles. Une publication stable nécessite un commit vérifié autorisé par le propriétaire.
 
 ## Contrôles effectués le 27 décembre 2026
 

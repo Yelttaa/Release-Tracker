@@ -41,7 +41,7 @@ def stage(base):
     proof=api.send(op="evidence")
     require(proof["plan"]==trial["plan"] and (proof.get("finished") or (not proof["closed"] and proof["end"]<=time.time()*1000)))
     from migration7 import live_catalog
-    from profile71 import preserve,current_sources,legacy_payload
+    from profile71 import preserve,current_sources,legacy_payload,sync_history
     refs,meta=live_catalog()
     with windows.archive.safe_path(base/"client.lock").open("r+b") as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
@@ -62,6 +62,7 @@ def stage(base):
         ack=api.send(op="desktop-seed",items=items,declare=declaration(trial["plan"]),
                      legacy=payload,revision=snap["revision"])
         require(ack.get("imported71") is True)
+        sync_history(api,read_private(base/"legacy71.dpapi"),snap)
         save_private(base/"approved71.dpapi",sources)
         windows.ROOT.mkdir(exist_ok=True,parents=True)
         save_private(windows.ROOT/"profile71.dpapi",{"root":str(base),"plan":trial["plan"],"finished":proof.get("finished")})

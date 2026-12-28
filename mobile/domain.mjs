@@ -44,7 +44,7 @@ const finished=j=>['done','cancelled','error'].includes(j.state)
 export function can(s,kind,target,repeat=false) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
-    if(!item||item.p.withdrawn||item.r.approved===false||item.r.ignore===item.p.tag)return false
+    if(!item||item.p.withdrawn||kind==='open'&&item.r.downloadOnly||item.r.approved===false||item.r.ignore===item.p.tag)return false
     return kind==='open'||(item.p.file?.toLowerCase().endsWith('.zip')&&item.p.size>0&&
       !s.jobs.some(j=>j.release===target&&j.state!=='cancelled'&&!(repeat&&j.state==='done')))
   }

@@ -69,6 +69,50 @@ class Dashboard:
             self.refresh()
         self.submit("relay-check",lambda:self.client.change(kind="check"),done)
 
+    def timeline(self):
+        super().timeline()
+        if self.page==5 and hasattr(self.client,"api"):
+            self.event_count.parentWidget().layout().addWidget(button("Historique complet",self.journal,"time"))
+
+    def journal(self):
+        from datetime import datetime
+        from PySide6.QtWidgets import QPlainTextEdit
+        box,layout=self.dialog("Historique complet",680)
+        box.resize(680,560)
+        content=QPlainTextEdit()
+        content.setReadOnly(True)
+        layout.addWidget(content)
+        row,h=line(True)
+        pages=[None]
+        def page(cursor):
+            older.setEnabled(False)
+            newer.setEnabled(False)
+            def display(data):
+                if not box.isVisible():return
+                if not data:
+                    content.setPlainText("Historique indisponible. Réessaie après la reconnexion.")
+                    return
+                older.cursor71=data["next"]
+                older.setEnabled(bool(data["next"]))
+                newer.setEnabled(len(pages)>1)
+                lines=[datetime.fromtimestamp(a["at"]/1000).strftime("%d/%m/%Y · %H:%M")+"   "+a["text"] for a in data["events"]]
+                content.setPlainText("\n\n".join(lines) or "Aucun événement pour le moment.")
+            self.submit("journal",lambda:self.client.api.send(op="desktop-history",cursor=cursor),display)
+        def back():
+            pages.pop()
+            page(pages[-1])
+        def more():
+            pages.append(older.cursor71)
+            page(pages[-1])
+        newer=button("Plus récents",back)
+        older=button("Plus anciens",more)
+        h.addWidget(newer)
+        h.addWidget(older)
+        h.addWidget(button("Fermer",box.accept))
+        layout.addWidget(row)
+        box.open()
+        page(None)
+
     def history_rows(self):
         if self.page!=5:return super().history_rows()
         repos={r["id"]:r["repo"] for r in self.data.get("repos",[])}

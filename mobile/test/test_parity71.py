@@ -73,3 +73,16 @@ class Parity(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):profile71.restore_copy(src,out)
                 self.assertFalse(out.exists())
+
+    def test_journal_complete_minimized_and_batched(self):
+        rows=[[str(i),123,"Titre confidentiel","https://github.com/demo/atlas/releases/tag/v1\nTexte privé"] for i in range(201)]
+        snap=dict(repos=[dict(id="r",repo="demo/atlas")])
+        batches=[]
+        def record(**fields):
+            self.assertEqual(fields["op"],"desktop-import-history")
+            batches.append(fields["events"])
+            return dict(received=len(batches[-1]))
+        self.assertEqual(profile71.sync_history(SimpleNamespace(send=record),dict(alerts=rows,desktop={}),snap),201)
+        self.assertEqual([len(x) for x in batches],[100,100,1])
+        self.assertEqual(batches[2][0],dict(source="r",kind="release",ordinal=200,tag="v1",at=123000))
+        for word in ("confidentiel","privé","github","atlas"):self.assertNotIn(word,str(batches))

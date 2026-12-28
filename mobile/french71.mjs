@@ -57,6 +57,7 @@ export async function translate(ai,raw,tag,budget=14){
             value.length>Math.max(80,masked.length*3)||value.length<masked.length*.45||
             markers.length!==dict.length||!dict.every((_,i)=>markers.includes('QZX'+(i+1)+'XZQ'))||
             /\b(?:not|never|don't|cannot)\b/i.test(masked)&&!/\b(?:pas|jamais|aucun|aucune|sans|impossible)\b/i.test(value))throw Error()
+          value=value.replace(/\ble backup\b/gi,'la sauvegarde').replace(/\bles backups\b/gi,'les sauvegardes')
           line=value.replace(/QZX(\d+)XZQ/g,(_,n)=>dict[Number(n)-1])
           done++
         }catch{partial=true}

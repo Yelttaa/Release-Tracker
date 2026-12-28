@@ -1,3 +1,4 @@
+import {initHistory,append,historyPage,normalized} from './history71.mjs'
 import {DurableObject} from 'cloudflare:workers'
 import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth} from './connected.mjs'
 import {need,find,digest,alert} from './domain.mjs'
@@ -24,14 +25,17 @@ export class PrivateRelay extends DurableObject{
   constructor(ctx,env){
     super(ctx,env)
     this.sql=ctx.storage.sql
+    initHistory(this.sql)
     this.sql.exec('CREATE TABLE IF NOT EXISTS notes71(k TEXT PRIMARY KEY,content TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY, body TEXT NOT NULL)')
   }
   // Aucun await dans une mutation. Une requête invalide ne modifie pas le profil.
   update(fn){
     const now=Date.now()
-    const prior=this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0]?.body
+    const rows=this.sql.exec('SELECT body FROM profile WHERE id=1 OR id>=3 ORDER BY id').toArray()
+    const prior=rows.map(row=>row.body).join('')
     const db=prior?JSON.parse(prior):initial(now)
+    const previous=db.history71?db.s.activity[0]:null
     const migrate=prior&&!db.downloadHistoryV1
     const result=fn(db,now)
     if(migrate&&db.downloadHistoryV1){
@@ -41,10 +45,29 @@ export class PrivateRelay extends DurableObject{
         JSON.stringify({repos,jobs,activity,prefs,notices,last,next}))
     }
     digest(db.s,now)
+    const count=previous?db.s.activity.indexOf(previous):-1
+    const fresh=db.s.activity.slice(0,count<0?undefined:count)
+    db.history71=true
+    db.s.activity=db.s.activity.slice(0,120)
     collect(db,now)
     const body=JSON.stringify(db)
-    need(new TextEncoder().encode(body).length<1650000,'Profil plein',507)
-    if(body!==prior)this.sql.exec('INSERT OR REPLACE INTO profile(id,body) VALUES(1,?)',body)
+    need(new TextEncoder().encode(body).length<8000000,'Profil plein',507)
+    append(this.sql,fresh)
+    if(body!==prior){
+      // La copie de migration (ligne 2) reste intacte. Aucune ligne ne dépasse 1,5 Mo.
+      this.ctx.storage.transactionSync(()=>{
+        let i=0,part=0
+        while(i<body.length){
+          let stop=Math.min(i+480000,body.length)
+          if(stop<body.length&&/[\uD800-\uDBFF]/.test(body[stop-1]))stop--
+          const chunk=body.slice(i,stop)
+          if(rows[part]?.body!==chunk)this.sql.exec('INSERT OR REPLACE INTO profile(id,body) VALUES(?,?)',part===0?1:part+2,chunk)
+          i=stop
+          part++
+        }
+        if(part<rows.length)this.sql.exec('DELETE FROM profile WHERE id>=?',part+2)
+      })
+    }
     this.schedule(db)
     return result
   }
@@ -123,17 +146,19 @@ export class PrivateRelay extends DurableObject{
     })
     if(!repos)return
     let failures=0,reason='',throttled=0,retryAfter=0,expires=0
-    let requests=0
+    let requests=0,avatars=0
     let spare=46-repos.length*2
     const counted=(...args)=>{requests++;return fetch(...args)}
     const results=[]
     for(let i=0;i<repos.length&&!throttled;i+=4){
       await Promise.all(repos.slice(i,i+4).map(async r=>{
-        const cache={tag:r.tag,more:()=>spare-->0}
+        const cache={tag:r.tag,more:()=>spare-- > 0}
         try{
           const data=await scanSource(r.owner+'/'+r.slug,counted,cache,this.env.V7_PUBLIC_GITHUB_READ)
           if(cache.expires)expires=cache.expires
-          const avatar=r.avatar||(!data?.[0]?.author?.id&&await ownerId(r.owner).catch(()=>null))
+          const direct=data?.[0]?.author
+          const avatar=r.avatar||(direct?.login?.toLowerCase()===r.owner.toLowerCase()&&direct?.id)||
+            (++avatars,await ownerId(r.owner).catch(()=>null))
           results.push({id:r.id,avatar,data,tag:cache.tag})
         }catch(e){failures++;retryAfter=Math.max(retryAfter,cache.retryAfter||0);throttled=Math.max(throttled,cache.wait||0);reason=e.status?' · HTTP '+e.status:' · réseau'}
       }))
@@ -174,7 +199,7 @@ export class PrivateRelay extends DurableObject{
         s.monitor='Quota GitHub temporairement atteint'
         s.next=Math.max(s.next,Math.ceil(throttled/intervals)*intervals)
       }
-      db.scanUsage={at:now,requests,unchanged:results.filter(x=>!x.data).length,active:repos.length}
+      db.scanUsage={at:now,requests,avatars,unchanged:results.filter(x=>!x.data).length,active:repos.length}
       for(const r of s.repos.filter(r=>r.active)){
         for(const [index,p] of r.releases.entries()){
           if(p.original)storeNotes(this.sql,p)
@@ -194,10 +219,24 @@ export class PrivateRelay extends DurableObject{
             'Recette isolée · catalogue fictif uniquement',403)
         }
         const answer=route(db,data,this.env,now)
+        if(data.path==='/api/pc'&&data.body.op==='status')answer.sqliteBytes=this.sql.databaseSize
+        if(answer.historyPage)return historyPage(this.sql,data.body.cursor)
+        if(answer.importEvents){
+          const events=normalized(db.s,data.body.events,now)
+          append(this.sql,events)
+          return {received:events.length}
+        }
         if(data.path==='/api/pc'&&data.body.op==='lab-translation'&&answer.demoText){
           const {p}=find(db.s,'gh-803')||{}
           need(p&&this.env.LAB71==='isolated'&&this.env.AI,'Essai indisponible',409)
-          p.original='Fixed a crash when opening the settings menu.\nWarning: Do not delete the backup.\nCopy config.json before installation.'
+          const text='Fixed a crash when opening the settings menu.\nWarning: Do not delete the backup.\nCopy config.json before installation.\nAdded new keyboard shortcuts.'
+          if(!p.detail||readNotes(this.sql,p).original!==text){
+            delete p.summaryRevision
+            delete p.translated
+            delete p.aiStatus
+            delete p.aiAfter
+          }
+          p.original=text
           storeNotes(this.sql,p)
           queueTranslation(db,p,now)
           return {queued:true}
