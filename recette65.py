@@ -44,8 +44,10 @@ def main():
         try:
             sys.path.insert(0,str(here))
             sys.addaudithook(offline)
-            tests=unittest.defaultTestLoader.loadTestsFromNames(
-                ["test_sync65","test_tracker","test_notes","test_runtime65","test_audit"])
+            modules=["test_sync65","test_tracker","test_notes","test_runtime65","test_audit"]
+            if "--all" in sys.argv:
+                modules=[path.stem for path in sorted(here.glob("test_*.py"))]
+            tests=unittest.defaultTestLoader.loadTestsFromNames(modules)
             # Report counts and test identifiers only. No payloads or stack traces.
             result=Report()
             tests.run(result)

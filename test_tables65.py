@@ -88,8 +88,10 @@ class TableTests(unittest.TestCase):
 
     def test_separate_taskbar_identity(self):
         # Exercise the native API in a throwaway process, never change the test runner.
-        subprocess.run([sys.executable,"-B","-c","""
+        subprocess.run([sys.executable,"-I","-B","-c","""
 import ctypes as c
+import sys
+sys.path.insert(0,sys.argv[1])
 import Receiver as rt
 for preview,suffix in [(True,"Preview"),(False,"Desktop")]:
     assert rt.taskbar_identity(preview)
@@ -97,4 +99,4 @@ for preview,suffix in [(True,"Preview"),(False,"Desktop")]:
     assert c.windll.shell32.GetCurrentProcessExplicitAppUserModelID(c.byref(value))==0
     assert value.value=="ReleaseTracker.Windows."+suffix
     c.windll.ole32.CoTaskMemFree(value)
-"""],check=True,timeout=15)
+""",os.path.dirname(os.path.abspath(__file__))],check=True,timeout=15)

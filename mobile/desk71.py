@@ -14,7 +14,8 @@ import updater71
 import Receiver as rt
 from desktop65 import Window, application, scroll, compact, size_text
 from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
-from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QComboBox, QCheckBox
+from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QCheckBox
+from art65 import choose_item, ComboBox as QComboBox
 from PySide6.QtCore import QTimer, Qt
 
 
@@ -354,7 +355,9 @@ class Unified(Dashboard,Window):
                           (stamp,timestamp(r.get("downloadedAt")))):
             w,h=line(True)
             h.addWidget(text(title,13,DIM),1)
-            h.addWidget(text(val or "—",14,INK,True))
+            label=text(val or "—",14,INK,True,elide=True)
+            label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+            h.addWidget(label,2)
             v.addWidget(w)
         def set_value(field,value):
             box.accept()
@@ -362,7 +365,7 @@ class Unified(Dashboard,Window):
         def installed():
             choices=[p["tag"] for p in r["releases"]]+[""]
             if r.get("local") and r["local"] not in choices:choices.insert(0,r["local"])
-            value,ok=QInputDialog.getItem(box,"Version installée","Sélectionne ou saisis la version. Vide pour effacer.",choices,
+            value,ok=choose_item(box,"Version installée","Sélectionne ou saisis la version. Vide pour effacer.",choices,
                                          choices.index(r["local"]) if r.get("local") else 0,True)
             if ok:set_value("local",value.strip() or None)
         def category():
@@ -391,12 +394,12 @@ class Unified(Dashboard,Window):
         v.addWidget(bar)
         body,items=line(False,10,(2,2,12,2))
         area=scroll(body)
-        area.setMinimumHeight(245)
+        area.setMinimumHeight(max(142,min(245,self.screen().availableGeometry().height()-558)))
         v.addWidget(area)
         for p in r["releases"]:
             card=Card(pad=13)
             bar,h=line(True)
-            h.addWidget(text(p["tag"],15,INK,True),1)
+            h.addWidget(text(p["tag"],15,INK,True,elide=True),1)
             for label,flag in (("Vérifiée" if r.get("verifiedTag")==p["tag"] else "Déclarée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
                     ("Dernière stable",r["summary"].get("stable")==p["tag"]),("Préversion",p.get("beta"))):
                 if flag:h.addWidget(badge(label,self.accent))
@@ -412,6 +415,10 @@ class Unified(Dashboard,Window):
                 h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
             elif job and job["state"]=="error":
                 h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
+            if h.count()>1 or self.screen().availableGeometry().width()<700:
+                h.addStretch()
+                card.col.addWidget(bar)
+                bar,h=line(True)
             h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
             h.addWidget(button("Notes",lambda p=p:self.notes(p),"repos"))
             h.addWidget(button("Réactiver" if r.get("ignore")==p["tag"] else "Ignorer",
@@ -429,29 +436,31 @@ class Unified(Dashboard,Window):
             self.details=self.detail_key=None
             if not self.client.preview:self.sync_timer.setInterval(10000 if self.client.idle else 4000)
 
-    def note_label(self,box,p):
-        from PySide6.QtWidgets import QLabel
-        label=QLabel(p.get("notes") or ("Chargement des notes…" if p.get("detail") else "Aucune note de publication."))
-        label.setTextFormat(Qt.PlainText)
-        label.setWordWrap(True)
-        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    def note_view(self,box,p):
+        from PySide6.QtWidgets import QPlainTextEdit
+        from PySide6.QtGui import QTextOption
+        label=QPlainTextEdit()
+        label.setReadOnly(True)
+        label.setStyleSheet("background:transparent;border:0;padding:0")
+        label.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        label.setPlainText(p.get("notes") or ("Chargement des notes…" if p.get("detail") else "Aucune note de publication."))
         if p.get("detail") and not p.get("withdrawn"):
             def display(data):
                 if not box.isVisible():return
                 if not data or data.get("detail")!=p["detail"]:
-                    label.setText("Notes indisponibles. Rouvre la fiche après la reconnexion.")
+                    label.setPlainText("Notes indisponibles. Rouvre la fiche après la reconnexion.")
                     return
                 translated=next((r.get("translate",True) for r in self.data["repos"] if p in r["releases"]),True)
                 lines=["\n".join(section) for section in data.get("notes",[])] if translated else []
                 if lines:lines.append("Texte original")
-                label.setText("\n\n".join(lines+[data.get("original") or ""]))
+                label.setPlainText("\n\n".join(lines+[data.get("original") or ""]))
             self.submit("notes-"+p["id"],lambda:self.client.api.send(op="desktop-notes",target=p["id"]),display)
         return label
 
     def notes(self,p):
         box,v=self.dialog("Changements • "+p["tag"],660)
-        view=scroll(self.note_label(box,p))
-        view.setMinimumHeight(290)
+        box.resize(660,500)
+        view=self.note_view(box,p)
         v.addWidget(view)
         if p.get("file"):v.addWidget(self.file_info(p))
         if self.eligible(p):v.addWidget(button("Télécharger",lambda:self.request_files(p),"down","main"))
@@ -464,7 +473,7 @@ class Unified(Dashboard,Window):
         self.tree.horizontalHeaderItem(2).setText("Sur le PC")
         if self.page==1:
             from inspect_ui71 import review_all
-            self.search.parentWidget().layout().addWidget(button("Installations",lambda:review_all(self),"folder"))
+            self.search.parentWidget().layout().addWidget(self.toolbar_button(690,"Installations",lambda:review_all(self),"folder"))
 
     def again(self,p):
         if QMessageBox.question(self,"Nouvelle copie","Télécharger une autre copie en préservant le dossier existant ?")==QMessageBox.Yes:
@@ -480,9 +489,7 @@ class Unified(Dashboard,Window):
                 if p["id"]!=event[0]:continue
                 if not p.get("read"):self.send(patch(p,"read",True))
                 box,v=self.dialog(self.alias(r["repo"])+" · "+p["tag"],600)
-                label=self.note_label(box,p)
-                area=scroll(label)
-                area.setMinimumHeight(190)
+                area=self.note_view(box,p)
                 v.addWidget(area)
                 bar,h=line(True)
                 h.addWidget(button("Publication GitHub",lambda:self.open_url(event[-1]),"open","quiet"))
@@ -580,7 +587,7 @@ class Unified(Dashboard,Window):
             w,h=line(True)
             sub,v=line(False,5)
             v.addWidget(text(label,14,INK,True))
-            v.addWidget(text(description,12,DIM))
+            v.addWidget(text(description,12,DIM,wrap=True))
             h.addWidget(sub,1)
             h.addWidget(Switch(bool(prefs.get(key,key in ('confirmTransfer','priority'))),lambda val,k=key:self.send(patch(prefs,k,val)),self.accent))
             card.col.addWidget(w)

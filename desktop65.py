@@ -13,14 +13,14 @@ from PySide6.QtCore import (Qt, QTimer, QSize, QByteArray, QEasingCurve, QProper
                             QLocale, QLibraryInfo, QTranslator, QSettings, QStandardPaths, QEvent, QRect)
 from PySide6.QtGui import (QColor, QPixmap, QKeySequence, QShortcut, QPainter)
 from PySide6.QtWidgets import (QApplication,QMainWindow,QLabel,QVBoxLayout,
-    QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QComboBox,QSpinBox,QDialog,
+    QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QSpinBox,QDialog,QBoxLayout,
     QFileDialog,QMessageBox,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QStyleFactory,
     QMenu,QProgressBar,QTextBrowser,QTabWidget,QCheckBox,QGraphicsOpacityEffect,QInputDialog,
     QColorDialog)
 from shiboken6 import isValid
 import model65 as model
 import archives65 as az
-from art65 import (Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,set_avatar,COLORS,INK,DIM)
+from art65 import (choose_item, ComboBox as QComboBox,Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,set_avatar,COLORS,INK,DIM)
 
 PAGES=["Vue d’ensemble","Mes dépôts","Mises à jour","Téléchargements","Notifications",
        "Historique","Sauvegardes","Statistiques","Paramètres"]
@@ -161,6 +161,16 @@ class SecureNotes(QTextBrowser):
         return QByteArray()
 
 
+class FitDialog(QDialog):
+    """Constrain modal forms to the monitor that actually hosts the window."""
+    def showEvent(self,event):
+        bounds=self.parentWidget().screen().availableGeometry()
+        width=min(self.width(),bounds.width()-24)
+        wanted=max(self.height(),self.content.sizeHint().height(),self.content.heightForWidth(width))
+        self.resize(width,min(wanted,bounds.height()-82))
+        super().showEvent(event)
+
+
 class Window(QMainWindow):
     def __init__(self,rt,stop,requests,topic,isolated=False):
         super().__init__()
@@ -208,7 +218,7 @@ class Window(QMainWindow):
             rt.tray_image=icon("logo").pixmap(32,32).toImage().toHICON()
         QApplication.instance().setStyleSheet(theme(self.accent))
         screen=self.screen().availableGeometry()
-        self.setMinimumSize(min(890,screen.width()),min(590,screen.height()-35))
+        self.setMinimumSize(min(640,screen.width()),min(276,screen.height()-82))
         self.resize(min(1350,screen.width()-48),min(874,screen.height()-72))
         if self.cfg.get("geometry"):
             self.restoreGeometry(QByteArray.fromHex(str(self.cfg["geometry"]).encode()))
@@ -370,26 +380,36 @@ class Window(QMainWindow):
         self.expanded=not self.expanded
         self.build_side()
         self.update_status()
+        self.fit_page()
         self.save()
+
+    def side_profile(self):
+        can_toggle=self.width()>=900 and self.height()>=510
+        return (self.expanded and can_toggle,self.height()<686,self.height()<438,can_toggle)
 
     def build_side(self):
         if self.sidebar:
             self.base.removeWidget(self.sidebar)
+            self.sidebar.hide()
             self.sidebar.deleteLater()
-        wide=self.expanded
-        side,col=line(False,5,(13,21,13,16))
+        self.side_mode=self.side_profile()
+        wide,short,tiny,can_toggle=self.side_mode
+        pad=8 if not wide else 13
+        side,col=line(False,2 if short else 5,(pad,3 if tiny else 9 if short else 21,pad,3 if tiny else 8 if short else 16))
         self.sidebar=side
         side.setObjectName("sidebar")
-        side.setFixedWidth(219 if wide else 73)
+        side.setFixedWidth(219 if wide else 61)
         self.base.insertWidget(0,side)
-        brand,h=line(True,8,(3,0,0,0))
-        h.addWidget(glyph("logo",size=36))
-        if wide:h.addWidget(text("Release Tracker",17,INK,True))
-        col.addWidget(brand)
-        col.addSpacing(15)
+        if not tiny:
+            brand,h=line(True,6,(3,0,0,0))
+            h.addWidget(glyph("logo",size=30 if short and wide else 36))
+            if wide:h.addWidget(text("Release Tracker",15 if short else 17,INK,True))
+            if wide and short:h.addWidget(button("",self.toggle_side,"menu","quiet"))
+            col.addWidget(brand)
+            col.addSpacing(4 if short else 15)
         self.nav=[]
         for i,title in enumerate(PAGES):
-            if i in (0,4,8) and wide:
+            if i in (0,4,8) and wide and not short:
                 if i:col.addSpacing(9)
                 bar,b=line(True)
                 b.addWidget(text(("  ESPACE DE TRAVAIL" if i==0 else "  ACTIVITÉ" if i==4 else "  SYSTÈME"),10,"#8290a4",True))
@@ -397,9 +417,12 @@ class Window(QMainWindow):
                     b.addStretch()
                     b.addWidget(button("",self.toggle_side,"menu","quiet",DIM))
                 col.addWidget(bar)
-            if not wide and not i:col.addWidget(button("",self.toggle_side,"menu","quiet"))
+            if not wide and not i and can_toggle:
+                col.addWidget(button("",self.toggle_side,"menu","quiet"))
             b=button("  "+title if wide else "",lambda n=i:self.navigate(n),NAV[i],"nav",DIM)
             if not wide:b.setFixedWidth(45)
+            if tiny:b.setStyleSheet("padding:0;text-align:center;min-height:24px")
+            elif short and wide:b.setStyleSheet("padding-top:6px;padding-bottom:6px")
             b.setIconSize(QSize(19,19))
             b.setToolTip(title)
             col.addWidget(b)
@@ -433,14 +456,14 @@ class Window(QMainWindow):
     def update_status(self):
         unread=sum(r[0] not in self.read for r in self.alerts)
         updates=len(self.updates())
-        state=(self.page,unread,updates,self.expanded)
+        state=(self.page,unread,updates,self.side_mode)
         if state!=self.nav_key:
             self.nav_key=state
             for i,b in enumerate(self.nav):
                 on=i==self.page
                 count={2:updates,4:unread}.get(i,0)
                 b.setObjectName("navOn" if on else "nav")
-                b.setText(("  "+PAGES[i]+(f"    {count}" if count else "")) if self.expanded else "")
+                b.setText(("  "+PAGES[i]+(f"    {count}" if count else "")) if self.side_mode[0] else "")
                 b.setToolTip(PAGES[i]+(f" · {count}" if count else ""))
                 b.setIcon(icon(NAV[i],self.accent if on else DIM))
                 b.style().unpolish(b)
@@ -463,23 +486,27 @@ class Window(QMainWindow):
             self.body.removeWidget(self.holder)
             self.holder.hide()
             self.holder.deleteLater()
+        self.compact_actions=[]
+        self.adaptive_rows=[]
         self.holder,self.canvas=line(False,18)
         self.body.insertWidget(0,self.holder,1)
         title,h=line(True)
         info,v=line(False,4)
         v.addWidget(text(PAGES[page],25,INK,True))
-        v.addWidget(text(DESCRIPTIONS[page],13,DIM))
+        self.subtitle=text(DESCRIPTIONS[page],13,DIM,elide=True)
+        v.addWidget(self.subtitle)
         h.addWidget(info,1)
         if getattr(self,"unified",False):h.addWidget(badge(self.environment,COLORS["blue"]))
         elif self.demo:h.addWidget(badge("Aperçu hors ligne",COLORS["blue"]))
         if page in (0,1,2):
-            h.addWidget(button("Ajouter",self.add,"plus"))
+            h.addWidget(self.toolbar_button(610,"Ajouter",self.add,"plus"))
             h.addWidget(button("Synchroniser" if getattr(self,"unified",False) else "Vérifier maintenant",self.check_now,"update","main"))
-        elif page in (4,5):h.addWidget(button("Tout marquer comme lu",self.mark_all,"check"))
+        elif page in (4,5):h.addWidget(self.toolbar_button(535,"Tout marquer comme lu",self.mark_all,"check"))
         self.canvas.addWidget(title)
         builders=(self.overview,self.repositories,self.repositories,self.downloads,
                   self.timeline,self.timeline,self.backups,self.stats,self.preferences)
         builders[page]()
+        self.fit_page()
         self.update_status()
         if previous!=page and previous>=0 and self.isVisible():
             effect=QGraphicsOpacityEffect(self.holder)
@@ -555,18 +582,62 @@ class Window(QMainWindow):
         layout.addLayout(self.grid)
 
     def reflow(self):
-        columns=6 if self.width()-self.sidebar.width()>935 else 3
+        columns=6 if self.width()-self.sidebar.width()>972 else 3
         for i,card in enumerate(self.cards):
             self.grid.addWidget(card,i//columns,i%columns)
         for i in range(6):self.grid.setColumnStretch(i,int(i<columns))
 
+    def stack_if_narrow(self,layout,threshold):
+        self.adaptive_rows.append((layout,threshold))
+
+    def toolbar_button(self,threshold,title,fn,key,kind=""):
+        b=button(title,fn,key,kind)
+        b.setToolTip(title)
+        b.setAccessibleName(title)
+        self.compact_actions.append((b,threshold,title))
+        return b
+
+    def fit_page(self):
+        area=self.width()-self.sidebar.width()
+        narrow=area<740 or self.height()<462
+        pad=12 if narrow else 26
+        self.body.setContentsMargins(pad,8 if narrow else 23,pad,8 if narrow else 18)
+        self.canvas.setSpacing(8 if narrow else 18)
+        self.subtitle.setVisible(self.height()>=415)
+        area-=2*pad
+        for b,threshold,title in self.compact_actions:
+            small=area<threshold
+            if small==bool(b.text()):
+                b.setText("" if small else title)
+                b.setMinimumWidth(34 if small else 0)
+                b.setMaximumWidth(34 if small else 16777215)
+                b.setStyleSheet("padding:0;min-height:32px" if small else "")
+        for layout,threshold in self.adaptive_rows:
+            layout.setDirection(QBoxLayout.TopToBottom if area<threshold else QBoxLayout.LeftToRight)
+        if self.page==0:self.reflow()
+        if self.page in (1,2):self.table_size()
+        if self.page in (4,5) and hasattr(self,"timeline_list") and isValid(self.timeline_list):
+            t=self.timeline_list
+            self.by_source.setMaximumWidth(145 if area<640 else 185)
+            self.by_type.setMaximumWidth(135 if area<640 else 185)
+            self.by_age.setMaximumWidth(152 if area<640 else 185)
+            for i,width in ((0,38),(1,128),(3,126),(4,78)) if area<640 else ((0,48),(1,164),(3,132),(4,94)):
+                t.setColumnWidth(i,width)
+
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        if getattr(self,"page",-1)==0 and hasattr(self,"cards"):self.reflow()
-        if getattr(self,"page",-1) in (1,2) and hasattr(self,"tree"):self.table_size()
+        if getattr(self,"page",-1)<0:return
+        if self.side_profile()!=self.side_mode:
+            self.build_side()
+            self.update_status()
+        self.fit_page()
+        if self.side_mode[2]:
+            for b in self.nav:b.setFixedHeight(max(24,min(34,(self.height()-60)//9)))
 
     def table_size(self):
         area=self.width()-self.sidebar.width()-52
+        for i,width in enumerate((40,0,84,98) if area<610 else (46,0,98,110)):
+            if width:self.tree.setColumnWidth(i,width)
         self.tree.setColumnHidden(5,area<865)
         self.tree.setColumnHidden(4,area<760)
         self.tree.setColumnWidth(6,158 if area<865 else 181)
@@ -894,7 +965,9 @@ class Window(QMainWindow):
         modes=["Tous","Suivis","Favoris","En erreur","Préversions","Retirés","Inconnus"]
         if self.page==1:h.addWidget(combo(modes,self.mode,self.filter_mode))
         cats=sorted(set(self.cfg.get("categories",{}).values())-{""})
-        h.addWidget(combo(["Toutes les catégories"]+cats,self.category,self.filter_category))
+        categories=combo(["Toutes les catégories"]+cats,self.category,self.filter_category)
+        categories.setMaximumWidth(195)
+        h.addWidget(categories)
         h.addWidget(button("",self.refresh,"update"))
         self.canvas.addWidget(bar)
         self.tree=table(["","Dépôt","Installée","Disponible","Publication","Contrôle","État"])
@@ -911,9 +984,9 @@ class Window(QMainWindow):
         footer,h=line(True)
         self.count=text("",12,DIM)
         h.addWidget(self.count,1)
-        h.addWidget(button("Détails",lambda:self.for_one(self.detail),"repos"))
-        h.addWidget(button("Favoris",self.batch_stars,"star"))
-        h.addWidget(button("Suivi",self.batch_follow,"pulse"))
+        h.addWidget(self.toolbar_button(640,"Détails",lambda:self.for_one(self.detail),"repos"))
+        h.addWidget(self.toolbar_button(640,"Favoris",self.batch_stars,"star"))
+        h.addWidget(self.toolbar_button(640,"Suivi",self.batch_follow,"pulse"))
         h.addWidget(button("Télécharger",self.queue_selected,"down","main"))
         self.canvas.addWidget(footer)
         self.draw_table()
@@ -984,8 +1057,8 @@ class Window(QMainWindow):
             h.addWidget(self.avatar(name),0,Qt.AlignVCenter)
             info,v=line(False,2)
             v.setAlignment(Qt.AlignVCenter)
-            v.addWidget(text(compact(self.alias(name),19),13,INK,True))
-            v.addWidget(text(compact(name.split("/")[0]+"   "+self.cfg.get("categories",{}).get(name.lower(),""),32),11,DIM))
+            v.addWidget(text(self.alias(name),13,INK,True,elide=True))
+            v.addWidget(text(name.split("/")[0]+"   "+self.cfg.get("categories",{}).get(name.lower(),""),11,DIM,elide=True))
             bar.setToolTip(name)
             t.item(i,1).setToolTip(name+"\nPublication : "+rt.date_text(rt.publication(m))+"\nContrôle : "+rt.date_text(m.get("checked"),"%d/%m à %H:%M"))
             h.addWidget(info,1)
@@ -1038,15 +1111,16 @@ class Window(QMainWindow):
             os.startfile(url)
 
     def dialog(self,title,width=505):
-        box=QDialog(self)
+        box=FitDialog(self)
         box.finished.connect(box.deleteLater)
         if self.testAttribute(Qt.WA_DontShowOnScreen):box.setAttribute(Qt.WA_DontShowOnScreen,True)
         box.setWindowTitle(title)
         box.resize(width,100)
-        layout=QVBoxLayout(box)
-        layout.setContentsMargins(21,19,21,19)
-        layout.setSpacing(13)
-        layout.addWidget(text(title,19,INK,True))
+        outer=QVBoxLayout(box)
+        outer.setContentsMargins(0,0,0,0)
+        box.content,layout=line(False,13,(21,19,21,19))
+        outer.addWidget(scroll(box.content))
+        layout.addWidget(text(title,19,INK,True,elide=True))
         return box,layout
 
     def customize(self,row):
@@ -1148,7 +1222,7 @@ class Window(QMainWindow):
             if not options:continue
             if len(options)>1:
                 labels=[f"{unquote(u.split('/')[-1])}   ·   {size_text(n)}" for u,n in options]
-                choice,ok=QInputDialog.getItem(self,self.alias(row[0]),"Choisir le ZIP",labels,0,False)
+                choice,ok=choose_item(self,self.alias(row[0]),"Choisir le ZIP",labels,0,False)
                 if not ok:continue
                 options=[options[labels.index(choice)]]
             wanted.extend(options)
@@ -1360,7 +1434,7 @@ class Window(QMainWindow):
         for i,title in enumerate(["File d’attente","Historique","Fichiers disponibles" if getattr(self,"unified",False) else "ZIP disponibles"]):
             h.addWidget(button(title,lambda idx=i:self.tab(idx),None,"active" if self.transfer_tab==i else "quiet"))
         h.addStretch()
-        h.addWidget(button("Tout télécharger",self.archive_batch,"down","main"))
+        h.addWidget(self.toolbar_button(580,"Tout télécharger",self.archive_batch,"down","main"))
         self.canvas.addWidget(bar)
         self.job_area=None
         self.job_signature=None
@@ -1433,7 +1507,7 @@ class Window(QMainWindow):
                     card=Card(pad=14)
                     bar,h=line(True)
                     h.addWidget(self.avatar(name))
-                    h.addWidget(text(compact(self.alias(name),22),14,INK,True),1)
+                    h.addWidget(text(self.alias(name),14,INK,True,elide=True),1)
                     h.addWidget(text(compact(m.get("tag","—"),14),12,DIM))
                     assets=self.download_options(row)
                     label=str(len(assets))+" ZIP"
@@ -1455,8 +1529,8 @@ class Window(QMainWindow):
                     bar,h=line(True)
                     h.addWidget(self.avatar(name))
                     title,sub=line(False,2)
-                    sub.addWidget(text(compact(self.alias(name)+"  ·  "+tag,35),14,INK,True))
-                    sub.addWidget(text(compact(filename,38),12,DIM))
+                    sub.addWidget(text(self.alias(name)+"  ·  "+tag,14,INK,True,elide=True))
+                    sub.addWidget(text(filename,12,DIM,elide=True))
                     h.addWidget(title,1)
                     card.col.addWidget(bar)
                     if mode:
@@ -1479,7 +1553,7 @@ class Window(QMainWindow):
                         progress=QProgressBar()
                         progress.setTextVisible(False)
                         card.col.addWidget(progress)
-                        detail=text("",12,DIM)
+                        detail=text("",12,DIM,wrap=True)
                         detail.setWordWrap(True)
                         card.col.addWidget(detail)
                         self.job_views[url]=progress,detail
@@ -1583,6 +1657,7 @@ class Window(QMainWindow):
         bar,h=line(True,7)
         self.timeline_search=QLineEdit(self.history_search)
         self.timeline_search.setPlaceholderText("Rechercher…")
+        self.timeline_search.setMinimumWidth(94)
         self.timeline_search.setClearButtonEnabled(True)
         h.addWidget(self.timeline_search,1)
         self.by_source=combo(["Tous les dépôts"]+sorted({e[2] for e in self.events}),"Tous les dépôts")
@@ -1607,7 +1682,7 @@ class Window(QMainWindow):
         self.unread=QCheckBox("Non lues uniquement")
         self.unread.toggled.connect(self.draw_timeline)
         h.addWidget(self.unread)
-        if self.page==5:h.addWidget(button("Exporter",self.export_history,"down"))
+        if self.page==5:h.addWidget(self.toolbar_button(620,"Exporter",self.export_history,"down"))
         self.canvas.addWidget(bottom)
         self.draw_timeline()
 
@@ -1631,7 +1706,7 @@ class Window(QMainWindow):
             t.item(i,0).setIcon(icon("dot" if unread else "down" if not key else "ok",self.accent if unread else DIM, bool(unread)))
             box,b=line(False,3,(2,0,2,1))
             b.setAlignment(Qt.AlignVCenter)
-            b.addWidget(text(compact(self.alias(name),20),14,INK,bool(unread)))
+            b.addWidget(text(self.alias(name),14,INK,bool(unread),elide=True))
             b.addWidget(text(category,12,self.accent if unread else DIM))
             box.setAttribute(Qt.WA_TransparentForMouseEvents)
             t.setCellWidget(i,1,box)
@@ -1802,7 +1877,7 @@ class Window(QMainWindow):
             bar,h=line(True)
             h.addWidget(self.avatar(name))
             box,b=line(False,3)
-            b.addWidget(text(compact(self.alias(name),25)+"   ·   "+compact(version,16),14,INK,True))
+            b.addWidget(text(self.alias(name)+"   ·   "+(version or "—"),14,INK,True,elide=True))
             b.addWidget(text(self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),12,DIM))
             h.addWidget(box,1)
             h.addWidget(button("Dossier",lambda p=path:self.destination(p),"folder"))
@@ -1825,7 +1900,7 @@ class Window(QMainWindow):
         url=choices[0]
         if len(choices)>1:
             labels=[unquote(u.rsplit("/",1)[1]) for u in choices]
-            choice,ok=QInputDialog.getItem(self,"Installation","Archive vérifiée",labels,0,False)
+            choice,ok=choose_item(self,"Installation","Archive vérifiée",labels,0,False)
             if not ok:return
             url=choices[labels.index(choice)]
         entry=self.past[url]

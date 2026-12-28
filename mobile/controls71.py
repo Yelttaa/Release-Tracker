@@ -49,8 +49,8 @@ def controls(win,area):
     option("Lancer Unified avec Windows","startup",False,live)
     option("Démarrer en arrière-plan","background")
     card.col.addWidget(text("Ajouter depuis un iPhone de confiance",14,INK,True))
-    card.col.addWidget(text("Autoriser ses dépôts publics après vérification GitHub. Aucun fichier ne sera lancé.",12,DIM))
-    from PySide6.QtWidgets import QComboBox
+    card.col.addWidget(text("Autoriser ses dépôts publics après vérification GitHub. Aucun fichier ne sera lancé.",12,DIM,wrap=True))
+    from art65 import ComboBox as QComboBox
     trust=QComboBox()
     trust.addItem("Désactivé · valider chaque dépôt sur le PC",None)
     if live:
@@ -106,7 +106,7 @@ def controls(win,area):
         previous=windows.archive.safe_path(win.client.agent.root/"legacy71.dpapi")
         if previous.is_file():
             card.col.addWidget(button("Consulter l’historique V6 sur ce PC",lambda:legacy_history(win,previous),"time"))
-    if not live:card.col.addWidget(text("Le canal stable et le démarrage Windows restent isolés pendant les essais.",12,DIM))
+    if not live:card.col.addWidget(text("Le canal stable et le démarrage Windows restent isolés pendant les essais.",12,DIM,wrap=True))
 
 
 def legacy_history(win,source):

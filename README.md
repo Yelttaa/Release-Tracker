@@ -1,54 +1,41 @@
-# Release Tracker
+# Release Tracker 7.1.4 Unified
 
-> **Branche v6 · Release Tracker 6.5 en développement**
-> Consulter le [guide de l’aperçu Windows, des contrôles et de la migration](V6.md). Ouvrir `Atelier-V6.pyw` pour le rechargement automatique ou `Apercu-V6.pyw` pour la démonstration simple après préparation de l’environnement virtuel.
->
-> La documentation historique ci-dessous décrit la version 5. Elle ne sert pas à installer la V6.5.
+Release Tracker suit les publications publiques GitHub depuis Windows et une application web installable sur iPhone. Les deux interfaces utilisent un catalogue commun. Le relais Cloudflare contrôle les publications toutes les 30 minutes, y compris quand le PC est éteint.
 
-This workflow checks releases on public GitHub repositories and sends private ntfy alerts. A single external scheduler requests a check every 30 minutes via workflow_dispatch. GitHub labels these API requests as manual runs. The scheduler and GitHub can both introduce delays.
+## Utilisation
 
-## Manage repositories
+- **Dépôts** permet de rechercher une source, de changer son suivi, ses favoris, ses préférences et la version locale. Une version téléchargée, déclarée ou vérifiée correspond à trois états distincts.
+- **Publications et alertes** affichent les notes originales et leur traduction française lorsqu’elle est disponible. La PWA propose des notifications détaillées, compactes ou confidentielles.
+- **Téléchargements** accepte les fichiers ASI, DLL, INI, JSON, XML, ZIP, RAR et 7Z publiés avec une version. Les archives de code source générées par GitHub sont exclues. Une commande distante attend la reconnexion du PC dans la limite de sa durée de validité.
+- **Paramètres** permet de contrôler le comportement des transferts et du client Windows. La version active apparaît sur Windows et dans les réglages de la PWA.
 
-On Windows, choose **Ajouter un dépôt…** in the tray menu, paste the public repository URL and select favorite if desired. The desktop validates it and sends an authenticated request via ntfy. Keep the ntfy topic private. Knowing it also allows someone to add, pause and restore monitoring. The next Check reads recent messages, validates public repository metadata and merges additions into the encrypted checkpoints. Confirmation follows the backup step. Existing entries keep their priority. The queue reads up to six hours of cached messages and processes up to ten requests per check. Retry if no confirmation arrives after an extended outage.
+Windows vérifie les fichiers reçus. Les fichiers individuels gardent leur nom dans un dossier « Nom - version ». L’extraction dépend du format, de sa prise en charge locale et des préférences. Aucun élément téléchargé ne doit être exécuté automatiquement. Choisir un dossier de réception distinct de tout dossier de jeu.
 
-Choose **Mes dépôts…** to search the initial list and additions. **Retirer du suivi** requests a pause in one click. **Réactiver** resumes from a fresh release baseline with the original priority. Changes appear locally after sending and take effect on the server when the check runs. Pending changes are marked for up to six hours. Use **Actualiser** to reload.
+## Environnement de développement
 
-For immediate dispatch, open **Synchro immédiate…** once. Create a fine-grained personal access token limited to this repository with Actions read and write. The app tests it with one Check and stores it using Windows DPAPI. The token is sent only to the GitHub API. Never share it. Renew it when it expires. Without this option or after a dispatch failure the 30-minute schedule still processes requests. GitHub may queue runs. The open list automatically refreshes for about 100 seconds after a change with immediate dispatch enabled. No GitHub repositories or secrets are edited by these controls.
+Utiliser Windows x64, un Python compatible avec les roues Qt épinglées et Node.js 24.14 ou plus récent. Depuis la racine du dépôt, dans PowerShell, créer un environnement dédié.
 
-Opening **Synchro immédiate…** checks authentication with a read-only GitHub request. **Tester la connexion** requests one real check to verify Actions access. **Remplacer le jeton** saves a replacement only after GitHub accepts the dispatch. **Oublier le jeton** removes the local copy. Revoke exposed tokens in GitHub settings.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --require-hashes -r requirements-windows.txt
+python -m pip install -r requirements-dev.txt
+python -I -B -X utf8 recette65.py --all
+Set-Location mobile
+npm ci
+npx playwright install chromium webkit
+npm run verify
+node test/paired71.mjs
+```
 
-The desktop reads a Fernet-encrypted snapshot on a separate ntfy channel, refreshed on changes and every three hours. It caches the encrypted copy locally and displays its timestamp. Use a long random topic because it protects both the list and the signed commands. The relay can see individual request names. Paused entries remain in the encrypted checkpoint and count toward the additions limit. Losing all checkpoints resets pauses.
+Pour une démonstration isolée, exécuter `node dev.mjs --unified` puis, dans un autre terminal du même environnement, `python -B preview71.py` depuis `mobile`. Utiliser un profil de navigateur réservé aux essais. Les transferts de démonstration sont simulés.
 
-The initial list remains separate. Up to 50 additional sources are held in the same encrypted cache and backups as release history. If all copies expire, those additions must be submitted again.
+## Exploitation et retour arrière
 
-Open **Settings → Secrets and variables → Actions → WATCH_LIST**. Keep a private local copy. The form replaces the entire list and cannot display the old value.
+- [Installation et maintenance](mobile/README.md)
+- [Relais privé et association de l’iPhone](mobile/DEPLOIEMENT.md)
+- [Client Windows, sauvegarde et récupération](mobile/UNIFIED.md)
 
-- Enter one GitHub repository URL or owner/repository pair per line.
-- Prefix a favorite with an asterisk directly before the URL to request high priority.
-- Remove a line to stop watching that repository. Save the complete edited list.
-- New sources start from the current release list. Older releases are not replayed.
+Le client Windows utilise le manifeste versionné `mobile/release71.json` et vérifie la révision GitHub signée du propriétaire ainsi que les empreintes des fichiers. Pour revenir au paquet précédent, utiliser **Version précédente** dans les paramètres Windows et relancer le client. Sur Cloudflare, sélectionner le déploiement précédent en préservant la même origine, les liaisons et le stockage. Un retour de code ne restaure pas automatiquement les données.
 
-Keep NTFY_TOPIC, WATCH_LIST, STATE_KEY and optional DISPLAY_NAMES in repository secrets. Use a random private topic name and a stable, independent 32-byte key encoded as 64 hex characters. Anyone who knows an unprotected topic can read and publish messages. Never include secret values in commits or logs.
-
-## Checks and alerts
-
-The tracker monitors up to 100 published releases per repository. It identifies promotions, tag changes and file replacements using asset identifiers, sizes, names and available digests. A missing release triggers an alert after three checks with complete lists. A full page of 100 results suppresses removal alerts to avoid false positives. A repository that fails three checks generates an availability alert and a recovery alert when accessible again.
-
-French summaries use local rules for common changes. Consult the release notes for details. The first check after 20:00 Paris time sends a digest if anything changed, with a seven-day activity ranking based on the 80 most recent recorded events. History and digest messages may be abbreviated.
-
-The Actions menu supports Check, Test, History, Status, Verify backup and Simulate. Simulation uses a source position starting at 1 and leaves the live release history intact. Encrypted checkpoints are cached and backed up as artifacts for up to 90 days. Run the tests with python3 -m unittest -v test_tracker and the cryptography package.
-
-## Windows receiver
-
-Install Receiver.py with Python 3.10 or later on Windows. The receiver registers itself for the current user's sign-in. It stores its profile and local alert history using Windows data protection. Use the tray icon for status, the last 20 alerts available locally, the download folder, logs and list settings. Run the script with --remove to remove its startup entry and profile.
-
-The receiver accepts signed release actions for up to seven days. The PC must be online. Each new press can open the same link. A single compatible ZIP can be saved under Downloads/ReleaseTracker, up to 1 GiB. Never run untrusted content. The receiver does not extract or execute archives.
-
-Once a day it checks this repository for a higher receiver version in an owner-authored commit verified by GitHub. Updates take effect at next sign-in. Create an empty no-update file in %LOCALAPPDATA%/ReleaseTrackerPC to opt out.
-
-While online the receiver checks for a successful workflow every three minutes and alerts after a 45-minute gap. The next successful cloud check can report a past gap. External scheduler alerts cover rejected dispatch requests. An accepted dispatch alone does not establish a successful release scan.
-
-
-## Download queue
-
-Up to ten distinct ZIP requests can wait behind a transfer. The app retries transient errors twice, checks the size and compares the SHA-256 digest when supplied by GitHub. A matching local copy is reused. Windows opens the archive with its default viewer. Extraction and installation are left to the user. The tray menu shows download progress, the last successful workflow time and shortcuts to reopen the last archive and release page.
+Les modules historiques à la racine restent nécessaires à l’interface Qt, aux archives, à la lecture des anciens profils et aux tests de compatibilité. La surveillance Unified est planifiée dans `mobile/wrangler.jsonc`. Conserver hors de Git les profils, journaux, fichiers de test locaux, sauvegardes, URL privées, identifiants et codes d’association.

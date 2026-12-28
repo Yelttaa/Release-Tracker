@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, QPointF, QSize, QByteArray
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPainter, QPen, QLinearGradient, QPainterPath, QFont
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QToolTip, QCheckBox, QGraphicsDropShadowEffect, QSizePolicy)
+    QDialog, QToolTip, QCheckBox, QComboBox, QGraphicsDropShadowEffect, QSizePolicy, QStyleFactory, QStyledItemDelegate)
 
 INK="#edf2f8"
 DIM="#98a6ba"
@@ -77,11 +77,26 @@ def line(horizontal=False,gap=10,pad=0):
     return w,layout
 
 
-def text(value,size=13,color=INK,bold=False):
-    w=QLabel(str(value))
+def text(value,size=13,color=INK,bold=False,*,wrap=False,elide=False):
+    w=ElidedLabel(value) if elide else QLabel(str(value))
+    if wrap:w.setWordWrap(True)
     w.setTextFormat(Qt.PlainText)
     w.setStyleSheet(f"color:{color};font-size:{size}px;font-weight:{600 if bold else 400};background:transparent;")
     return w
+
+
+class ElidedLabel(QLabel):
+    """Keep long identifiers available without widening nearby controls."""
+    def __init__(self,value):
+        super().__init__()
+        self.full=str(value)
+        self.setText(self.full)
+        self.setToolTip(self.full)
+        self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.full,Qt.ElideRight,self.contentsRect().width()))
 
 
 def set_avatar(label,source):
@@ -127,11 +142,79 @@ def button(title,fn,key=None,kind="",color=INK):
         b.setIcon(icon(key,BG if kind=="main" else color))
         b.setIconSize(QSize(17,17))
     if not title:
-        b.setFixedWidth(34)
-        b.setStyleSheet("padding:0")
+        b.setFixedSize(34,34)
+        b.setStyleSheet("padding:0;text-align:center;min-height:32px")
     b.setCursor(Qt.PointingHandCursor)
     b.clicked.connect(lambda checked=False:fn())
     return b
+
+
+def choose_item(parent,title,prompt,items,current=0,editable=False):
+    """Use the same chevron and popup in dialogs and on the main pages."""
+    dialog=QDialog(parent)
+    dialog.setWindowTitle(title)
+    layout=QVBoxLayout(dialog)
+    layout.setContentsMargins(18,16,18,16)
+    layout.setSpacing(12)
+    label=QLabel(prompt)
+    label.setWordWrap(True)
+    layout.addWidget(label)
+    field=ComboBox()
+    field.setAccessibleName(prompt)
+    field.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    field.setEditable(editable)
+    field.setInsertPolicy(QComboBox.NoInsert)
+    field.addItems(items)
+    field.setCurrentIndex(current)
+    if editable:
+        field.lineEdit().selectAll()
+    layout.addWidget(field)
+    buttons=QHBoxLayout()
+    buttons.addStretch()
+    buttons.addWidget(button("Annuler",dialog.reject))
+    confirm=button("Confirmer",dialog.accept,"check","main")
+    confirm.setDefault(True)
+    buttons.addWidget(confirm)
+    layout.addLayout(buttons)
+    dialog.resize(min(460,parent.screen().availableGeometry().width()-36),dialog.sizeHint().height())
+    field.setFocus()
+    try:
+        accepted=dialog.exec()==QDialog.Accepted
+        return field.currentText(),accepted
+    finally:
+        dialog.deleteLater()
+
+
+class ComboItem(QStyledItemDelegate):
+    def sizeHint(self,option,index):
+        size=super().sizeHint(option,index)
+        size.setHeight(max(size.height(),30))
+        return size
+
+
+class ComboBox(QComboBox):
+    """Draw the arrow in logical pixels, independent of the Windows theme."""
+    def __init__(self):
+        super().__init__()
+        self.setProperty("rtChevron",True)
+        self.currentTextChanged.connect(self.setToolTip)
+        # Avoid the system accent marker inside an otherwise themed popup.
+        view=self.view()
+        style=QStyleFactory.create("Fusion")
+        style.setParent(view)
+        view.setStyle(style)
+        self.setItemDelegate(ComboItem(self))
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QPen(QColor(INK if self.isEnabled() else DIM),1.5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+            x,y=self.width()-16,self.height()/2
+            path=QPainterPath(QPointF(x-4,y-2))
+            path.lineTo(x,y+2)
+            path.lineTo(x+4,y-2)
+            painter.drawPath(path)
 
 
 class Card(QFrame):
@@ -170,7 +253,8 @@ class Switch(QCheckBox):
     def paintEvent(self,e):
         p=QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
+        if not self.isEnabled():p.setOpacity(.55)
+        p.setPen(QPen(QColor(INK),1.5) if self.hasFocus() else Qt.NoPen)
         p.setBrush(QColor(self.accent if self.isChecked() else "#424e60"))
         p.drawRoundedRect(1,2,38,21,10,10)
         p.setBrush(QColor(BG if self.isChecked() else INK))
@@ -257,6 +341,16 @@ QFrame#click:hover {background:#19232c;border-color:#457868}
 QScrollArea, QScrollArea > QWidget > QWidget {background:transparent;border:none}
 QPushButton,QToolButton,QComboBox,QSpinBox,QLineEdit,QPlainTextEdit,QTextBrowser,QDateEdit,QDoubleSpinBox {
 background:#1b222d;border:1px solid #313d4d;border-radius:8px;padding:7px 11px;min-height:18px}
+QComboBox {padding-right:10px}
+QComboBox[rtChevron="true"]::drop-down {width:24px;border:0;background:transparent}
+QLineEdit,QComboBox QLineEdit {selection-background-color:ACCENT;selection-color:#0d1117}
+QComboBox[rtChevron="true"]::down-arrow {image:none;width:0;height:0}
+QComboBox QLineEdit,QLineEdit QToolButton {background:transparent;padding:0;border:0}
+QLineEdit QToolButton {min-height:22px}
+QComboBox QAbstractItemView {padding:4px;border-radius:6px}
+QComboBox QAbstractItemView::item {padding:0 6px;border-radius:5px}
+QComboBox QAbstractItemView::item:selected {color:ACCENT;background:TINT}
+QSpinBox {min-width:76px}
 QPushButton {font-weight:550}
 QPushButton:hover,QToolButton:hover,QComboBox:hover {background:#273443;border-color:#405368}
 QPushButton:disabled {color:#738196}
@@ -267,7 +361,7 @@ QPushButton#nav:hover,QPushButton#quiet:hover {background:#222e39;color:#fff}
 QPushButton#navOn {color:ACCENT;background:TINT;font-weight:600;border-left:3px solid ACCENT;padding-left:9px}
 QPushButton#quiet {background:transparent;border:0;color:#a6b6c9}
 QPushButton#active {background:TINT;border-color:transparent;color:ACCENT}
-QLineEdit:focus,QPlainTextEdit:focus,QPushButton:focus {border:1px solid ACCENT}
+QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus,QPushButton:focus {border:1px solid ACCENT}
 QAbstractItemView,QMenu {background:#171d26;selection-background-color:#253b42;selection-color:#edf6fb;border:1px solid #2b3645;border-radius:9px}
 QMenu {padding:6px}
 QMenu::item {padding:7px 22px 7px 12px}

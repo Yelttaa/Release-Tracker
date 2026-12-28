@@ -4,7 +4,7 @@ La PWA et l’interface Qt consultent le même catalogue. Le relais Cloudflare c
 
 ## Environnement de démonstration
 
-Depuis le dossier `mobile` de la branche `v7-unified`, utiliser le Python de l’environnement virtuel avec PySide6 et Node compatible avec `package.json`. Installer les dépendances avec `npm ci`. Lancer `node dev.mjs --unified`, ouvrir l’aperçu local sur la boucle locale au port 4778 dans un profil de navigateur réservé à la démonstration, puis lancer `pythonw -B preview71.py`. Le serveur refuse les origines étrangères. Les deux vues partagent la base fictive de démonstration. La fenêtre Qt de développement surveille les fichiers Python et la fenêtre mobile réagit aux changements de ses ressources. Le serveur de développement doit être relancé pour les changements du backend Node. Aucun navigateur n’est requis par le client Windows une fois installé.
+Depuis le dossier `mobile` de la branche `main`, utiliser le Python de l’environnement virtuel avec PySide6 et Node compatible avec `package.json`. Installer les dépendances avec `npm ci`. Lancer `node dev.mjs --unified`, ouvrir l’aperçu local sur la boucle locale au port 4778 dans un profil de navigateur réservé à la démonstration, puis lancer `pythonw -B preview71.py`. Le serveur refuse les origines étrangères. Les deux vues partagent la base fictive de démonstration. La fenêtre Qt de développement surveille les fichiers Python et la fenêtre mobile réagit aux changements de ses ressources. Le serveur de développement doit être relancé pour les changements du backend Node. Aucun navigateur n’est requis par le client Windows une fois installé.
 
 Les tests hors écran s’exécutent depuis ce même dossier avec `npm test`, `npm run test:pc`, `npm run test:worker`, `npm run test:ui`, `npm run test:gestures`, `npm run test:iphone` et `node test/paired71.mjs`. Définir `PYTHON71` pour indiquer le chemin de l’interpréteur équipé de Qt si nécessaire. Le dernier test pilote une PWA et une fenêtre Qt invisible couplées à une base temporaire. Ne jamais utiliser un profil réel dans les tests de capture.
 
@@ -36,7 +36,7 @@ Le rapprochement privilégie les opérations vérifiées et leur tag exact. Les 
 
 ## Retour arrière
 
-En cas de divergence, arrêter l’envoi de nouvelles commandes. Attendre la fin des écritures, conserver une sauvegarde de la situation actuelle et quitter uniquement Unified. Si son démarrage a été enregistré, retirer uniquement la valeur `ReleaseTrackerUnified71` après validation. Conserver le relais Unified compatible avec les requêtes de l’ancien client V7, puis relancer uniquement cet ancien client. Garder la V6 comme solution de repli si le relais pose problème. Avant tout retour au code antérieur du Worker, vérifier qu’une copie de la base s’ouvre avec ce code. Un profil Unified réparti sur plusieurs lignes ou des notes stockées séparément exigent une conversion hors ligne. Ne jamais rétrograder directement le Worker sur un schéma incompatible. Contrôler le catalogue et les livraisons avant de reprendre les commandes. Une restauration du code ne rétablit pas les données. En cas de corruption, comparer hors ligne les sauvegardes protégées et l’instantané du catalogue. Récupérer seulement les données nécessaires et ne jamais restaurer une session révoquée ni rejouer une file ancienne. La V6 et ntfy peuvent rester en service pendant le diagnostic.
+En cas de divergence, suspendre les nouvelles commandes et attendre la fin des écritures. Conserver une copie chiffrée du profil et de la file. Choisir **Version précédente** dans les paramètres Windows puis relancer Unified. Rétablir au besoin le déploiement Cloudflare précédent en conservant les liaisons et les données. Vérifier la connexion du client, les préférences et la file avant de reprendre les transferts. Les anciens déclencheurs GitHub et ntfy restent désactivés. Un retour à la génération antérieure à Unified nécessiterait de restaurer séparément ses automatisations.
 
 ## Limites de validation
 
@@ -104,6 +104,6 @@ Le contrôle automatique ne fonctionne qu’avec un profil de production rattach
 3. Le PC télécharge les fichiers à la révision du manifeste, vérifie les contenus puis prépare Qt dans un répertoire distinct. Une sonde invisible vérifie les imports. Le candidat ne prend effet qu’au prochain lancement.
 4. Si le nouveau processus quitte avant le signal de santé pendant les 45 premières secondes, le lanceur retente immédiatement le paquet précédent ou la version de départ. Un processus lent reste seul. Un test non confirmé est réexaminé à l’ouverture suivante. **Version précédente** permet de retirer un candidat ou de revenir au paquet antérieur. Conserver les anciens répertoires et le lanceur de départ.
 
-## Parité et recette
+## Validation
 
-Consulter [l’inventaire par fonction et le parcours de validation](PARITE-71.md). Les contrôles GitHub Actions et les abonnements ntfy existants restent indépendants. Les accès au canal stable, les redémarrages et la migration requièrent une autorisation distincte des essais de démonstration.
+Suivre les [contrôles de livraison](README.md) dans un profil de test. Le relais planifié assure la surveillance. L’exploitation ne nécessite pas de réactiver les déclencheurs historiques.

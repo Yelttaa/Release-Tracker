@@ -1,87 +1,23 @@
-# Release Tracker V7 Mobile
+# Release Tracker Unified · 7.1.4
 
-Deux modes restent séparés. Le [guide de déploiement privé](DEPLOIEMENT.md) décrit le relais HTTPS et le client Windows indépendant. Le scénario de recette fournit ses propres données, son réseau local et ses fichiers temporaires.
+La branche stable est `main`. Pour installer les outils et lancer la suite de tests, consulter le [guide du dépôt](../README.md).
 
-## Démonstration
+## Composants
 
-Cette démonstration tourne en local avec 15 dépôts fictifs, dont 14 favoris. Elle utilise sa propre base SQLite. Elle ne lit ni le profil Windows, ni les jetons, ni le sujet ntfy. Les ouvertures de page sur le PC, transferts et extractions sont simulés. Le seul lien externe proposé dans les fiches mène à GitHub à la demande. Les adresses de démonstration peuvent ne correspondre à aucune publication réelle.
+| Élément | Rôle |
+| --- | --- |
+| `worker.mjs`, `connected.mjs`, `relay.mjs` | Relais HTTPS, catalogue, autorisations, commandes et réveils planifiés |
+| `public/` | Interface mobile installable et service worker |
+| `unified71.py`, `desk71.py`, `windows.py` | Client Windows, interface Qt et échanges avec le relais |
+| `transfer7.py`, `assets.py` | Gestion des fichiers publiés et des transferts |
+| `updater71.py`, `release71.json` | Sélection et vérification des versions Windows |
+| `dev.mjs`, `preview71.py`, `test/` | Démonstration isolée et tests de régression |
 
-## Essayer la V7
+## Vérifications d’une version
 
-1. Dans **Réglages**, choisir **Simuler une publication**, puis toucher la bannière. La fiche présente la traduction, les versions et l’archive. Si l’exemple existe déjà, choisir **Voir la publication simulée**. **Tester une notification** permet de revoir une bannière sans créer une autre version.
-2. Pour observer une commande en attente, désactiver **Réglages → Appareils associés → PC Windows simulé**. Ouvrir une fiche avec archive puis choisir **Télécharger sur PC**. Le transfert apparaît dans **Transferts**. Réactiver le PC depuis l’icône en haut à droite. Essayer pause, reprise et annulation.
-3. Depuis **Dépôts**, chercher un nom, changer un favori ou retirer le suivi. L’onglet **Retirés** permet de le réactiver. Utiliser uniquement des URL fictives pour les ajouts.
-4. Dans **Alertes**, toucher une publication pour la lire, la rappeler dans 24 heures ou l’ignorer. Tirer une page vers le bas pour actualiser les données.
-5. Pour associer un second navigateur local, demander un code dans **Appareils associés**. Ouvrir la même adresse dans un profil séparé sur ce PC. Le code est utilisable une fois pendant deux minutes. Le premier navigateur peut révoquer le second.
+1. Modifier le numéro dans `updater71.VERSION` et synchroniser les métadonnées npm. Régénérer le manifeste en fin de modification des fichiers Windows puis exécuter `node build-version.mjs`. Comparer les empreintes au contenu LF qui sera publié.
+2. Exécuter les tests historiques, `npm run verify` puis `node test/paired71.mjs`. Le test Worker utilise un assemblage à blanc et un relais local. Les scénarios Playwright utilisent des données fictives.
+3. Vérifier la liste de fichiers et la confidentialité du diff. Contrôler la signature de la révision, le rattachement de la publication, la préparation du paquet et le retour arrière avant la mise en service.
+4. Après le déploiement, vérifier l’accès refusé sans association, la version des ressources publiques, le catalogue, les transferts, l’instance Windows et la cadence de 30 minutes. Ne pas effacer le stockage Safari pour actualiser la PWA.
 
-## Lancement local
-
-Depuis le dossier `mobile` sur la branche `v7-mobile`, avec Node.js 24.14 ou plus récent et npm, installer les dépendances lors de la première utilisation. La fenêtre déjà ouverte se met à jour sans redémarrage manuel.
-
-```powershell
-npm.cmd ci --ignore-scripts
-npm.cmd run dev
-```
-
-Ouvrir [l’aperçu local](http://127.0.0.1:4777/) dans un profil dédié. Le serveur écoute uniquement sur la boucle locale. Il n’est donc pas accessible depuis l’iPhone. Le premier navigateur initialise la démonstration. Si le dernier accès a été révoqué, exécuter `node dev.mjs --pair` depuis un autre terminal. Le fichier local `.local/association.txt` contient alors un code temporaire. Garder le terminal ouvert jusqu’à son effacement.
-
-Le serveur surveille `public/` et contrôle la syntaxe JavaScript, le manifeste JSON et la présence des ressources avant de remplacer la version servie. La fenêtre garde son emplacement. La navigation, la recherche, les filtres et les fiches de consultation sont restaurés. Les formulaires en cours de saisie et les confirmations sensibles sont exclus. Un changement du code serveur demande de relancer uniquement le serveur de développement.
-
-## Tests reproductibles
-
-Chrome doit être disponible. Installer WebKit de Playwright une fois.
-
-```powershell
-.\node_modules\.bin\playwright.cmd install webkit
-npm.cmd test
-npm.cmd run test:ui
-npm.cmd run test:gestures
-npm.cmd run test:worker
-```
-
-Les tests utilisent des ports aléatoires sur la boucle locale, des profils jetables et des bases indépendantes. Les captures restent dans `.local/`, hors Git. Les quatre formats contrôlent les onglets, les fiches et les débordements. Les scénarios longs couvrent Chrome 402 × 889 et WebKit 390 × 844. Les formats WebKit 320 × 568 et 430 × 932 complètent le contrôle visuel. Le geste d’actualisation, la coupure réseau, le cache après rechargement et le retour en ligne sont vérifiés dans Chrome. Le scénario de rechargement écrit une erreur volontaire dans une copie temporaire de l’interface et vérifie que la correction rétablit la fiche ouverte.
-
-Pour tout exécuter, utiliser `npm.cmd run verify`. La recette requiert Chrome, WebKit et Python 3.11 ou ultérieur sur le PATH. Avec `$env:RT_RENDER="1"`, le test de l’agent enregistre aussi les rendus calculés à partir des octets reçus. La compilation du Worker est toujours faite avec `--dry-run` dans cette suite. Aucune commande de test ne publie le Worker.
-
-## Architecture de la démonstration
-
-- `monitor.py` produit `sample.json` à partir de notes fictives avec le module partagé `notes65.py`. L’exemple français est déjà fourni. `assets.py` extrait le logo Qt de `art65.py` et génère les icônes avec PySide6. Ces scripts sont facultatifs pour lancer la PWA.
-- `dev.mjs` sert les fichiers publics et l’API sur une même origine. `relay.mjs` conserve les données de démonstration dans `.local/demo.sqlite`. Les changements sont transactionnels. Le cookie de session HttpOnly et SameSite strict est limité à l’API. Les codes et les sessions sont stockés sous forme d’empreintes. La première association automatique est réservée à cette démonstration locale.
-- `domain.mjs` applique les règles de suivi et simule le PC. Les commandes ciblent des identifiants de publication ou de transfert. Elles expirent après six heures et sont revérifiées avant exécution. La révocation retire les commandes en attente de l’appareil. Les identifiants de requête empêchent le rejeu, même après redémarrage du relais. Aucune commande ne fournit de chemin ou de programme à exécuter.
-- `public/sw.js` garde les ressources de la PWA hors connexion. L’API est exclue du cache HTTP. Le navigateur conserve séparément une copie de consultation des données fictives, sans appareils, codes, sessions ni commandes. Au rechargement hors ligne, cette copie est admise pendant 24 heures après le dernier contact. La révocation prend effet sur le client au prochain contrôle connecté.
-- `push.mjs` prépare et chiffre une requête Web Push avec une identité éphémère et un abonnement factice. Seuls un identifiant de publication et un compteur figurent dans la charge utile. La requête est jetée. La bannière de démonstration reste interne à l’application. Le service worker traite séparément le clic système et ouvre la fiche correspondante, y compris au lancement.
-
-Le PC fictif peut être arrêté dans les réglages pendant que le relais continue de traiter rappels et publications. Éteindre le PC physique arrête le serveur local. Ce prototype ne remplace aucun composant de la V6.5.1.
-
-## Comparatif d’hébergement personnel
-
-**Choix de la recette connectée** — un Worker avec Static Assets et un Durable Object SQLite privé. Ce dernier gère le profil et les commandes d’un seul utilisateur dans un ordre défini. Il fournit également les alarmes de livraison Web Push. Le choix évolue par rapport à l’étude initiale de D1. La base SQLite est créée par la migration Wrangler. Aucune base D1 supplémentaire à administrer.
-
-| Solution gratuite | Limites vérifiées dans la documentation | Conséquence pour cette V7 |
-| --- | --- | --- |
-| [Workers](https://developers.cloudflare.com/workers/platform/pricing/) et [Durable Objects SQLite](https://developers.cloudflare.com/durable-objects/platform/pricing/) | 100 000 appels par jour pour Workers et autant pour Durable Objects. Workers limite le CPU à 10 ms par appel HTTP gratuit. Durable Objects prévoit 13 000 Go·s par jour, 5 millions de lignes lues et 100 000 écrites par jour, 5 Go stockés au total. | Relais, planification et stockage sous un seul domaine. Les ressources statiques servies directement sont gratuites. Mesurer le CPU et les alarmes dans la future recette distante. |
-| [Pages](https://developers.cloudflare.com/pages/platform/limits/) avec [D1](https://developers.cloudflare.com/d1/platform/pricing/) et [limites D1](https://developers.cloudflare.com/d1/platform/limits/) | 500 compilations par mois et 20 000 fichiers par site. D1 offre 5 millions de lectures et 100 000 écritures de lignes par jour, 5 Go au total, 500 Mo par base gratuite. | Alternative pour des historiques volumineux et des requêtes SQL. Elle demanderait un traitement séparé des tâches planifiées et des reprises. |
-| [Supabase Free](https://supabase.com/pricing) | 500 Mo de base par projet, 5 Go de trafic sortant, deux projets actifs, mise en pause après une semaine d’inactivité. | PostgreSQL et authentification intégrée sont intéressants. La possibilité d’une pause et les composants supplémentaires compliquent le suivi personnel. |
-
-### Ordre de grandeur
-
-Lors de la première étude, avant l’ajout des textes originaux, une réponse de démonstration a mesuré **5 971 octets** pour un navigateur associé. Une compression gzip effectuée séparément sur ce corps a donné **1 698 octets**. Une nouvelle lecture sans changement a donné HTTP 304 avec zéro octet de corps grâce à ETag. Les en-têtes et le transport restent à compter. Ce résultat varie avec le contenu et l’historique.
-
-Pour estimer le coût journalier futur, supposons un PC disponible 24 h, une heure de consultation au premier plan et dix minutes de transferts.
-
-| Activité hypothétique | Requêtes par jour |
-| --- | ---: |
-| PC sortant toutes les 30 secondes | 2 880 |
-| Point de synchronisation du moniteur toutes les 30 minutes | 48 |
-| Téléphone toutes les 15 secondes pendant une heure | 240 |
-| Progression supplémentaire pendant dix minutes, une émission et une lecture par seconde | 1 200 |
-| Actions diverses | 50 |
-| **Total estimé** | **4 418** |
-
-Ces hypothèses représentent environ **4,42 %** du quota de requêtes Workers. Avec huit lignes lues et quatre écrites par requête en moyenne, index compris, cela donnerait 35 344 lectures et 17 672 écritures. Si chaque réponse transportait la taille de l’exemple compressé, les corps représenteraient environ 7,5 Mo par jour. Il s’agit d’un scénario de dimensionnement. Les réponses inchangées seront plus courtes et la volumétrie des publications, les reconnexions, les éventuelles autres applications du compte et les échanges Web Push restent à mesurer. La route de développement `/live` est exclue. Vérifier les quotas avant tout déploiement.
-
-### Points à mesurer après autorisation
-
-Le calcul ci-dessus estime le trafic entre appareils et relais. Avec 15 dépôts et 48 contrôles par jour, le moniteur fait aussi 720 lectures de publications auprès de GitHub, hors avatars, reprises et contrôles manuels. Les accès publics non authentifiés partagent une [limite GitHub de 60 requêtes par heure et par adresse IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Une IP mutualisée peut donc recevoir un refus. Le relais signale les sources indisponibles. L’agent Windows vérifie séparément le fichier et ne fait transiter aucune archive par Cloudflare.
-
-Les dimensions de l’offre gratuite, les temps CPU en conditions réelles et la fiabilité des notifications sur iOS devront être confirmés sur le compte de recette. Ne pas activer de plan payant automatiquement.
+Le [guide du relais](DEPLOIEMENT.md) décrit une installation isolée. Les commandes d’initialisation sont réservées à une installation neuve. Pour une instance existante, conserver ses secrets, son origine et sa base. Voir aussi la [procédure Windows](UNIFIED.md) et les [contrôles de maintenance](PROGRESSION-V7.md).

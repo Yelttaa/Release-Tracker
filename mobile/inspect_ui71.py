@@ -62,6 +62,10 @@ def evidence_bar(win,box,v,row,select,declare):
     if folder:link.setToolTip(folder)
     h.addWidget(link)
     if folder:
+        if h.count()>1:
+            h.addStretch()
+            v.addWidget(bar)
+            bar,h=line(True)
         h.addWidget(button("Comparer",lambda:run(compare),"check"))
         h.addWidget(button("Dissocier",lambda:run(lambda w,r:compare(w,r,True))))
     h.addStretch()
@@ -165,7 +169,7 @@ def review_all(win):
     from art65 import text,Card,INK,DIM
     from desktop65 import scroll,compact
     from desk71 import patch
-    from PySide6.QtWidgets import QComboBox
+    from art65 import ComboBox as QComboBox
     box,v=win.dialog("Confirmer les installations",920)
     box.resize(920,min(730,win.height()))
     fields=[]
@@ -179,9 +183,11 @@ def review_all(win):
                 field.setCurrentText(r["downloaded"])
     h.addWidget(button("Proposer les versions téléchargées",suggest,"down"))
     v.addWidget(bar)
-    v.addWidget(text("Les versions saisies restent déclarées jusqu’à la comparaison des fichiers. Les dossiers restent sur ce PC.",12,DIM))
+    v.addWidget(text("Les versions saisies restent déclarées jusqu’à la comparaison des fichiers. Les dossiers restent sur ce PC.",12,DIM,wrap=True))
     body,items=line(False,8,(2,2,10,10))
-    v.addWidget(scroll(body),1)
+    listing=scroll(body)
+    listing.setMinimumHeight(134)
+    v.addWidget(listing,1)
     def choose(key,link):
         raw=QFileDialog.getExistingDirectory(box,"Dossier contenant les fichiers installés","",
                 QFileDialog.ShowDirsOnly|QFileDialog.DontResolveSymlinks)
@@ -197,10 +203,11 @@ def review_all(win):
         name=row[0].lower()
         r=row[3]["source"]
         card=Card(pad=11)
+        narrow=win.screen().availableGeometry().width()<915
         bar,h=line(True,12)
         info,col=line(False,4)
-        col.addWidget(text(compact(win.alias(row[0]),26),14,INK,True))
-        col.addWidget(text("Téléchargée · "+(r.get("downloaded") or "—"),12,DIM))
+        col.addWidget(text(win.alias(row[0]),14,INK,True,elide=True))
+        col.addWidget(text("Téléchargée · "+(r.get("downloaded") or "—"),12,DIM,elide=True))
         h.addWidget(info,1)
         folder=win.cfg.get("installations",{}).get(name)
         link=button(compact(Path(folder).name,20) if folder else "Associer",lambda:None,"folder")
@@ -209,6 +216,10 @@ def review_all(win):
         link.setDisabled(win.client.preview)
         link.setToolTip(folder or ("Aperçu sans accès au disque" if win.client.preview else "Choisir un dossier local"))
         h.addWidget(link)
+        if narrow:
+            card.col.addWidget(bar)
+            bar,h=line(True,12)
+            h.addStretch()
         value=QComboBox()
         value.setEditable(True)
         value.lineEdit().setMaxLength(90)
@@ -219,6 +230,7 @@ def review_all(win):
         h.addWidget(value)
         evidence=text(r["summary"]["installation"],12,DIM)
         evidence.setFixedWidth(164)
+        evidence.setWordWrap(True)
         h.addWidget(evidence)
         card.col.addWidget(bar)
         items.addWidget(card)

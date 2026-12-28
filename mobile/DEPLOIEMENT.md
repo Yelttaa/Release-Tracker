@@ -1,4 +1,4 @@
-# V7 Mobile · recette privée sur iPhone
+# Relais Unified et validation privée sur iPhone
 
 Ce guide prépare la première installation de test. L’adresse de démonstration sur le PC reste inaccessible à l’iPhone. Aucun déploiement ne fait partie des tests automatisés. La publication du code sur la branche Git n’active ni le Worker ni le client.
 
@@ -22,7 +22,7 @@ Fermer uniquement la PWA dans le sélecteur d’apps, puis la rouvrir depuis son
 
 ## Préparation technique
 
-Utiliser la branche `v7-mobile`, dans `mobile`, avec Node.js, npm, Chrome, Microsoft Edge pour l’affichage du QR et Python 3.11 ou supérieur sous Windows. Conserver le répertoire parent du projet pour les modules d’archives et de traduction. La commande de vérification se limite aux profils temporaires. La première installation de WebKit et des dépendances nécessite un accès aux registres publics.
+Utiliser la branche `main`, dans `mobile`, avec Node.js, npm, Chrome, Microsoft Edge pour l’affichage du QR et Python 3.11 ou supérieur sous Windows. Conserver le répertoire parent du projet pour les modules d’archives et de traduction. La commande de vérification se limite aux profils temporaires. La première installation de WebKit et des dépendances nécessite un accès aux registres publics.
 
 ```powershell
 npm.cmd ci --ignore-scripts
@@ -97,10 +97,10 @@ Si la livraison échoue, vérifier le réseau et les notifications puis réessay
 
 ## Limites et vérifications à faire avant tout usage quotidien
 
-- La recette connectée interroge uniquement les publications publiques. Elle examine jusqu’à quatre publications récentes par dépôt, y compris les préversions, sur un maximum de 20 dépôts. L’état initial n’envoie pas d’anciennes alertes. Les nouveaux contrôles sont indépendants du PC. Les contrôles manuels sont limités à un toutes les 30 minutes en plus du contrôle planifié.
-- Un seul ZIP compatible, au maximum 1 Gio, est retenu par publication. Les noms et les tags non pris en charge sont ignorés. Le client demande de nouveau les métadonnées à GitHub, vérifie l’identité, la taille et la somme SHA-256 si elle existe. Le CRC et le contenu du dossier sont vérifiés avant suppression. Les transferts restent dans `.local/pc/files`. Le dossier et le ZIP prennent le nom du dépôt et le tag de version, par exemple `Atlas - v2.3.3` et `Atlas - v2.3.3.zip`. Le nom du fichier publié sur GitHub reste la référence pour vérifier le téléchargement. Un nom déjà pris reçoit un suffixe numérique et les anciennes entrées de l’historique conservent leurs chemins. Aucun exécutable extrait ne démarre. Ne jamais utiliser un répertoire de jeu comme espace de recette.
+- Le relais vérifie les publications publiques en paginant jusqu’à 100 entrées par dépôt. L’initialisation établit un point de départ sans republier les anciennes notifications. La surveillance automatique est planifiée toutes les 30 minutes même si Windows est arrêté.
+- Une publication peut proposer plusieurs fichiers. Vérifier la commande et la sélection pour chaque format (ZIP, RAR, 7Z, ASI, DLL, INI, JSON et XML). Le client valide les métadonnées, la taille et la somme SHA-256 si elle est disponible. Un fichier individuel garde son nom dans un répertoire « Nom - version ». La suppression de l’archive nécessite une extraction vérifiée. Les formats non extractibles localement restent disponibles sous forme de fichiers. Ne jamais utiliser un dossier de jeu pour les essais.
 - Le PC interroge le relais toutes les 30 secondes au repos et environ chaque seconde pendant un transfert. Après 75 secondes sans contact le relais le signale déconnecté. Les commandes restent valides six heures. Un transfert interrompu par la fermeture du client peut nécessiter **Réessayer**. En cas de rupture réseau pendant le téléchargement, le client limite la réception à trois tentatives. Une reprise à partir des octets déjà reçus exige un SHA-256 publié et une réponse HTTP 206 dont la plage est strictement conforme. Un refus ne déclenche pas de contournement. Les archives partielles sont conservées. **Réessayer** après arrêt complet utilise un fichier neuf. La reprise d’une pause en cours de session ne redémarre pas le transfert.
-- La V7 Mobile historique dépend du client pour traduire et affiche une bannière générique. Dans Unified, les notes récupérées sur GitHub sont traitées dans le relais par Workers AI, y compris les publications en attente. L’original reste disponible. Les alertes Web Push chiffrées utilisent le mode détaillé par défaut. Pour masquer les noms sur l’écran verrouillé, choisir **Confidentielles**. Voir [Traductions et écran verrouillé](UNIFIED.md#traductions-et-écran-verrouillé).
+- Dans Unified, les notes récupérées sur GitHub sont traitées dans le relais par Workers AI, y compris les publications en attente. L’original reste disponible. Les alertes Web Push chiffrées utilisent le mode détaillé par défaut. Pour masquer les noms sur l’écran verrouillé, choisir **Confidentielles**. Voir [Traductions et écran verrouillé](UNIFIED.md#traductions-et-écran-verrouillé).
 - Confirmer sur le vrai iPhone le clavier, les zones réservées, le badge, la réception Wi-Fi puis 5G, le geste tactile, l’ouverture à froid, le comportement PC arrêté et la livraison après remise en ligne. Tester la révocation avec un deuxième navigateur de recette. Contrôler les erreurs GitHub, la charge de stockage du profil et les quotas du compte gratuit. Le profil du relais a une limite applicative de 1,65 Mo par utilisateur. Les mesures locales ne garantissent pas la capacité distante.
 - Pour interrompre la recette, arrêter le client autonome avec Ctrl+C, révoquer les sessions mobiles, puis suspendre le déclencheur du Worker et son accès public dans le compte de recette. Conserver les données de secours jusqu’à validation. Aucun changement de la surveillance Windows existante ou de ntfy n’est nécessaire.
 
@@ -112,7 +112,7 @@ Si la livraison échoue, vérifier le réseau et les notifications puis réessay
 | Quota GitHub atteint | Attendre le prochain créneau autorisé. Le relais tient compte du délai imposé par GitHub et ne modifie pas le rythme de 30 minutes. Ne pas réutiliser une clé de production. |
 | Version locale inconnue | Aucun contrôle de dossier de jeu n’est lancé. Renseigner une version manuelle dans le profil V7 uniquement si elle est connue. |
 | Pas de bannière | Vérifier les réglages iOS, le mode de concentration, les heures silencieuses et l’état de l’abonnement. Le service retente les échecs temporaires. Un rejet 404 ou 410 invalide l’abonnement concerné. |
-| Téléchargement en échec | Contrôler la disponibilité du ZIP, l’espace libre et les autorisations du dossier de test. Une archive douteuse ne doit être ni lancée ni extraite manuellement. |
+| Téléchargement en échec | Contrôler la disponibilité du fichier, l’espace libre et les autorisations du dossier de test. Une archive douteuse ne doit être ni lancée ni extraite manuellement. |
 | Retour arrière | Rétablir la dernière version vérifiée du Worker sur le même compte, en conservant la base et ses secrets. Relancer le client V7 compatible depuis une copie de travail séparée. Ne jamais réinitialiser une identité ou une base pour contourner une erreur. |
 
 Le journal de reprise est dans [PROGRESSION-V7.md](PROGRESSION-V7.md). Les captures de recette sont locales et contiennent exclusivement des données fictives.
@@ -140,34 +140,17 @@ Le dernier passage planifié et la dernière lecture complète réussie sont dis
 
 Le test à distance déclenché par le client Windows est limité à une publication stable déjà connue, munie d’une archive et autorisée par le PC. Il requiert une seule association abonnée et ne déclenche aucun téléchargement. Le téléphone initie explicitement la commande depuis la fiche. L’acceptation d’un envoi par Apple ne prouve ni l’affichage de la bannière ni son ouverture.
 
-## Migration progressive et retour arrière
+## Archives de migration et retour arrière
 
-L’installation Windows de production continue de fonctionner. Ne pas modifier le démarrage Windows, la liste V6, les workflows ou le canal de notification pendant la comparaison. L’agent V7 doit être seul à utiliser son propre profil. Les tests de migration n’accèdent jamais au profil de production.
-
-### Préparer et démarrer
-
-1. Vérifier les compteurs d’un catalogue récent du titulaire, puis le périmètre explicitement choisi. Depuis `mobile`, exécuter `python -B migration7.py prepare N F` en remplaçant N et F par les nombres d’actifs et de favoris. L’option `--exclude-test` est réservée à l’exclusion expressément demandée de l’unique source de test. La commande exige des totaux exacts et des dépôts lisibles publiquement. Aucune valeur personnelle n’est passée en argument.
-2. La préparation utilise le lecteur de la V6 avec un cache temporaire distinct et sans relancer la V6. La sélection, le point de départ et les preuves locales sont protégés par DPAPI dans `.local/pc/comparison.dpapi`. Le profil précédent `sources.json` reste inchangé. Ne publier ni le dossier de travail local ni un relevé détaillé. La base du client contient également des métadonnées sur les dépôts et les transferts. Restreindre l’accès à la session Windows du propriétaire.
-3. Vérifier l’absence d’ordre ou transfert V7 en cours, arrêter uniquement son client, puis exécuter `python -B migration7.py begin` dans l’heure. Le relais authentifié mémorise le périmètre précédent. Un rejeu du même identifiant ne réinitialise pas la fenêtre de comparaison. Le contrôle initial classe comme lues les publications antérieures au début. Les nouvelles alertes restent actives. En cas d’interruption entre l’envoi et l’enregistrement local, relancer la même commande avant le client.
-4. Redémarrer uniquement le client V7 avec `python -B windows.py run --open`. Vérifier `python -B migration7.py status`. Les sources actives, les favoris et les autorisations doivent correspondre à la sélection. Vérifier les compteurs du premier contrôle avant de conclure à l’absence d’envoi historique.
-5. Pour les ajouts Windows durant la campagne, différer les modifications du périmètre. Une différence de suivi ou de favoris déclenche une erreur de comparaison. Les actions utilisateur normales restent disponibles.
-
-### Comparer deux jours de fonctionnement
-
-Exécuter `python -B migration7.py audit` au lancement, pendant l’observation et au moins un contrôle complet après la fin des 48 heures. Prévoir le délai de traitement de la V6 et de synchronisation de son historique. La date de publication détermine l’appartenance à la fenêtre. Un identifiant de notification V6 ou de publication GitHub déjà enregistré ne compte pas deux fois. Comparer les publications stables et les préversions par dépôt et tag. Une alerte sur chaque canal pour la même publication est attendue pendant la coexistence.
-
-Le rapprochement distingue les parutions publiques relevées directement chez GitHub, les notifications de publication inscrites dans l’historique Windows V6, les événements V7 et les envois acceptés par Apple. Les rappels, simulations et modifications d’archive sont exclus. Un écart peut résulter d’une préférence de silence, d’une version ignorée, d’un changement de tag ou d’un décalage entre les passages. Une lecture impossible, une suppression rapide d’une publication, un historique local incomplet, une saturation du journal ou une longue absence Windows empêchent de conclure à l’exhaustivité. Le relais conserve au plus 500 événements de campagne. Les versions d’origine restent dans GitHub, avec une limite de contrôle de 100 entrées récentes par source pour l’audit. Aucune réception physique n’est déduite d’un accusé de service. Si aucune publication ne survient, le test réel des alertes automatiques reste ouvert.
+Pour une installation déjà unifiée, conserver le profil et l’origine existants. Les outils de migration sont réservés à une première importation ou à une restauration isolée. Utiliser les [procédures actuelles](UNIFIED.md) avant toute bascule.
 
 ### Essai avec Windows complètement arrêté
 
 - Attendre la fin des transferts et vérifier dans la PWA le dernier contrôle réussi. Les notifications Web Push doivent être autorisées. Conserver ntfy actif.
 - L’utilisateur arrête normalement son PC et garde l’iPhone connecté à Internet. Ne pas simplement fermer la fenêtre Windows. Après deux minutes, vérifier dans la PWA que le PC est déconnecté. Noter les heures de l’arrêt et du retour.
 - Laisser passer deux créneaux consécutifs, aux minutes 00 et 30, avec une marge de quelques minutes. Consulter **Réglages → Diagnostic** pour les horaires de planification et de réussite. En l’absence de publication naturelle, **Tester une notification** permet de vérifier un envoi isolé depuis le relais. Ce test n’est pas une détection de nouvelle version. Ne lancer aucune commande de téléchargement pour cet essai.
-- Après rallumage, laisser la V6 reprendre normalement. Relancer uniquement le client V7 si nécessaire. Vérifier les deux créneaux dans le rapport, les ordres en attente et l’absence de nouvel envoi de l’historique. Une indication « hors ligne » à elle seule ne prouve pas l’arrêt électrique.
+- Après rallumage, vérifier le retour du client Unified, les deux créneaux, les ordres en attente et l’absence de renvoi historique. Une indication « hors ligne » à elle seule ne prouve pas l’arrêt électrique.
 
-### Retour arrière volontaire
+### Retour arrière
 
-1. Attendre la fin des transferts et des ordres V7 ou les retirer dans la PWA tant qu’ils ne sont pas transmis. Arrêter uniquement le processus du client de recette.
-2. Depuis le même profil, lancer `python -B migration7.py restore --confirm` uniquement après décision explicite de retour arrière. Le relais vérifie l’identité de la campagne, refuse une opération en cours et restaure les anciens indicateurs de suivi et de favoris. Les nouvelles sources sont désactivées. Les preuves et les fichiers extraits sont conservés.
-3. Relancer le client V7 avec le profil de test antérieur. Vérifier le retour aux seuls suivis précédents, les paramètres de l’iPhone et le maintien du fonctionnement V6 et ntfy. Si la réponse réseau se perd, répéter la restauration avec le même profil. Ne jamais effacer les fichiers protégés pour débloquer une opération. Ce retour arrière ne supprime pas les données hébergées.
-4. La fin de l’observation ne désactive aucun service. Une migration définitive ou un arrêt des notifications de production exige une nouvelle autorisation.
+Conserver le profil et les sauvegardes. Pour revenir au paquet Windows et au déploiement Cloudflare précédents, suivre le [guide de récupération](UNIFIED.md). Ne jamais réinitialiser une association active pour une simple mise à jour.

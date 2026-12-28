@@ -89,3 +89,7 @@ try{
     console.log('WebKit installé',width,height,'écart de viewport',missing,'✓ cinq onglets')
   }
 }finally{await browser.close();if(srv?.listening)srv.close()}
+
+// Scénarios autonomes, chacun avec son propre relais de démonstration local.
+await import('./mobile-layout.mjs')
+await import('./mobile-scenarios.mjs')

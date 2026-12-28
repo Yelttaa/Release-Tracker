@@ -123,6 +123,8 @@ function readOnly(){
 }
 function render(animated=false){
   if(!state)return
+  // Le dépôt filtré peut avoir été retiré sur un autre appareil.
+  if(alertSource&&!state.repos.some(r=>r.id===alertSource&&r.active))alertSource=''
   const hash=page
   const body={
     home:()=>home(state,offline),repo:()=>repos(state,filter,query),bell:()=>alerts(state,alertFilter,alertQuery,alertSource),
@@ -455,7 +457,10 @@ function route(){
   }else go(tabs.includes(key)?key:'home')
 }
 document.addEventListener('click',async ev=>{
-  if(ev.target===dlg && ev.clientY<dlg.getBoundingClientRect().top)return hide()
+  if(ev.target===dlg){
+    const box=dlg.getBoundingClientRect()
+    if(ev.clientY<box.top||ev.clientY>box.bottom||ev.clientX<box.left||ev.clientX>box.right)return hide()
+  }
   const b=ev.target.closest('button[data-action]')
   if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
@@ -482,6 +487,7 @@ document.addEventListener('click',async ev=>{
   }
   if(k==='installed'||k==='markDownloaded'){
     const r=state.repos.find(r=>k==='installed'?r.releases.some(p=>p.id===id):r.id===id)
+    if(!r||(k==='markDownloaded'&&!r.downloaded))return message('Cette version n’est plus disponible')
     const v=k==='installed'?r.releases.find(p=>p.id===id).tag:r.downloaded
     if(await change(r,'local',v))show('repoInfo',r.id)
     return
@@ -516,6 +522,7 @@ document.addEventListener('click',async ev=>{
   }
   if(k==='star'||k==='follow'){
     const r=state.repos.find(v=>v.id===id)
+    if(!r)return message('Ce dépôt n’est plus disponible')
     if(await change(r,k==='star'?'star':'active',!(k==='star'?r.star:r.active))){
       if(k==='follow'||popup==='context')hide()
       else if(popup==='repoInfo')show(popup,item)
@@ -595,7 +602,8 @@ document.addEventListener('submit',async ev=>{
   if(['editVersion','editCategory'].includes(ev.target.dataset.form)){
     const r=state.repos.find(r=>r.id===ev.target.dataset.id)
     const version=ev.target.dataset.form==='editVersion'
-    if(r&&await change(r,version?'local':'category',version?value||null:value))show('repoInfo',r.id)
+    if(!r)return message('Ce dépôt n’est plus disponible')
+    if(await change(r,version?'local':'category',version?value||null:value))show('repoInfo',r.id)
     return
   }
   if(ev.target.dataset.form==='join'){
@@ -635,14 +643,19 @@ pane.addEventListener('pointermove',ev=>{
 for(const type of ['pointercancel','pointerup'])window.addEventListener(type,()=>{clearTimeout(hold);gesture=null})
 function keyboard(){
   const h=window.visualViewport?.height||innerHeight
-  const inset=Math.max(0,innerHeight-h-(visualViewport?.offsetTop||0))
-  const typing=inset>110&&document.activeElement?.matches('input,textarea')
+  const shift=Math.max(0,window.visualViewport?.offsetTop||0)
+  const inset=Math.max(0,innerHeight-h-shift)
+  const typing=innerHeight-h>110&&document.activeElement?.matches('input,textarea')
+  if(!typing&&!document.body.classList.contains('typing'))return
   document.body.classList.toggle('typing',Boolean(typing))
   pane.style.setProperty('--visible',h+'px')
   pane.style.setProperty('--kbd',inset+'px')
+  pane.style.setProperty('--shift',shift+'px')
   if(typing)document.activeElement.scrollIntoView({block:'nearest'})
 }
 window.visualViewport?.addEventListener('resize',keyboard)
+window.visualViewport?.addEventListener('scroll',keyboard)
+document.addEventListener('focusin',()=>requestAnimationFrame(keyboard))
 document.addEventListener('focusout',()=>requestAnimationFrame(keyboard))
 let pull=null
 const strip=$('#pull')

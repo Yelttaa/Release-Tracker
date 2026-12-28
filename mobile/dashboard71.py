@@ -27,6 +27,7 @@ class Dashboard:
         self.reflow()
         v.addLayout(self.grid)
         middle,h=line(True,15)
+        self.stack_if_narrow(h,660)
         h.addWidget(self.trend(),2)
         card=Card()
         card.col.addWidget(text("Prochain contrôle",15,INK,True))
@@ -40,13 +41,14 @@ class Dashboard:
         h.addWidget(card,1)
         v.addWidget(middle,4)
         lower,h=line(True,15)
+        self.stack_if_narrow(h,800)
         card=Card()
         panel_header(card,"Dernières publications",lambda:self.navigate(4))
         for item in self.data.get("recent",[]):
             row=next(row for row in self.rows if row[3]["source"]["id"]==item["id"])
             bar,b=line(True)
             b.addWidget(self.avatar(row[0]))
-            b.addWidget(text(compact(self.alias(row[0]),18),14,INK,True),1)
+            b.addWidget(text(self.alias(row[0]),14,INK,True,elide=True),1)
             b.addWidget(badge(compact(item["tag"],13),self.accent))
             b.addWidget(button("",lambda r=row:self.detail(r),"right","quiet",DIM))
             card.col.addWidget(bar)
@@ -72,7 +74,7 @@ class Dashboard:
     def timeline(self):
         super().timeline()
         if self.page==5 and hasattr(self.client,"api"):
-            self.event_count.parentWidget().layout().addWidget(button("Historique complet",self.journal,"time"))
+            self.event_count.parentWidget().layout().addWidget(self.toolbar_button(700,"Historique complet",self.journal,"time"))
 
     def journal(self):
         from datetime import datetime
@@ -125,6 +127,7 @@ class Dashboard:
         self.canvas.addWidget(scroll(body),1)
         report=self.data.get("statistics",{}).get(str(self.period),{})
         bar,h=line(True,14)
+        self.stack_if_narrow(h,520)
         for label,value in (("Contrôles réussis",report.get("success","—")),("Téléchargements",report.get("downloads","—")),
                             ("Volume transféré",size_text(report["bytes"]) if report else "—")):
             card=Card()
