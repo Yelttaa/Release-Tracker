@@ -66,6 +66,25 @@ function lab(t){
     queue:()=>db.translationQueue||[],meter:()=>meter(db,clock)}
 }
 
+test('Glossaire graphique sur le cache existant, sans réécriture du code ni nouvel appel',async t=>{
+  const l=lab(t),raw='Improved frame pacing and cooldown with 0 mods. Fixed periodic frametime spikes.'
+  const p=l.publish(l.repo(),raw)
+  l.enqueue(p)
+  await l.run(l.take(),()=>({response:{s0:'Pacing des trames plates avec des mods QZX1XZQ.'},usage}))
+  const original=[['Performances','Pacing des trames plates avec des mods 0.','\x60Pacing des trames plates\x60',
+    'éliminé les pointes de temps de trame périodiques 50 ms.']]
+  l.sql.exec('UPDATE notes71 SET content=? WHERE k=?',JSON.stringify(original),p.aiKey)
+  const view=l.read(p)
+  assert.equal(view.original,raw)
+  assert.equal(view.notes[0][1],'Régularité de l’affichage sans aucun mod.')
+  assert.equal(view.notes[0][2],original[0][2])
+  assert.equal(view.notes[0][3],'fin des pointes périodiques de temps de rendu de 50 ms.')
+  assert.deepEqual(view.fullNotes,view.notes)
+  assert.deepEqual(l.read(p),view)
+  assert.equal(l.stats().calls,1)
+  assert.equal(l.sql.exec('SELECT content FROM notes71 WHERE k=?',p.aiKey).toArray()[0].content,JSON.stringify(original))
+})
+
 test('Rang réel, priorité aux nouveautés, puis aux favoris et aux demandes explicites',async t=>{
   const l=lab(t),star=l.repo({star:true}),regular=l.repo()
   const archive=l.publish(star),old=l.publish(regular)

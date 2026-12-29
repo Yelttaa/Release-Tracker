@@ -215,6 +215,70 @@ test('Un hook logiciel garde son sens technique, y compris en reprise',async()=>
   assert.match(good.notes[0][1],/hook/)
 })
 
+test('Texte technique dense, énumération, unité et possessif, sans perte de références',async()=>{
+  const raw="Added a 24-line loader.cmd launcher. Updated Nova Manager's a.bin/b.bin/c.bin module, and added d.bin, e.bin, f.bin, g.bin, h.bin, i.bin."
+  const cache=new Map()
+  const ok={s0_0:'Ajout d’un lanceur QZX1XZQ.',s0_1:'Mise à jour du module QZX1XZQ,',s0_2:'et ajout de QZX1XZQ.'}
+  const r=await translateBatch(simulate(()=>ok),raw,tag,cache)
+  assert.equal(r.failed,0)
+  assert.equal(r.done,1)
+  assert.match(text(r),/loader\.cmd de 24 lignes/)
+  assert.match(text(r),/a\.bin\/b\.bin\/c\.bin de Nova Manager/)
+  assert.match(text(r),/d\.bin, e\.bin, f\.bin, g\.bin, h\.bin, i\.bin/)
+  assert.deepEqual((await translateBatch(never,raw,tag,cache)).notes,r.notes)
+  for(const wrong of [null,'','ajout de fichiers','QZX2XZQ','QZX1XZQ QZX1XZQ']){
+    const result=await translateBatch(simulate(()=>({...ok,s0_2:wrong})),raw,tag)
+    assert.equal(result.failed,1)
+    assert.equal(result.done,0)
+  }
+})
+
+test('Les marqueurs ne peuvent pas migrer entre deux consignes denses',async()=>{
+  const raw='Copy a.dll, b.dll, c.dll, d.dll, e.dll. Do not delete f.ini, g.ini, h.ini, i.ini, j.ini.'
+  const fail=await translateBatch(simulate(()=>({s0_0:'Copiez QZX1XZQ et QZX2XZQ.',s0_1:'Ne supprimez rien.'})),raw,tag)
+  assert.equal(fail.failed,1)
+  const valid=await translateBatch(simulate(()=>({s0_0:'Copiez QZX1XZQ.',s0_1:'Ne supprimez pas QZX1XZQ.'})),raw,tag)
+  assert.equal(valid.failed,0)
+  assert.match(text(valid),/Ne supprimez pas f\.ini, g\.ini, h\.ini, i\.ini, j\.ini/)
+  const reversed=raw.replace('Copy','Do not delete').replace('Do not delete f.ini','Delete f.ini')
+  const cache=new Map()
+  const reject=await translateBatch(simulate(()=>({c0_0:'Supprimez QZX1XZQ.',c0_1:'Ne supprimez pas QZX1XZQ.'})),
+    reversed+'\n'+' '.repeat(3100),tag,cache)
+  assert.equal(reject.failed,1)
+  assert.equal(cache.size,0)
+})
+
+test('Ne pas inverser le thread de travail et reconnaître la forme nominale de suppression',async()=>{
+  const translated=await translateBatch(simulate(()=>({s0:'Suppression des modules inutilisés.'})),'Removed unused modules.',tag)
+  assert.equal(translated.failed,0)
+  const bad=await translateBatch(simulate(()=>({s0:'Le contrôle fonctionne sur le thread principal.'})),'The check runs off the main thread.',tag)
+  assert.equal(bad.failed,1)
+})
+
+test('Unité de temps rattachée au bon composant et vocabulaire de supervision',async()=>{
+  const raw='Added a 200 ms full EngineUI heartbeat, and updated a.bin, b.bin, c.bin, d.bin, e.bin, f.bin, g.bin, h.bin.'
+  const ai=simulate(()=>({s0_0:'Ajout du battement de cœur QZX1XZQ,',s0_1:'et mise à jour de QZX1XZQ.'}))
+  const r=await translateBatch(ai,raw,tag)
+  assert.equal(r.failed,0)
+  assert.match(text(r),/Ajout de l’actualisation périodique EngineUI \(200 ms\)/)
+  assert.doesNotMatch(text(r),/battement de cœur/)
+})
+
+test('Interdiction déplacée ou ajoutée sur une liste courte, y compris en résumé',async()=>{
+  for(const [a,b] of [['user.ini','old.ini'],['a.ini, b.ini, c.ini, d.ini, e.ini','f.ini, g.ini, h.ini, i.ini']]){
+    const source='Do not delete '+a+'. Delete '+b+'.'
+    const yes='Supprimez QZX1XZQ.',no='Ne supprimez pas QZX1XZQ.'
+    for(const [first,last] of [[yes,no],[no,no],[no,yes]]){
+      const m=new Map()
+      const r=await translateBatch(simulate(()=>({c0_0:first,c0_1:last})),source,tag,m,0,opts)
+      const ok=first===no&&last===yes
+      assert.equal(r.failed,ok?0:1)
+      assert.equal(m.size,ok?1:0)
+      assert.ok(text(r).includes(ok?'Ne supprimez pas '+a+'. Supprimez '+b+'.':source))
+    }
+  }
+})
+
 test('Marqueurs, négations, conditions et opérations inventées refusés',async()=>{
   for(const [source,reply] of [
     ['Added a feature.','Supprimez un dossier.'],

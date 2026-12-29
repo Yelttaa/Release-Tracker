@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {find,need} from './domain.mjs'
-import {translateBatch,kindFor} from './french71.mjs'
+import {translateBatch,kindFor,displayFrench} from './french71.mjs'
 
 const hash=t=>createHash('sha256').update(t).digest('hex')
 const dayMs=86400000
@@ -28,8 +28,10 @@ export function readNotes(sql,p){
   need(raw!==undefined,'Notes indisponibles',503)
   const read=k=>{const str=get(sql,k);return str&&JSON.parse(str)}
   const full=keyOf(p,'full'),summary=keyOf(p,'summary',p.aiDetail||'balanced')
-  const complete=k=>read('done:'+k)?.status==='ready'?read(k):undefined
-  const notes=p.aiKey&&read(p.aiKey)||read(legacyKey(p))||read('fr:'+p.id+':'+p.detail)||p.notes
+  const current=p.aiKey&&displayFrench(read(p.aiKey),raw)
+  const complete=k=>read('done:'+k)?.status==='ready'?
+    (k===p.aiKey?current:displayFrench(read(k),raw)):undefined
+  const notes=current||read(legacyKey(p))||read('fr:'+p.id+':'+p.detail)||p.notes
   // Un résumé et sa traduction exhaustive sont des variantes distinctes du même original.
   return {...p,original:raw,notes,fullNotes:complete(full),summaryNotes:complete(summary)}
 }

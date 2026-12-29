@@ -51,16 +51,15 @@ function protect(text){
   return {masked,dict,refs}
 }
 const dangerous=[
-  [/\b(?:delete|remove|erase|uninstall|purge|discard|remov\w*)\b/i,/\b(?:supprim|retir|effac|enlev|désinstall|purg|abandonn|dispar|retrait)/i],
+  [/\b(?:delete|remove|erase|uninstall|purge|discard|remov\w*)\b/i,/\b(?:supprim|suppression|retir|effac|enlev|désinstall|purg|abandonn|dispar|retrait)/i],
   [/\b(?:reset|recreate|regenerat\w*)\b/i,/\b(?:réinitialis|recré|régénér|remett|remis)/i],
   [/\b(?:replace|overwrite)\b/i,/\b(?:remplac|écras|substitu)/i],
-  [/\b(?:run|execute|launch|start|opening|startup|open)\b/i,/\b(?:lanc|démarr|ouvr|ouvert|exécut|fonctionn)/i]
+  [/\b(?:run|execute|launch|start|opening|startup|open(?![- ]source\b))\b/i,/\b(?:lanc|démarr|ouvr|ouvert|exécut|fonctionn)/i]
 ]
 function restore(value,masked,dict,summary=false,references=dict){
   if(typeof value!=='string')return
   const markers=value.match(/QZX\d+XZQ/g)||[]
   const plain=value.replace(/QZX\d+XZQ/g,'')
-  if(/\bhooks?\b/i.test(masked)&&/\bhameçons?\b/i.test(plain))return
   // Ne jamais relâcher les invariants d'une instruction, même en mode résumé.
   const omit=summary&&!/(?<!-)\b(?:may|might|if|unless|never|not|only|before|after|must|requires?|without|cannot|should|mandatory)\b/i.test(masked)
   let last=0
@@ -73,10 +72,43 @@ function restore(value,masked,dict,summary=false,references=dict){
     /\b(?:gratuit\w*|payant\w*|sans frais)\b/i.test(plain)&&!/\b(?:free of charge|freeware|no cost|paid|pricing|gratuit\w*|payant\w*)\b/i.test(masked)||
     value.length>Math.max(100,masked.length*3)||value.length<masked.length*(summary ? .055 : .4)||
     !omit&&markers.length!==dict.length||
-    /\b(?:not|never|don.t|cannot|no longer|without|mustn.t)\b/i.test(masked)&&!/\b(?:pas|jamais|aucun|aucune|sans|impossible|plus|ni|interdit)\b/i.test(value)||
-    /(?<!-)\b(?:only|solely)\b/i.test(masked)&&!/\b(?:uniquement|seulement|seul\w*|que)\b/i.test(value)||
     injection.test(value)||sensitive.test(plain)||/\d|QZX|XZQ|[\\/]\w|(?:^|[\s\w])\.[a-z][\w-]{1,10}\b|powershell|cmd\.exe|javascript:|data:|<script/i.test(plain)||
     /^(?:diverses? (?:corrections?|améliorations?)|corrections? diverses?|améliorations? diverses?|corrections? de bugs?|mise à jour)[.! ]*$/i.test(plain.trim()))return
+  if(!preservesInstructions(masked,value,plain,omit))return
+  if(/\bheartbeat\b/i.test(masked))value=value.replace(/\b(?:(du|le|un|au) )?battement de c(?:œ|oe)ur\b/gi,
+    (_,article)=>({du:'de l’',le:'l’',un:'une ',au:'à l’'}[article?.toLowerCase()]||'')+'actualisation périodique')
+  return unmask(value,dict,markers,references,omit)
+}
+
+// Glossaire à la lecture, également pour les réponses déjà en cache.
+// Limiter les corrections à la prose et aux notions présentes dans la source.
+export function displayFrench(groups,raw){
+  if(!Array.isArray(groups)||!/\b(?:frame pacing|frametime|heartbeat|cooldown)\b/i.test(raw))return groups
+  const rules=[
+    [/\bframe pacing\b/i,/\b(?:pacing|cadence) (?:de|des) trames? plat(?:e)?s?\b/gi,'Régularité de l’affichage'],
+    [/\bframetime spikes\b/i,/(?<!\p{L})éliminé les (pointes|pics) de temps de trame périodiques? (?=\d)/giu,'fin des $1 périodiques de temps de rendu de '],
+    [/\b0 mods\b/i,/\bavec des mods 0\b/gi,'sans aucun mod'],
+    [/\bpad mods\b/i,/\bmods de pad\b/gi,'mods pour manette'],
+    [/\bheartbeat\b/i,/\ble battement à plein régime\b/gi,'le cycle complet d’actualisation'],
+    [/\bcooldown\b/i,/\bun temps d['’]attente (?=\d)/gi,'un délai de ']
+  ].filter(([source])=>source.test(raw))
+  const prose=part=>rules.reduce((s,[,pattern,term])=>s.replace(pattern,term),part)
+  return groups.map(group=>!Array.isArray(group)?group:group.map((line,i)=>{
+    if(!i||typeof line!=='string'||raw.includes(line))return line
+    return line.split(/(\x60[^\x60]*\x60|"[^"]*"|https?:\/\/\S+|\(Original — .*$)/g)
+      .map((part,j)=>j%2?part:prose(part)).join('')
+  }))
+}
+
+function preservesInstructions(masked,value,plain,omit=false){
+  if(/\bhooks?\b/i.test(masked)&&/\bhameçons?\b/i.test(plain))return
+  if(/^(?:please\s+)?(?:delete|remove|erase|uninstall|purge|reset|replace|overwrite|copy|install|run|execute|launch)\b/i.test(masked)&&
+      !/\b(?:not|never|unless|without|cannot|don.t|mustn.t)\b/i.test(masked)&&
+      /(?:\bne\b|\bn['’]).{0,80}(?:pas|jamais|plus|aucun)|interdit|évite[rz]|jamais|impossible/i.test(plain))return
+  if(/\bruns? (?:off|outside) the [^.,;]{1,60} thread\b/i.test(masked)&&
+      !/\b(?:hors|en dehors|plus sur|plus dans|séparé|distinct)\b/i.test(plain))return
+  if(/\b(?:not|never|don.t|cannot|no longer|without|mustn.t)\b/i.test(masked)&&!/\b(?:pas|jamais|aucun|aucune|sans|impossible|plus|ni|interdit)\b/i.test(value))return
+  if(/(?<!-)\b(?:only|solely)\b/i.test(masked)&&!/\b(?:uniquement|seulement|seul\w*|que)\b/i.test(value))return
   if(/\b(?:clean|fresh|full|complete) (?:re-?)?install(?:ation)?\b/i.test(masked)&&
      !/(?:installation (?:propre|complète|à neuf)|réinstall|nouvelle installation|repartir de zéro)/i.test(value))return
   for(const [original,translated] of dangerous){
@@ -102,13 +134,18 @@ function restore(value,masked,dict,summary=false,references=dict){
       (!/\b(?:chargement|charg(?:e|é)|recharg|reprise|rouv(?:rir|ert))/i.test(plain)||
        /(?:lors de |pendant |à |au moment de )la sauvegarde\b/i.test(plain)))return
   if(/QZX\d+XZQ\s*=\s*(?:size|filename|version|number|duration)/i.test(value))return
+  return true
+}
+
+function unmask(value,dict,markers,references,omit){
+  const plain=value.replace(/QZX\d+XZQ/g,'')
   if(/\b(?:the|your|you|with|when|please|before|and)\b/i.test(plain)&&!french.test(plain))return
   const translated=value.replace(/\ble backup\b/gi,'la sauvegarde').replace(/\bles backups\b/gi,'les sauvegardes')
     .replace(/\bTous les archives\b/g,'Toutes les archives').replace(/\btous les archives\b/g,'toutes les archives')
     .replace(/\bchecksummées\b/gi,'vérifiées par somme de contrôle')
     .replace(/\boverrides de fichiers\b/gi,'remplacements de fichiers')
     .replace(/\bprologue de hook\b/gi,'prologue du hook')
-    .replace(/\bpics de temps de trame périodiques (QZX\d+XZQ)\b/gi,'ralentissements périodiques de $1')
+    .replace(/\bpics de temps de trame périodiques? (QZX\d+XZQ)\b/gi,'ralentissements périodiques de $1')
     .replace(/QZX(\d+)XZQ/g,(_,n)=>dict[Number(n)-1])
   if(!omit||markers.length===dict.length)return translated
   // Les références exactes non reprises dans la prose viennent du texte
@@ -206,11 +243,69 @@ const bytes=s=>new TextEncoder().encode(s).length
 const limit=9000
 const maxTokens=3072
 const criticalOriginal=(t,required)=>required&&ambiguous.test(t)
+// Regrouper les séquences de noms techniques sans en confier les séparateurs au modèle.
+// Les marqueurs sont locaux à chaque proposition. La validation porte encore sur
+// la phrase entière, notamment pour les négations et les conditions.
+function denseText(masked,terms){
+  const dict=[]
+  const values=terms.slice()
+  // Une durée qualifiant un composant est souvent placée après lui en français.
+  // Garder les deux valeurs ensemble pour éviter l’omission de l’identifiant.
+  masked=masked.replace(/\b(runs?) off QZX(\d+)XZQ/gi,(seq,op,i)=>
+    /mutex/i.test(terms[i-1])?op+' outside the lock QZX'+i+'XZQ':seq)
+  masked=masked.replace(/QZX(\d+)XZQ (full|partial) QZX(\d+)XZQ/g,(seq,i,adj,j)=>{
+    if(!/^\d+(?:[.,]\d+)?\s?(?:ms|s)$/.test(terms[i-1]))return seq
+    values.push(terms[j-1]+' ('+terms[i-1]+')')
+    return adj+' QZX'+values.length+'XZQ'
+  })
+  const marker=/QZX\d+XZQ(?:(?: +|\/|, | -> | \+ | & )QZX\d+XZQ)*/
+  // Les compléments de nom anglais changent naturellement de place en
+  // français. Garder la relation dans un seul marqueur, sans permuter la liste.
+  const compound=/QZX\d+XZQ(?: [A-Z][a-z]+)?['’]s QZX\d+XZQ(?:\/QZX\d+XZQ)*|QZX\d+XZQ-line QZX\d+XZQ/
+  const text=masked.replace(new RegExp(compound.source+'|'+marker.source,'g'),seq=>{
+    const ref=seq.replace(/^(.+?)['’]s (.+)$/,'$2 de $1')
+      .replace(/^(QZX\d+XZQ)-line (QZX\d+XZQ)$/,'$2 de $1 lignes')
+    dict.push(ref.replace(/QZX(\d+)XZQ/g,(_,n)=>values[Number(n)-1]))
+    return 'QZX'+dict.length+'XZQ'
+  })
+  return {masked:text,dict}
+}
+function clauses(content,k){
+  let base=0
+  const result=[]
+  for(const part of content.split(/(?<=[.,:;!?]) +(?=[\p{L}])/u)){
+    const offset=base
+    const text=part.replace(/\b(runs?) off the (?=[^.,;]{1,60} thread\b)/gi,'$1 outside the ')
+      .replace(/QZX(\d+)XZQ/g,(_,n)=>{base++;return 'QZX'+(Number(n)-offset)+'XZQ'})
+    result.push({key:k+'_'+result.length,text,offset,count:base-offset})
+  }
+  return result
+}
+function joinedReply(parts,obj){
+  const lines=[]
+  for(const {key,offset,count,text} of parts){
+    if(typeof obj[key]!=='string'||!obj[key].trim())return
+    // Une négation ou une condition à propos d'un fichier ne doit pas
+    // justifier sa disparition dans une autre consigne du même paragraphe.
+    if(!preservesInstructions(text,obj[key],obj[key].replace(/QZX\d+XZQ/g,'')))return
+    let expected=0
+    const line=obj[key].trim().replace(/QZX(\d+)XZQ/g,(marker,n)=>{
+      if(marker!=='QZX'+(++expected)+'XZQ')return 'QZX_INVALID'
+      return 'QZX'+(Number(n)+offset)+'XZQ'
+    })
+    if(expected!==count||line.includes('QZX_INVALID'))return
+    lines.push(line)
+  }
+  return lines.join(' ')
+}
 function makeBatch(pending,kind,detail,attempt){
   let context=pending.some(x=>/\b(?:save[- ]loads?|load(?:ing)? (?:a |the )?(?:story )?save)/i.test(x.masked))?
     ' Distinguish saving from loading a save (chargement d’une sauvegarde). Keep the exact action and symptom.':''
   if(pending.some(x=>x.technical)){
     context+=' Use software vocabulary. Keep hook as hook, never hameçon. Use prise en charge for support, gestion for ownership, sauvegarde for game save, chargeur for runner and remplacement for file override. Do not invent extra features. Use nominal phrases for release bullets.'
+  }
+  if(pending.some(x=>x.dense)){
+    context+=' Translate descriptive headings too. Frame pacing concerns the regularity of frame display. For software, a heartbeat is a periodic update and a cooldown is a waiting period. Keep each fragment within its own key, with the exact markers supplied there.'
   }
   let prompt=instruction(kind,detail,true)+context
   const group=[],input={}
@@ -219,11 +314,19 @@ function makeBatch(pending,kind,detail,attempt){
   for(const entry of pending.slice(offset).concat(pending.slice(0,offset))){
     const k=(entry.required&&kind!=='full'?'c':'s')+group.length
     const content=kind==='summary'&&!entry.required?annotated(entry):entry.masked
-    const cost=bytes(JSON.stringify(JSON.stringify({[k]:content})))
+    let parts=entry.dense?clauses(content,k):null
+    let fields=parts?Object.fromEntries(parts.map(p=>[p.key,p.text])):{[k]:content}
+    let cost=bytes(JSON.stringify(JSON.stringify(fields)))
+    if(parts&&size+cost>limit&&!group.length){
+      parts=null
+      fields={[k]:content}
+      cost=bytes(JSON.stringify(JSON.stringify(fields)))
+    }
     if(size+cost>limit)break
     entry.k=k
+    entry.parts=parts
     group.push(entry)
-    input[k]=content
+    Object.assign(input,fields)
     size+=cost
     if(group.length>=(attempt?3:40))break
   }
@@ -266,7 +369,7 @@ function prepare(pieces,kind,detail,memory){
   const byKey=new Map()
   for(const piece of pieces){
     if(piece.privateText||piece.text.length>limit)continue
-    const {masked,dict,refs}=protect(piece.text)
+    let {masked,dict,refs}=protect(piece.text)
     if(!readable(masked)||(piece.required||kind==='full')&&alreadyFrench(piece.text)){
       piece.value=piece.text
       continue
@@ -275,9 +378,15 @@ function prepare(pieces,kind,detail,memory){
     // empêcher de traiter les consignes suivantes.
     if(bytes(JSON.stringify(masked))>limit-1600)continue
     const mode=piece.required?'full':kind==='summary'?'summary/'+detail:kind
+    // Deux consignes de sens opposé doivent rester indépendantes, quel que soit
+    // le nombre de fichiers visés. Changer leur clé écarte les anciennes réponses.
+    const mixed=/\b(?:not|never|don.t|cannot|without|mustn.t)\b/i.test(masked)&&
+      /[.!?;,:] +(?:please +)?(?:do|don.t|never|delete|remove|erase|uninstall|purge|reset|replace|overwrite|copy|install|run|execute|launch)\b/i.test(masked)
+    const dense=mixed||(mode==='full'||mode==='simple')&&dict.length>=10
+    if(dense)({masked,dict}=denseText(masked,dict))
     const technical=/\b(?:hooks?|ownership|runners?)\b/i.test(masked)
-    const key='rt72/'+mode+(technical?'/tech':'')+'\n'+piece.text
-    if(!byKey.has(key))byKey.set(key,{key,masked,dict,refs,technical,required:piece.required,value:memory.get(key)})
+    const key='rt72/'+mode+(technical?'/tech':'')+(mixed?'/clauses':'')+'\n'+piece.text
+    if(!byKey.has(key))byKey.set(key,{key,masked,dict,refs,technical,dense,required:piece.required,value:memory.get(key)})
     piece.entry=byKey.get(key)
   }
   return [...byKey.values()].filter(x=>!x.value)
@@ -308,8 +417,8 @@ function applyReply(reply,batch,memory,kind){
   const obj=typeof raw==='string'?JSON.parse(raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi,'')):raw
   if(!obj||typeof obj!=='object'||Array.isArray(obj)||Object.keys(obj).some(k=>!Object.hasOwn(input,k)))return group.length
   let failed=0
-  for(const {key,k,masked,dict,refs,required} of group){
-    const answer=obj[k]
+  for(const {key,k,masked,dict,refs,required,parts} of group){
+    const answer=parts?joinedReply(parts,obj):obj[k]
     const line=typeof answer==='string'&&restore(answer.trim(),masked,dict,kind==='summary'&&!required,refs)
     if(!line||sensitive.test(line)||injection.test(line)){
       failed++

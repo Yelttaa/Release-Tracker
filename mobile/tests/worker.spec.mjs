@@ -416,11 +416,18 @@ if(process.env.RT71_FULL_CLOCK==='1')test('Essai différé de deux minutes sans 
       return new Response(null,{status:201})
     }
   `
-  const {call,pc,sign}=await isolatedWorker(t,network,{LAB71:{type:'text',value:'isolated'}})
+  const ai=`
+    const old=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async(_,q)=>({response:{s0:'Correction du plantage à l’ouverture du menu des profils.'}})}
+      return old.call(this,fn)
+    }
+  `
+  const {call,pc,sign}=await isolatedWorker(t,network,{LAB71:{type:'text',value:'isolated'}},ai)
   const {pin}=await (await pc({op:'pair'})).json()
   const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
   const mobile=(kind,target,value)=>call('action',sign({kind,target,value}),cookie)
-  const src={repo:'demo/azur',bootstrap:[{id:803,tag_name:'v1.2.0',body:'Essai',
+  const src={repo:'demo/azur',bootstrap:[{id:803,tag_name:'v1.2.0',body:'Prise en charge des profils de démonstration.',
     published_at:new Date().toISOString(),assets:[{name:'exemple.zip',id:503,size:291}]}]}
   await pc({op:'poll',sources:[src]})
   const device=createECDH('prime256v1')
@@ -435,10 +442,19 @@ if(process.env.RT71_FULL_CLOCK==='1')test('Essai différé de deux minutes sans 
   let status
   for(let i=0;i<30;i++){
     status=await (await pc({op:'status'})).json()
-    if(status.pushStatus[0]?.status==='accepted')break
+    if(status.pushStatus[0]?.status==='accepted'&&status.ai?.calls===1&&!status.translations)break
     await new Promise(resolve=>setTimeout(resolve,500))
   }
   assert.equal(status.labResult.offline,true)
+  assert.equal(status.labResult.translationScheduled,true)
+  assert.equal(status.ai.calls,1)
+  assert.equal(status.translations,0)
+  const target='gh-803'
+  const doc=await (await call('notes',{target},cookie)).json()
+  assert.match(doc.original,/Fixed a crash when opening the profile menu/)
+  assert.match(doc.notes.flat().join(' '),/ouverture du menu des profils/)
+  assert.equal(doc.aiStatus,'ready')
+  assert.deepEqual(doc,await (await pc({op:'desktop-notes',target})).json())
   assert.ok(status.labResult.at>=start+119500)
   assert.equal(status.pushStatus[0].status,'accepted')
   assert.equal(status.push,0)

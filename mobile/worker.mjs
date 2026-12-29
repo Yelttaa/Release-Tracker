@@ -129,8 +129,24 @@ export class PrivateRelay extends DurableObject{
         delete db.labTrial
         const src=find(db.s,id)
         if(src&&db.devices.some(d=>d.id===device&&d.subscription)){
-          alert(db.s,id,'[TEST 7.1] Essai différé',now,'test',device)
+          alert(db.s,id,'[TEST V7] Essai différé',now,'test',device)
           db.labResult={at:now,offline:!db.s.pc}
+          // Une seule fois, à l'échéance hors ligne, enrichir exclusivement la
+          // fiche de démonstration d'origine. L'alerte n'attend pas l'inférence.
+          const {r,p}=src
+          if(!db.s.pc&&this.env.AI&&r.active&&r.approved&&!p.withdrawn&&id==='gh-803'&&
+             r.owner+'/'+r.slug==='demo/azur'&&p.tag==='v1.2.0'&&r.translate!==false&&
+             (r.translationPrefs?.mode??db.s.translationPrefs?.mode)!=='original'){
+            const original=readNotes(this.sql,p).original
+            if(original==='Prise en charge des profils de démonstration.'){
+              p.original=original+'\nFixed a crash when opening the profile menu.'
+              for(const field of ['summaryRevision','translated','aiKey','aiStatus','aiAfter','preview71'])delete p[field]
+              p.aiRevision=(p.aiRevision||0)+1
+              storeNotes(this.sql,p)
+              queueTranslation(db,p,now,true,r)
+              db.labResult.translationScheduled=true
+            }
+          }
         }
       }
       collect(db,now)
