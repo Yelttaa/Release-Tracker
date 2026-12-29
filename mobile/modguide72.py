@@ -15,7 +15,7 @@ import archives65 as az
 DEST = {"mods": "mods", "plugins": "bin/plugins", "scripts": "bin/scripts"}
 CONFIG = {".ini", ".json", ".xml", ".cfg", ".toml"}
 SIMPLE = {".asi", ".dll", ".ini", ".json", ".xml", ".lua", ".luau"}
-SCRIPTS = {".cmd", ".bat", ".exe"}
+SCRIPTS = {".cmd", ".bat", ".exe", ".ps1", ".psm1", ".vbs", ".vbe", ".msi", ".com", ".sh", ".py", ".pyw"}
 IGNORE = {".md", ".txt", ".pdf", ".rst", ".url", ".html"}
 TAGS = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_+.-]{0,89}")
 INSTRUCTION = re.compile(r"(?i)\b(copy|move|place|extract|drop|install\w*|put|drag|copi\w+|plac\w+|d[ée]pos\w+|extra\w+|gliss\w+|dossier|folder|directory|setup|destination|rename|renomm\w+|overwrite|replac\w*|remplac\w*|merg\w+|fusionn\w+)\b")
@@ -35,7 +35,12 @@ BARE_FOLDER = re.compile(r"(?i)(?<![\w./\\-])(plugins|scripts)\s+(?:folder|direc
 GAME_ROOT = re.compile(r"(?i)\b(?:game(?:'s)?\s+root|root(?: directory)?\s+of\s+(?:the\s+)?game|racine\s+du\s+jeu)\b")
 BUILD_TITLE = re.compile(r"(?i)^(?:how to |for )?(?:build(?:ing)?|compil(?:e|ing|ation|er)|development|developers?|développement|développeurs?|contributing)(?:\s+(?:from source|instructions|setup|guide|the project|on windows|du projet))?$")
 BUILD_LINE = re.compile(r"(?i)\b(?:to (?:build|compile)|build(?:ing)? from source|to rebuild|for developers|pour compiler|pour les développeurs|compilation)\b")
-DOC = re.compile(r"(?i)(?:(?:docs?|guides?)/)?(?:readme|install(?:ation)?|setup|upgrad(?:e|ing)|migration|(?:install(?:ation)?|update)[-_]guide)(?:[._-](?:en|fr))?\.(?:md|txt|rst)")
+DOC = re.compile(
+    r"(?i)(?:(?:docs?|guides?)/)?"
+    r"(?:readme|install(?:ation)?|setup|upgrad(?:e|ing)|migration|mise[-_]a[-_]jour|"
+    r"(?:install(?:ation)?|update|upgrade)[-_]guide|guide[-_](?:install(?:ation)?|migration)|"
+    r"(?:install(?:ation)?|migration|upgrade)/(?:index|readme))"
+    r"(?:[._-](?:en|fr)(?:[-_](?:us|gb|fr|ca))?)?\.(?:md|txt|rst)")
 
 
 def digest(value):
@@ -133,6 +138,59 @@ def fetch(repo, tag, reader=read_public):
     return result
 
 
+_WIKI_TOPIC = re.compile(
+    r"(?i)(?:^|[-_ ])(?:install(?:ation|ing)?|setup|upgrad(?:e|ing)|updat(?:e|ing)|"
+    r"migration|requirements?|dependencies|pr[ée]requis|d[ée]pendances?|mise[-_ ]à[-_ ]jour)(?:[-_ ]|$)")
+
+
+def supplement(doc, repo, reader=read_public):
+    """Wiki public facultatif. Aucune URL du document n’est ouverte telle quelle."""
+    project = windows.validate_repo(repo.casefold())
+    if ".." in project:
+        raise ValueError("Dépôt incorrect.")
+    if doc.get("wikiComplete") is True:
+        return dict(doc)
+    pages = {}
+    pending = {"Home"}
+    complete = True
+    requested = set()
+    link = re.compile(r"(?i)https://github\.com/" + re.escape(project)
+                      + r"/wiki/([\w.-]{1,90})(?=[#\s)>\"']|$)")
+
+    def gather(text, relative=False):
+        names = link.findall(text)
+        if relative:
+            names += re.findall(r"\]\((?:\./)?([\w.-]{1,90})(?:#[\w-]*)?\)",text)
+            names += re.findall(r"\[\[(?:[^\]\n|]{1,90}\|)?([\w. -]{1,90})\]\]",text)
+        for value in names:
+            key = value.removesuffix(".md").replace(" ","-")
+            if ".." not in key and _WIKI_TOPIC.search(key) and key not in requested:
+                pending.add(key)
+
+    for text in [*doc.get("docs",{}).values(),doc.get("release","")]:
+        gather(text[:240000])
+    remaining = 120000
+    while pending and len(requested)<5:
+        name = "Home" if "Home" in pending else min(pending)
+        pending.remove(name)
+        requested.add(name)
+        try:
+            text = reader("https://raw.githubusercontent.com/wiki/" + project + "/" +
+                          quote(name,safe="") + ".md", min(60000,remaining))
+        except (OSError,ValueError):
+            complete = False
+            continue
+        if not isinstance(text,str) or len(text)>min(60000,remaining) or (not text and name!="Home"):
+            complete = False
+            continue
+        if text:
+            pages["Wiki / "+name] = text
+            remaining -= len(text)
+            if name=="Home":
+                gather(text,relative=True)
+    return dict(doc,wiki=pages,wikiComplete=complete and not pending)
+
+
 def entries(source):
     source = az.safe_path(Path(source))
     if source.is_file():
@@ -168,6 +226,12 @@ def _parts(path):
 
 RESOURCES = {"lib", "libs", "assets", "config", "configs", "textures", "data",
              ".data", "media", "resources", "locales", "saves", "profiles"}
+_MANUAL_DIR = re.compile(r"(?i)(?:manual[\s_-]*install(?:ation)?|installation[\s_-]*manuelle)")
+_WRAPPER = re.compile(r"(?i)(?:release|dist|package|windows|win(?:32|64)|x64|installation|larp(?:morebetter)?|lmb)")
+
+
+def _wrapper(part):
+    return bool(_MANUAL_DIR.fullmatch(part) or _WRAPPER.fullmatch(part))
 
 
 def classify(path):
@@ -176,9 +240,8 @@ def classify(path):
     if len(pieces) < 2:
         return None
     dirs = [part.casefold() for part in pieces[:-1]]
+    project = False
     for skip in range(len(dirs)):
-        if skip>1 and dirs[skip-1] not in {"release","dist","package","windows","x64"}:
-            break
         if dirs[skip] in RESOURCES:
             break
         start = skip
@@ -189,6 +252,12 @@ def classify(path):
                 return None
         method = dirs[start]
         if method not in DEST:
+            # Au plus un nom de projet, avant ou après les emballages
+            # reconnus. Ne jamais aplatir deux répertoires métier inconnus.
+            if not _wrapper(method):
+                if project:
+                    break
+                project = True
             continue
         stop = start + 1
         # Un préfixe dupliqué est une erreur de conditionnement fréquente.
@@ -371,7 +440,28 @@ _MARKERS = {
     "asi": r"\b(?:only\b.{0,20}(?:replace|overwrite|copy)|(?:replace|overwrite|copy|remplac\w*|copi\w*)\b.{0,15}(?:only|just|uniquement|seulement))\b.{0,60}\basi\b|\b(?:replace|overwrite|copy|remplac\w*|copi\w*)\b.{0,48}\basi\b.{0,12}\b(?:only|uniquement|seulement)\b",
     "replace": r"\b(?:overwrite|replace|remplac\w*|[ée]crase\w*|(?:install\w*|extract\w*|cop\w*) (?:over|on top of|par-dessus)|mettre par-dessus)\b",
 }
+# Ordres explicites qui ne placent pas « d'abord » juste après le verbe.
+_MARKERS["step"] += (
+    r"|\b(?:first[,:]? |au pr[ée]alable[,:]? |d.abord[,:]? )"
+    r"(?:install\w*|updat\w*|upgrad\w*|pass\w*|appliqu\w*|mett\w* à jour)\b.{0,42}\bv?\d"
+    r"|\b(?:go through|upgrade via|update via|pass\w* (?:obligatoirement )?par|"
+    r"mett\w* (?:d.abord|au pr[ée]alable) à jour)\s+(?:(?:la |the |vers |à |version |release ){0,3})v?\d"
+    r"|\b(?:install\w*|updat\w*|upgrad\w*|pass\w*|appliqu\w*|mett\w* à jour)"
+    r"\b.{0,35}\bv?\d+(?:\.\d+)*\b.{0,15}\b(?:then|puis|ensuite|before|avant)\b")
+_MARKERS["migration"] += (
+    r"|\b(?:cannot|can.t|must not|do not|don.t|never|avoid|impossible de|ne pas|n[’'])"
+    r".{0,18}(?:install\w*|cop\w*|extract\w*|extra\w*|updat\w*|upgrad\w*)"
+    r".{0,42}\b(?:over|on top of|par[- ]dessus|sur (?:la |l[’'])?(?:version |ancienne)|direct\w*)\b")
+_MARKERS["asi"] += r"|\bne (?:remplac\w*|copi\w*|[ée]cras\w*) que\b.{0,34}\basi\b"
+_MARKERS["reset"] += (
+    r"|\b(?:reset|réinitialise[rz]?|efface[rz]?|wipe|erase|clear)\s+"
+    r"(?:(?:the|your|all|old|existing|saved|player|les?|vos|des|mes|anciens?)\s+){0,4}"
+    r"(?:profiles?|progress\w*|saves?|savegames?|profil\w*|sauvegardes?|\.data)\b")
 _MARKERS = {name: re.compile(pattern, re.I) for name, pattern in _MARKERS.items()}
+_SUBSET = re.compile(
+    r"(?i)\b(?:(?:only|just|uniquement|seulement)\s+(?:copy|replace|overwrite|remplac\w*|copi\w*)"
+    r"|(?:copy|replace|overwrite|remplac\w*|copi\w*)\b.{0,48}\b(?:only|uniquement|seulement)"
+    r"|ne (?:copi\w*|remplac\w*) que)\b")
 _NEGATION = re.compile(r"(?i)\b(?:no(?:t)?|never|don.t|doesn.t|mustn.t|without|avoid|unnecessary|pas|jamais|sans|[ée]viter|aucun\w*|inutile|facultati\w*|optionnel\w*)\b")
 _REMOVE_OLD = re.compile(r"(?i)\b(?:previous|old|prior|legacy|obsolete|older|ancien(?:ne)?s?|pr[ée]c[ée]dente?s?|obsol[eè]tes?)\b|\.(?:asi|dll|lua|luau|ini|cfg|xml|json|txt|pak)\b")
 _UNINSTALL = re.compile(r"(?i)^(?:uninstall(?:ation|ing)?|removal|to (?:remove|uninstall)|d[ée]sinstallation|pour (?:retirer|d[ée]sinstaller|supprimer))\b")
@@ -387,6 +477,8 @@ def _signals(line):
     if _ONLY_CLEAN.fullmatch(plain.strip(" -:")):
         return ("clean",)
     matches = [key for key, regex in _MARKERS.items() if regex.search(plain)]
+    if "asi" not in matches and _SUBSET.search(plain):
+        matches.append("uncertain")
     if "clean" in matches and re.search(
             r"(?i)\bnew install(?:ation)? (?:folder|directory|path|location)\b", plain):
         matches.remove("clean")
@@ -424,7 +516,12 @@ def intermediate_guides(row, tag, installed, load):
         return [missing]
     steps = sorted((p for p in releases if start <= p["at"] <= end and
                     p["tag"] not in (installed, tag)), key=lambda p:p["at"])
-    if len(steps) > 12:
+    # Des dates ou des tags répétés empêchent de connaître l’ordre des
+    # versions avec certitude. Ne pas décider selon l’ordre de la réponse.
+    span = [*starts, *steps, *ends]
+    if (len(steps)>12 or len({p["at"] for p in span})!=len(span)
+            or any(not isinstance(p["tag"], str) for p in span)
+            or len({p["tag"] for p in span})!=len(span)):
         return [missing]
     records = []
     for p in steps:
@@ -471,6 +568,10 @@ def _find_steps(record, intermediate):
                         # erreur dans la rubrique de désinstallation.
                         reasons = [k for k in reasons if k in ("clean","step","migration","uncertain")]
                     for reason in reasons:
+                        if reason=="asi" and doc is not record and "asi" not in seen:
+                            # Une restriction propre à une version sautée doit
+                            # être relue, sans retirer les fichiers du paquet actuel.
+                            reason="uncertain"
                         if reason in seen:
                             continue
                         seen.add(reason)
@@ -577,9 +678,11 @@ def _owned_paths(owned):
 
 def _role(path):
     parts = PurePosixPath(path.casefold())
-    if (parts.suffix in {".data",".sav",".save",".log",".state",".db",".sqlite",".bak"}
+    if (parts.suffix in {".data",".sav",".save",".log",".state",".db",".sqlite",".sqlite3",".bak"}
+            or any(p.endswith(".data") for p in parts.parts)
             or set(parts.parts[:-1]).intersection(
-            {".data", "saves", "profiles", "progress", "screenshots", "userdata"})
+            {".data", "saves", "savegames", "savedgames", "profiles", "progress", "progression",
+             "screenshots", "userdata", "sauvegardes", "profils"})
             or parts.suffix not in {".asi",".dll",".luau",".lua"} and
             re.search(r"(?:^|[-_. ])(?:progress|saves?|profiles?|player|choice|names|outfits|settings-user)(?:[-_. ]|$)",parts.stem)):
         return "progress"
@@ -625,11 +728,12 @@ def reinstall_plan(info, plan, owned=()):
 
 def _document(name):
     leaf = PurePosixPath(name).name.casefold()
-    return (PurePosixPath(name).suffix.casefold() in IGNORE - {".txt"} or
-            bool(re.fullmatch(r"(?:readme|license|licence|install|changelog|lisez[-_ ]?moi|credits)(?:[._ -].*)?\.txt", leaf)))
+    return (leaf in {"readme","license","licence","changelog","install","credits"} or
+            PurePosixPath(name).suffix.casefold() in IGNORE - {".txt"} or
+            bool(re.fullmatch(r"(?:readme|license|licence|install|changelog|lisez[-_ ]?moi|credits|sha(?:1|256|512)sums?|checksums?)(?:[._ -].*)?\.txt", leaf)))
 
 
-def _mapping(names, method, evidence, owned, lua, asi_only, use_extensions, text_files=()):
+def _mapping(names, method, evidence, owned, lua, asi_only, use_extensions, text_files=(), *, anchors=None):
     """Propositions locales, sans chemin venant de notes ou du téléphone."""
     alerts, rules = set(), []
     links = {}
@@ -641,7 +745,7 @@ def _mapping(names, method, evidence, owned, lua, asi_only, use_extensions, text
     for path in names:
         item = PurePosixPath(path)
         ext = item.suffix.casefold()
-        if ext == ".lua" and not lua:
+        if ext == ".lua" and not lua and _role(path)!="progress":
             alerts.add("lua")
         if (_document(path) or OPTIONAL.search(path) or ext in SCRIPTS or ext == ".lua" and not lua
                 or _role(path) == "progress" or asi_only and ext != ".asi"):
@@ -649,7 +753,8 @@ def _mapping(names, method, evidence, owned, lua, asi_only, use_extensions, text
             continue
         shape = classify(path)
         prior = links.get(item.name.casefold(), set())
-        if len(prior)>1:
+        if len(prior)>1 and not (shape and anchors is not None and
+                (PurePosixPath(DEST[shape[0]]) / PurePosixPath(shape[1]).parent).as_posix() in prior):
             alerts.add("conflict")
         previous = next(iter(prior)) if len(prior)==1 else ""
         if shape:
@@ -665,6 +770,14 @@ def _mapping(names, method, evidence, owned, lua, asi_only, use_extensions, text
             parent = previous
             if evidence and not any(parent==DEST[k] or parent.startswith(DEST[k]+"/") for k in evidence):
                 alerts.add("conflict")
+        elif anchors is not None and ext not in {".asi",".luau",".lua"} and any(p in anchors for p in item.parents):
+            nearest = next(anchors[p] for p in item.parents if p in anchors)
+            if len(nearest)!=1 or not (item.parent==PurePosixPath(".") or
+                    any(p.casefold() in RESOURCES for p in item.parts[:-1]) or item.parent in anchors):
+                alerts.add("partial")
+                rules.append(dict(source=path, exclude=True))
+                continue
+            parent = (PurePosixPath(DEST[next(iter(nearest))])/item.parent).as_posix()
         elif ext in CONFIG | {".txt"}:
             sidecars[path] = item
             continue
@@ -767,12 +880,327 @@ def _documented_files(names, steps):
             elif re.search(r"(?i)(?<![\w.])\.?lua\b", plain):
                 family = True
     actual = [PurePosixPath(n).name.casefold() for n in names if n.casefold().endswith(".lua")]
-    return family or bool(lua and all(n in lua for n in actual)), text_files
+    return family or bool(lua and len(set(actual))==len(actual) and all(n in lua for n in actual)), text_files
 
 
-def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), selection=None):
+_INSTALLER_FILE = re.compile(r"(?i)\.(?:exe|bat|cmd|ps1|psm1|msi|vbs|vbe|pyw?|sh)\b")
+_MANUAL_TEXT = re.compile(r"(?i)\b(?:manual(?:ly)?(?:[\s_-]+install(?:ation)?)?|install manually|manuelle?ment|installation manuelle)\b")
+_REQUIRED = re.compile(r"(?i)\b(?:must|required|mandatory|only|indispensable|obligatoire|requis\w*|uniquement|impérativement|nécessaire|before|after|then|avant|après|puis)\b")
+_KEEP_CONFIG = re.compile(
+    r"(?i)(?:keep|retain|preserve|conservez?|garde[rz]?)\s+"
+    r"(?:(?:the|your|existing|current|old|la|le|les|votre|vos|tes|mes|anciens?)\s+)*"
+    r"(?:configs?|configurations?|settings?|réglages?|paramètres?|fichiers? (?:de )?configuration)"
+    r"(?: (?:files?|personnels?|existantes?|actuel(?:le)?s?))?[.!]?")
+
+
+def _manual_route(names, scripts, docs, steps):
+    """Un installateur annexe n'est jamais une source de fichiers ni de commandes."""
+    roots = {tuple(p.casefold() for p in path[:i+1])
+             for name in names for path in [name.split("/")]
+             for i, part in enumerate(path[:-1]) if _MANUAL_DIR.fullmatch(part)}
+    if len(roots) != 1 or not scripts:
+        return False
+    root = next(iter(roots))
+    for name in names:
+        if _document(name) or OPTIONAL.search(name):
+            continue
+        inside = tuple(name.casefold().split("/")[:len(root)]) == root
+        if inside == (name in scripts):
+            return False
+    text = "\n".join(docs.values())
+    if not (_MANUAL_TEXT.search(text) and any(
+            (COPY.search(line) or "merge" in _signals(line))
+            and (_destinations(line)[0] or re.search(r"(?i)\b(?:scripts|plugins|mods|bin)\b",line))
+            for line in steps)):
+        return False
+    conditional = bool(re.search(r"(?i)\bmanual fresh install\b", text) and
+                       re.search(r"(?i)\bchoose one installation method\b",text))
+    if conditional:
+        # Le choix réservé aux premières installations permet le comparatif
+        # manuel, mais ne permet jamais une mise à jour sans intervention.
+        return True
+    for line in text.splitlines():
+        if not (_INSTALLER_FILE.search(line) or "script" in _signals(line)
+                or re.search(r"(?i)\b(?:installer|installateur)\b",line)):
+            continue
+        if (_REQUIRED.search(line) or WARN.search(line) or DEPS.search(line)
+                or not re.search(r"(?i)\b(?:optional|optionnel\w*|alternativ\w*|or|ou|automatic|automatique|option [a-z1-9])\b", line)):
+            return False
+    return True
+
+
+def _archive_alternative(names, scripts, docs):
+    """Alternative « à la main » dans plugins / scripts à côté des outils de compilation."""
+    if not scripts or any(classify(n) for n in scripts):
+        return False
+    text = "\n".join(docs.values())
+    option = re.compile(r"(?i)\b(?:by hand|manually|manual install(?:ation)?|à la main|manuellement|installation manuelle)\b")
+    if not any(option.fullmatch(line.strip(" #*:-")) or
+               (option.search(line) and COPY.search(line) and not re.search(
+                   r"(?i)\b(?:uninstall|delete|remove|retir\w*|supprim\w*|d[ée]sinstall\w*)\b",line))
+               for line in text.splitlines()):
+        return False
+    if re.search(r"(?i)\b(?:do not|don.t|never|ne pas|jamais)\b.{0,70}"
+                 r"\b(?:by hand|manually|à la main|manuellement)\b", text):
+        return False
+    if re.search(r"(?i)\b(?:installer|installateur|\.cmd|\.bat|\.exe)\b.{0,30}\b(?:mandatory|required|obligatoire|requis)\b", text):
+        return False
+    if any(_REQUIRED.search(re.sub(r"(?i)\bit only\b", "", line))
+           or re.search(r"(?i)\b(?:first|d'abord|prior|préalable)\b",line)
+           for line in text.splitlines() if _INSTALLER_FILE.search(line) or "script" in _signals(line)):
+        return False
+    methods = set()
+    for line in text.splitlines():
+        if not (COPY.search(line) or re.search(r"(?i)\b(?:merge|fusionn\w*)\b",line)):
+            continue
+        if not _NEGATION.search(line):
+            methods.update(i.casefold() for i in re.findall(r"(?i)\b(?:plugins|scripts|mods)\b",line))
+    payload = {n:classify(n) for n in names if PurePosixPath(n).suffix.lower() in SIMPLE-CONFIG}
+    return bool(payload and all(shape and shape[0] in methods for shape in payload.values()))
+
+
+def _conditional_manual(names, scripts, text):
+    """Montrer les fichiers d'une variante manuelle sans la valider pour les mises à jour."""
+    if not scripts or any(classify(n) for n in scripts):
+        return False
+    if not re.search(r"(?i)\b(?:the same mod.{0,45}copy.{0,35}by hand|"
+                     r"for a new installation.{0,55}copy.{0,30}(?:plugins|scripts|mods)\b)", text):
+        return False
+    if re.search(r"(?i)\b(?:do not|don.t|never|ne pas|jamais)\b.{0,50}"
+                 r"\b(?:copy|merge|copi\w+|fusionn\w+)\b", text):
+        return False
+    components = [n for n in names if PurePosixPath(n).suffix.casefold() in SIMPLE-CONFIG]
+    return bool(components and all(classify(n) for n in components))
+
+
+def _smart_layout(names, ignored):
+    """Retirer un emballage commun avant une racine explicite, jamais un sous-arbre métier."""
+    layout, problems = {}, set()
+    payload = [n for n in names if n not in ignored and not _document(n) and not OPTIONAL.search(n)]
+    common = list(PurePosixPath(payload[0]).parts[:-1]) if payload else []
+    for n in payload:
+        parts = PurePosixPath(n).parts[:-1]
+        while common and tuple(common) != parts[:len(common)]:
+            common.pop()
+    cut = 0
+    for i, part in enumerate(common):
+        label = part.casefold()
+        if label in RESOURCES:
+            break
+        if label in DEST or label == "bin":
+            cut = i
+            break
+    for n in names:
+        if n in ignored or _document(n) or OPTIONAL.search(n):
+            layout[n] = n
+            continue
+        parts = n.split("/")[cut:]
+        while len(parts)>1 and _wrapper(parts[0]):
+            parts.pop(0)
+        path = "/".join(parts)
+        shape = classify(path)
+        if shape:
+            method, rest = shape
+            # Ne jamais déduire une autre racine une fois dans lib, assets, etc.
+            if any(part.casefold() in DEST or part.casefold()=="bin"
+                   for part in rest.split("/")[:-1]):
+                problems.add("structure")
+            path = DEST[method] + "/" + rest
+        elif any(part.casefold() in set(DEST) | {"bin"} for part in parts[:-1]):
+            problems.add("structure")
+        layout[n] = path
+    if len({v.casefold() for v in layout.values()}) != len(names):
+        problems.add("structure")
+        return {n:n for n in names}, problems
+    return layout, problems
+
+
+def _smart_rules(names, method, evidence, owned, lua, asi, text_files, ignored):
+    layout, issues = _smart_layout(names, ignored)
+    original = {target:source for source,target in layout.items()}
+    stems = {PurePosixPath(n).stem.casefold() for n in original if PurePosixPath(n).suffix.casefold() in SIMPLE-CONFIG}
+    optional = set()
+    for path in original:
+        item = PurePosixPath(path)
+        if (item.suffix.casefold() in {".c",".h",".cpp",".hpp",".def",".cs",".rs",".pdb"}
+                or (item.suffix.casefold()==".txt" and not classify(path)
+                    and item.name.casefold() not in text_files and item.stem.casefold() not in stems
+                    and not set(p.casefold() for p in item.parts[:-1]).intersection(RESOURCES))):
+            optional.add(path)
+    # Une ressource sans préfixe suit le composant de sa propre branche.
+    # L'absence d'ancre unique est une ambiguïté, y compris pour une DLL.
+    anchors = {}
+    for path in original:
+        item = PurePosixPath(path)
+        ext = item.suffix.casefold()
+        if (ext not in {".asi",".luau",".lua"} or (ext==".lua" and not lua)
+                or OPTIONAL.search(path) or _role(path)=="progress"):
+            continue
+        shape = classify(path)
+        default = "plugins" if ext==".asi" else "scripts"
+        key = shape[0] if shape else next(iter(evidence)) if len(evidence)==1 else default
+        if key!=default and key not in evidence:
+            issues.add("conflict")
+        for parent in item.parents:
+            anchors.setdefault(parent,set()).add(key)
+    rules, alerts = _mapping([n for n in original if n not in optional], method, evidence, owned,
+                             lua, asi, True, text_files, anchors=anchors)
+    issues.update(alerts)
+    targets = set()
+    for rule in rules:
+        virtual = rule["source"]
+        rule["source"] = name = original[virtual]
+        if rule.get("exclude") and (asi or _document(name) or OPTIONAL.search(name) or
+                _role(name)=="progress" or name in ignored or PurePosixPath(name).suffix.casefold() in SCRIPTS):
+            continue
+        item = PurePosixPath(virtual)
+        if not rule.get("destination"):
+            issues.add("partial")
+            continue
+        target = (rule["destination"]+"/"+item.name).casefold()
+        if target in targets:
+            issues.add("structure")
+        targets.add(target)
+    rules.extend(dict(source=original[n],exclude=True) for n in optional)
+    anchored = any(classify(layout[r["source"]]) for r in rules if r.get("destination")
+                   and PurePosixPath(r["source"]).suffix.casefold() in (SIMPLE-CONFIG)|{".pak"})
+    return sorted(rules, key=lambda rule:rule["source"]), issues, anchored
+
+
+_DEPENDENCY = re.compile(
+    r"(?i)(?:requires?|needs?|prerequisite|requis|nécessite|dépendance)\s*:?\s+"
+    r"([a-z][\w.-]{0,50})\s+(?:(>=|at least|au moins)\s*)?v?(\d+(?:\.\d+){1,3})"
+    r"(?:\s*(\+|or newer|or later|ou plus))?\.?")
+
+
+def _verified_requirement(line, runtime):
+    """Seules les versions numériques attestées localement sont comparables."""
+    hit = _DEPENDENCY.fullmatch(line.strip(" #*-\x60"))
+    if not hit or not isinstance(runtime,dict):
+        return False
+    version = runtime.get(hit[1].casefold())
+    if not isinstance(version,str) or not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
+        return False
+    def parts(v):
+        return tuple(int(n) for n in v.split(".")) + (0,)*(3-v.count("."))
+    if hit[2] or hit[4]:
+        return parts(version)>=parts(hit[3])
+    return parts(version)==parts(hit[3])
+
+
+_GAMEPLAY = re.compile(
+    r"(?i)\b(?:gameplay|missions?|quests?|careers?|rides?|vehicles?|cars?|drivers?|passengers?|"
+    r"players?|clothes|weapons?|outfits?|locked doors?|autosaves?|when you load|after a load|"
+    r"carrière|véhicules?|joueurs?|tenues?|passagers?|quêtes?|personnages?)\b")
+_TECHNICAL = re.compile(
+    r"(?i)\b(?:install\w*|re-?install\w*|réinstall\w*|updates?|upgrad\w*|patch(?:es)?|plugins?|"
+    r"compatib\w*|incompatib\w*|breaking|dependency|dependencies|prerequisites?|framework|runtime|"
+    r"loader|versions?|scripts?|modules?|folders?|directory|fichiers?|dossiers?|files?|archive|"
+    r"backup|back up|preserv\w*|keep your|sauvegardez|conserve[rz]?|migrat\w*|minimum|config\w*|"
+    r"must|mandatory|required|obligatoire|attention|warning|delete|remove|copy|copie[rz]?|"
+    r"supprim\w*|effac\w*|manually|manual|you need|requires?|nécessit\w*|v?\d+\.\d+)\b"
+    r"|\.(?:asi|dll|luau?|zip|ini|json|save|data|sav|cfg|txt|xml|toml|exe|cmd|bat|ps1)\b")
+_RESET_ORDER = re.compile(
+    r"(?i)\b(?:reset|réinitialis\w*|efface[rz]?|wipe|erase|clear)\s+"
+    r"(?:(?:the|your|all|old|existing|saved|player|les?|vos|des|mes|anciens?)\s+){0,4}"
+    r"(?:preferences?|settings?|profiles?|progress\w*|saves?|profil\w*|préférences?|réglages?|paramètres?)\b")
+_GUARD = re.compile(
+    r"(?i)\b(?:clean install\w*|fresh install\w*|re-?install\w*|réinstall\w*|upgrade\w*|"
+    r"breaking changes?|incompatib\w*|back ?up|save your|sauvegarde[rz]|preserv\w*|"
+    r"keep (?:your|existing|the) (?:files?|saves?|profiles?|settings?|progress\w*)|"
+    r"must|mandatory|required|obligatoire|attention|warning|manually|before install\w*|"
+    r"dependenc\w*|prerequisites?|prérequis|config\w*|replace|overwrite|reset your|"
+    r"supprim\w*|effac\w*|renomm\w*|do not install|ne pas installer)\b")
+
+
+def _procedures(body):
+    """Écarter le contexte hors installation, sans modifier l'original consultable."""
+    lines = body.splitlines()
+    if len(lines)>4000 or any(len(line)>1200 for line in lines):
+        return body  # la limite existante doit rester visible pour l'analyse
+    kept = []
+    heading = ""
+    for raw in lines:
+        line = raw.strip()
+        if re.match(r"^#{1,6}\s",line):
+            heading = line.strip("#* :").casefold()
+        critical = _GUARD.search(line) or _RESET_ORDER.search(line)
+        if re.fullmatch(r"(?i)build it yourself|compiler soi-même", heading) and not critical:
+            if not any(k in {"clean","remove","reset","step","migration","backup"} for k in _signals(line)):
+                continue
+        # Un lien vers un document ne décrit pas lui-même une procédure.
+        if (not critical and len(re.findall(r"\[[^\]]+\]\([^)]+\)",line))>1
+                and not re.sub(r"\[[^\]]+\]\([^)]+\)|[ ·|•]","",line).strip()
+                and not re.search(r"(?i)\b(?:delete|remove|copy|run|reset|install|requires?)\b",line)):
+            continue
+        if re.search(r"(?i)\b(?:branch naming|document responsibilities|documentation validation)\b",heading):
+            if not _TECHNICAL.search(line) or re.search(r"(?i)\b(?:branch(?:es)?|refs|workflows?|git)\b",line):
+                if not re.search(r"(?i)\b(?:install\w*|upgrade|config\w*|backup|re-?install\w*|"
+                                 r"required|requires?|must|modules?|plugins?|scripts?|saves?|profiles?)\b"
+                                 r"|\.(?:asi|dll|ini|lua|luau|json|data|sav)\b",line):
+                    continue
+        if re.fullmatch(r"(?:rollback|roll back|retour arrière|restauration)",heading):
+            # Un nettoyage de retour arrière n'est pas une étape de mise à jour.
+            if not re.search(r"(?i)\b(?:mandatory|required|must|upgrade|update|obligatoire|requis)\b",line):
+                raw = re.sub(r"(?i)\bfor a (?:fresh|clean) install,\s*(?:remove|delete) only unchanged files[^.!?]*[.!?]?", "", raw)
+        prose = line
+        if not critical and _GAMEPLAY.search(line):
+            # « réinitialiser son profil demande une confirmation » décrit une
+            # interaction de jeu et ne demande pas l'ajout d'une dépendance.
+            clauses = re.split(r"(?<=[.!?])\s+",raw)
+            raw = " ".join(c for c in clauses if not (
+                re.search(r"(?i)\bresets? require[sd]? (?:a )?(?:fresh )?confirmation\b",c)
+                and not _TECHNICAL.search(re.sub(r"(?i)\brequires?\b","",c))))
+            prose = raw
+        if (_GAMEPLAY.search(line+" "+heading) and not _TECHNICAL.search(prose)
+                and not critical
+                and not re.search(r"(?i)\b(?:install\w*|update|upgrad\w*|requirements?|prérequis|warnings?)\b",heading)):
+            continue
+        kept.append(raw)
+    return "\n".join(kept)
+
+
+def _procedure_record(record):
+    docs=record.get("docs",{})
+    release=record.get("release") or ""
+    complete=bool(record.get("complete")) and len(release)<=60000 and sum(map(len,docs.values()))+len(release)<=240000
+    return dict(record, docs={name:_procedures(body) for name,body in docs.items()},
+                release=_procedures(release), complete=complete)
+
+
+def _published_folder(record, names, scripts):
+    """Une procédure du tag peut désigner explicitement un sous-arbre d'un paquet mixte."""
+    if scripts:
+        return None
+    methods = set()
+    for line in record.get("release","").splitlines():
+        if not COPY.search(line) or _NEGATION.search(line):
+            continue
+        methods.update(key.casefold() for key in re.findall(
+            r"(?i)\b(?:copy|merge|copi\w+|fusionn\w+)\b.{0,60}?\b(plugins|scripts|mods)\b"
+            r"[\x60*\"']*\s+(?:folder|directory|dossier|répertoire)\b",line))
+    if len(methods)!=1:
+        return None
+    key = methods.pop()
+    included = {n for n in names if (shape:=classify(n)) and shape[0]==key}
+    if (not any(PurePosixPath(n).suffix.casefold() in SIMPLE-CONFIG for n in included)
+            or any(PurePosixPath(n).suffix.casefold() in SIMPLE-CONFIG for n in set(names)-included)):
+        return None
+    return included
+
+
+def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), selection=None, smart=False,
+            runtime=None):
     names = sorted("/".join(_parts(n)) for n in names)
     assets = sorted(set(record.get("files", ())))
+    smart_requested = smart is True
+    smart = smart_requested and repo_type in (None,"mod")
+    original = dict(record.get("docs",{}))
+    if record.get("release"):
+        original["Notes de publication"] = record["release"]
+    if smart:
+        record = _procedure_record(record)
+        intermediate = [_procedure_record(prior) for prior in intermediate]
     docs = dict(record.get("docs", {}))
     if record.get("release"):
         docs["Notes de publication"] = record["release"]
@@ -781,6 +1209,35 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
     citations = _find_steps(record, intermediate)
     signals = {c["reason"] for c in citations}
     alerts = set()
+    if smart:
+        if record.get("wikiComplete") is False:
+            alerts.add("missing")
+        if wiki := record.get("wiki"):
+            # Un Wiki n’est pas épinglé à la version. Il peut invalider une
+            # consigne du tag, mais jamais autoriser à lui seul une destination.
+            _, wd, ww, wp, wt, wi, wm, cut, _, wh = _instructions(wiki,assets)
+            for citation in _find_steps({"docs":wiki,"tag":record.get("tag","")},()):
+                if citation["reason"] not in signals and citation["reason"] not in {"merge","replace"}:
+                    alerts.add("uncertain")
+                    citations.append(citation)
+            if (wt-evidence) or wi or set(wh)-set(hints):
+                alerts.add("conflict")
+            if wm and not manual:
+                alerts.add("uncertain")
+            truncated |= cut or len(text)+sum(len(s) for s in wiki.values())>240000
+            deps.extend(d for d in wd if d not in deps)
+            warnings.extend(w for w in ww if w not in warnings)
+            policy.extend(wp)
+            docs.update(wiki)
+            original.update(wiki)
+        # La lecture d'un guide ne suffit jamais à conférer des droits de copie.
+        if record.get("withdrawn") or record.get("missing"):
+            alerts.add("missing")
+        if any(OPTIONAL.search(n) for n in names):
+            alerts.add("selection")
+        if any(re.search(r"(?i)\b(?:delete|remove|supprim\w*|retir\w*|effac\w*)\b", line)
+               and not _signals(line) for line in steps):
+            alerts.add("uncertain")
     if "missing" in signals:
         truncated = True
     for prior in intermediate:
@@ -796,16 +1253,47 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
             alerts.add("missing")
         deps.extend(item for item in d if item not in deps)
         warnings.extend(item for item in w if item not in warnings)
-    complete = (bool(record.get("complete")) and not truncated and len(text) <= 240000
-                and len(record.get("release") or "") <= 60000 and len(assets) <= 40)
+    if smart and deps and runtime:
+        deps = [d for d in deps if not _verified_requirement(d,runtime)]
+        if not deps:
+            citations = [c for c in citations if c["reason"]!="dependency" or
+                         not _verified_requirement(c["excerpt"],runtime)]
+            signals = {c["reason"] for c in citations}
+    complete = (bool(record.get("complete")) and not truncated and len("\n".join(original.values())) <= 240000
+                and len(original.get("Notes de publication","")) <= 60000 and len(assets) <= 40)
     usable = [n for n in names if PurePosixPath(n).suffix.lower() not in IGNORE and not OPTIONAL.search(n)]
     scripts = [n for n in names if PurePosixPath(n).suffix.lower() in SCRIPTS]
     script_assets = [n for n in assets if PurePosixPath(n).suffix.lower() in SCRIPTS]
+    ignored = []
+    tagged_docs = {key:value for key,value in docs.items() if key not in record.get("wiki",{})}
+    alternative = smart and _archive_alternative(names,scripts,tagged_docs)
+    conditional = smart and _conditional_manual(names,scripts,text)
+    if (smart and (alternative or conditional or _manual_route(names, scripts, tagged_docs, steps))
+            and not any("script" in _signals(line) for prior in intermediate
+                        for body in [prior.get("release",""), *prior.get("docs",{}).values()]
+                        for line in _relevant_lines(body))):
+        ignored, scripts = scripts, []
+        citations = [c for c in citations if c["reason"]!="script"]
+        signals.discard("script")
+        if conditional or re.search(r"(?i)\bmanual fresh install\b", text):
+            alerts.add("uncertain")
     instructions = "\n".join(steps)
     documented = [n for n in scripts if _mentions(n, instructions)]
     configs = [n for n in usable if PurePosixPath(n).suffix.lower() in CONFIG]
     structured = {shape[0] for n in usable if (shape := classify(n))}
-    scripted = bool(scripts or script_assets or SHELL.search(instructions) or "script" in signals)
+    separate = bool(smart and script_assets and names and not scripts and _MANUAL_TEXT.search(text)
+                    and any(re.search(r"(?i)\bmanual(?:[-_ ]?install(?:ation)?)?\.(?:zip|7z|rar)$",s.replace("_"," "))
+                            for s in assets))
+    if separate:
+        alerts.add("selection")
+    scripted = bool(scripts or ((script_assets and not separate) or SHELL.search(instructions))
+                    and not ignored or "script" in signals)
+    manual_subset = _published_folder(record,names,scripts) if smart and scripted else None
+    if manual_subset:
+        # Le comparatif du paquet reste utile lorsque le guide général décrit
+        # aussi un lanceur. Ne jamais lever l'interdiction de copie dans ce cas.
+        scripted = False
+        alerts.update(("script","uncertain"))
     kind = "indéterminé"
     independent = re.search(r"(?i)\b(library|framework|software development kit|developer toolkit|standalone application|bibliothèque|command.line tool)\b", text)
     if (re.search(r"(?i)\b(mods?|modding|plugins?|modification|game|jeu|asi loader)\b", text)
@@ -815,6 +1303,8 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
         kind = "autre projet probable"
     browser_tool = bool(re.search(r"(?i)\b(browser extension|extension (?:de|pour) navigateur)\b",text)
                         and re.search(r"(?i)\b(firefox|chrome|safari|chromium|manifest\.json)\b",text))
+    if smart and any(PurePosixPath(n).name.casefold()=="manifest.json" and not classify(n) for n in names):
+        browser_tool = True
     if browser_tool or repo_type not in (None,"mod"):
         kind="autre projet probable"
     all_methods = evidence | structured
@@ -865,14 +1355,23 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
         explanation = "Projet autonome ou bibliothèque possible. Installation automatique non proposée."
     lua, text_files = _documented_files(names, steps)
     proposed = []
+    anchored = False
     if method not in ("download","script"):
-        proposed, issues = _mapping(names, method, evidence, owned, lua, "asi" in signals,
-                                    repo_type=="mod", text_files)
+        if smart:
+            proposed, issues, anchored = _smart_rules(sorted(manual_subset) if manual_subset else names,
+                                                       method, evidence, owned, lua, "asi" in signals,
+                                                       text_files, ignored)
+            if manual_subset:
+                proposed.extend(dict(source=n,exclude=True) for n in names if n not in manual_subset)
+                proposed.sort(key=lambda r:r["source"])
+        else:
+            proposed, issues = _mapping(names, method, evidence, owned, lua, "asi" in signals,
+                                        repo_type=="mod", text_files)
         alerts.update(issues)
-        if repo_type=="mod" and not nonstandard:
+        if (repo_type=="mod" or smart) and (not nonstandard or smart):
             targets = {key for key, prefix in DEST.items() for rule in proposed
                        if rule.get("destination")==prefix or rule.get("destination","").startswith(prefix+"/")}
-            if targets and method=="manual" and not (set(hints)-targets):
+            if targets and (method=="manual" or smart and method=="multi") and (smart or not (set(hints)-targets)):
                 method = next(iter(targets)) if len(targets)==1 else "multi"
                 confidence,reason = "medium","structure"
                 explanation = "Règles proposées selon les composants et l’arborescence. À valider sur le PC."
@@ -881,6 +1380,19 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
     if (method=="manual" and not hints and re.search(
             r"(?i)\b(?:plugins?|scripts?)\s+(?:directory|folder)\b",text)):
         explanation+=" Un dossier est cité, mais sa racine doit être confirmée sur le PC."
+    if smart:
+        # L'ordre de conserver les réglages est satisfait par l'invariant du moteur.
+        # Toute autre manipulation reste bloquante, même sur une ligne voisine.
+        def extra_action(line):
+            if _KEEP_CONFIG.fullmatch(line.strip("#*- ")):
+                return False
+            if ignored and (_INSTALLER_FILE.search(line) or "script" in _signals(line)):
+                return bool(re.search(r"(?i)\b(?:edit|rename|reboot|enable|disable|modify|chmod|regedit)\b",line))
+            plain = re.sub(r"(?i)\b(?:overwrit\w*|remplac\w*|replac\w*|merg\w*|fusionn\w+)\b","",line)
+            return bool(MANUAL.search(plain) or OPTION.search(plain))
+        manual = any(extra_action(line) for line in steps)
+        if manual or nonstandard:
+            alerts.add("uncertain")
     if deps or warnings or manual:
         explanation += " Vérifie les prérequis, avertissements ou étapes manuelles."
         if method != "script":
@@ -905,6 +1417,35 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
                 "asi" in _signals(line) and not MANUAL.search(
                     re.sub(r"(?i)\b(?:replace|overwrite|remplac\w*)\b", "", line))) for line in steps)):
         confidence="high"
+    eligible = False
+    if smart:
+        destinations = {k for rule in proposed for k,dst in DEST.items()
+                        if rule.get("destination")==dst or rule.get("destination","").startswith(dst+"/")}
+        components = [rule["source"] for rule in proposed if rule.get("destination") and
+                      PurePosixPath(rule["source"]).suffix.casefold() in {".asi",".luau",".lua",".dll",".pak"}]
+        explicit = bool(actionable or re.search(r"(?i)\b(?:larp(?:morebetter)?|lmb|asi loader)\b",text)
+                        or (any(COPY.search(line) or "merge" in _signals(line) for line in steps)
+                            and (hints or ignored or structured)))
+        anchored |= any(PurePosixPath(n).suffix.casefold()==".asi" for n in components)
+        if ("asi" in signals and (len(components)!=1 or any(
+                PurePosixPath(n).suffix.casefold() not in CONFIG | {".asi"} and
+                not _document(n) and _role(n)!="progress" for n in usable))):
+            alerts.add("selection")
+        if (evidence and destinations!=evidence or set(hints)-destinations):
+            alerts.add("conflict")
+        eligible = bool(method in (*DEST,"multi") and components and complete and not record.get("default")
+                        and not (alerts or deps or warnings or manual or independent or scripted)
+                        and not signals - {"merge","replace","asi"} and text.strip()
+                        and (explicit or ("asi" in signals and anchored))
+                        and (kind=="mod probable" or repo_type=="mod")
+                        and (anchored or actionable)
+                        and (len(payloads)<=1 or confirmed))
+        if eligible:
+            confidence, reason, kind = "high","structure","mod probable"
+            explanation = ("Le guide et les composants locaux concordent. Les fichiers personnels sont conservés."
+                           + (" Installation manuelle documentée, installateur écarté." if ignored else ""))
+        elif confidence=="high":
+            confidence="medium"
     source = " · ".join(docs.keys()) or "Aucun guide disponible"
     # Signer les consignes et les fichiers, pas les paragraphes cosmétiques.
     signature = digest([bool(record.get("default")), complete, policy, method,
@@ -915,7 +1456,7 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
                 warnings=warnings[:50], steps=steps[:60], configurations=configs, scripts=scripts,
                 scriptAssets=script_assets, documentedScripts=documented, folderHints=hints,
                 safe=confidence == "high", complete=complete,
-                guide="\n\n".join(f"{n}\n{v}" for n, v in docs.items())[:240000],
+                guide="\n\n".join(f"{n}\n{v}" for n, v in original.items())[:240000],
                 guideHash=signature, files=list(names), proposedRules=proposed, luaConfirmed=lua)
     recommended = [s for s in documented if not _INSTALLER.search(s) and
                    any(not _NEGATION.search(line) and "script" in _signals(line) and
@@ -934,7 +1475,20 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
         chosen = [_asset_key(n) for n in selection["selected"]] if confirmed else []
         result["guideHash"] = digest([signature, update["alerts"], chosen,
             [(e["reason"],e["excerpt"]) for e in citations if e["reason"] not in ("replace","merge")]])
+    if smart:
+        result.update(smartEligible=eligible and result["safe"], ignoredInstallers=ignored)
+        # Lier le résultat de l'analyse à ses règles exactes. Une suggestion ou
+        # un ajustement manuel fabriqué ensuite reste soumis au contrôle du PC.
+        result["instructionHash"] = result["guideHash"]
+        result["guideHash"] = smart_hash(result)
+    elif smart_requested:
+        result.update(smartEligible=False, ignoredInstallers=[])
     return result
+
+
+def smart_hash(info):
+    return digest([info.get("instructionHash"),"7.3",info.get("proposedRules"),info.get("ignoredInstallers"),
+                   info.get("smartEligible"),info.get("luaConfirmed")])
 
 
 def rules_for(names, method, *, lua_confirmed=False):

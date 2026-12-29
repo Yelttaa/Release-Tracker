@@ -14,6 +14,7 @@ import time
 import uuid
 
 import modengine72 as engine
+import modguide72 as guide
 from modengine72 import _check, _key, _rel, _safe, _stamp, _digest, _hash, _repo
 
 MODULES = {".asi", ".dll", ".luau", ".lua"}
@@ -175,11 +176,8 @@ def _destinations(name, rules):
                 suffix = name if prefix == "." else Path(name).name if name == prefix else name[len(prefix)+1:]
                 return [_rel(r["destination"] + "/" + suffix) for r in matches]
         return []
-    parts = name.split("/")
-    for i, part in enumerate(parts[:-1]):
-        base = {"plugins":"bin/plugins", "scripts":"bin/scripts", "mods":"mods"}.get(part.casefold())
-        if base:
-            return [base + "/" + "/".join(parts[i+1:])]
+    if shape := guide.classify(name):
+        return [guide.DEST[shape[0]] + "/" + shape[1]]
     return [None]
 
 
@@ -202,7 +200,12 @@ def _references(manager, refs, out):
                 continue
             if engine._documentation(name):
                 continue
-            for dest in _destinations(name, ref.get("rules")):
+            targets = _destinations(name, ref.get("rules"))
+            if not targets and not engine.personal_role(name) and not guide._document(name):
+                # Une ancienne règle d'un autre paquet peut omettre un composant.
+                # Une adoption manuelle reste possible après examen du comparatif.
+                out["_incomplete"].add((repo,tag))
+            for dest in targets:
                 group["items"][(name, dest, digest)] = engine.personal_role(name)
     return groups
 
@@ -219,10 +222,19 @@ def _analyse(manager, refs, declared, out):
     owners = {_key(p): repo for repo, item in state.items() for p in item["owned"]}
     groups = _references(manager, refs, out)
     candidates = defaultdict(list)
+    claims = defaultdict(set)
     for (repo, tag), group in groups.items():
         paths, missing, rules, ambiguous = [], [], [], False
         alternatives = set()
         for (src, dest, digest), personal in group["items"].items():
+            # Deux archives peuvent cibler la même DLL avec des contenus différents.
+            # La présence d'un seul des deux hachages ne rend pas la DLL exclusive.
+            if not personal:
+                if dest:
+                    claims[_key(dest)].add(repo)
+                elif "/" not in src and (prefix := {".asi":"bin/plugins",".luau":"bin/scripts"}.get(
+                        Path(src).suffix.casefold())):
+                    claims[_key(prefix+"/"+src)].add(repo)
             names = [p for p in by_digest[digest] if _key(Path(p).name) == _key(Path(src).name)]
             exact = [p for p in names if not dest or _key(p) == _key(dest)]
             if not personal and names:
@@ -249,7 +261,7 @@ def _analyse(manager, refs, declared, out):
     for path, f in files.items():
         owner = owners.get(_key(path))
         f["owners"] = [owner] if owner else []
-        f["shared"] = len(set(f["candidates"] + f["owners"])) > 1
+        f["shared"] = len(set(f["candidates"] + f["owners"]) | claims[_key(path)]) > 1
         f["unknown"] = not (f["owners"] or f["candidates"])
         f["obsolete"] = False
     for repo in sorted(set(candidates) | set(declared) | set(state)):
@@ -310,11 +322,12 @@ def _scan_locked(manager, references, full, declared):
     _check(manager._identity() == manager.identity, "changed")
     refs = deepcopy(list(references))
     declarations = {_repo(k):v for k, v in (declared or {}).items() if isinstance(v, str) and VERSION.fullmatch(v)}
-    out = dict(files=[], directories=[], matches={}, cached=0, hashed=0, skipped=0,
+    out = dict(files=[], directories=[], matches={}, cached=0, hashed=0, skipped=0,_incomplete=set(),
                _root=manager.identity, _references=refs, _declared=declarations)
     cache = _safe(manager.home / "scan.json")
     entries = _walk(manager, {} if full else _read_cache(cache), out)
     _analyse(manager, refs, declarations, out)
+    out["_incomplete"] = sorted(out["_incomplete"])
     _check(manager._identity() == manager.identity, "changed")
     # Une référence retirée ou un téléchargement déplacé ne doit pas à lui seul
     # autoriser le remplacement futur d'une DLL partagée.
@@ -345,14 +358,46 @@ def scan(manager, references, *, full=False, declared=None):
         return _scan_locked(manager, references, full, declared)
 
 
-def adopt(manager, report, selected):
+def certain(report):
+    """Sous-ensemble vérifiable sans choix de l'utilisateur. Aucune écriture."""
+    if report.get("skipped")!=0 or not report.get("_root"):
+        return []
+    files = {f["path"]:f for f in report["files"]}
+    selected = []
+    for repo, item in sorted(report["matches"].items()):
+        if (not item.get("adoptable") or item.get("state")!="verified" or
+                any(item.get(k) for k in ("missing","ambiguous","locations")) or
+                (repo,item["tag"]) in report.get("_incomplete",()) or
+                report.get("_declared",{}).get(repo,item["tag"])!=item["tag"]):
+            continue
+        paths = item["files"]
+        if (not paths or any(f["obsolete"] and repo in f["candidates"] for f in files.values()) or
+                any(p not in files or files[p]["shared"] or files[p]["owners"] or
+                    files[p]["candidates"]!=[repo] or engine.personal_role(p) or
+                    not any(Path(p).is_relative_to(root) for root in engine.DEFAULTS) for p in paths)):
+            continue
+        # Une DLL isolée ou un manifeste seul ne démontre pas à qui appartient le mod.
+        if not any((p.casefold().startswith("bin/plugins/") and p.casefold().endswith(".asi"))
+                   or (p.casefold().startswith("bin/scripts/") and p.casefold().endswith((".luau",".lua")))
+                   or (p.casefold().startswith("mods/") and p.casefold().endswith((".asi",".luau")))
+                   for p in paths):
+            continue
+        selected.append(repo)
+    return selected
+
+
+def adopt(manager, report, selected, *, autonomous=False):
     """Appel PC après accord. Aucune modification du jeu, même en cas d'échec."""
     repos = [_repo(key) for key in selected]
     _check(repos and len(set(repos)) == len(repos) and report["_root"] == manager.identity,
            "unapproved", "Choisis des correspondances vérifiées sur cette racine.")
+    if autonomous:
+        _check(set(repos)<=set(certain(report)), "unapproved", "Correspondances à confirmer sur le PC.")
     manager._closed()
     with manager._lock():
         fresh = _scan_locked(manager, report["_references"], True, report["_declared"])
+        if autonomous:
+            _check(set(repos)<=set(certain(fresh)), "changed", "Les correspondances ont changé.")
         state = manager._load()
         hashes = {f["path"]:f["sha256"] for f in fresh["files"]}
         original = {f["path"]:f["sha256"] for f in report["files"]}

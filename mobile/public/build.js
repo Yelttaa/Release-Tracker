@@ -1,2 +1,2 @@
 // Généré par build-version.mjs à partir du manifeste Unified.
-export const appVersion='7.2.0'
+export const appVersion='7.3.0'

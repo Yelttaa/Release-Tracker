@@ -190,7 +190,7 @@ def work(agent,stop,wake,client):
             if client.pending and not client.conflict:
                 with client.lock:client.flush()
             pause=agent.poll()
-            if (getattr(agent,"install_requests",None) or getattr(agent,"retention_requests",None)
+            if (getattr(agent,"discover73",False) or getattr(agent,"install_requests",None) or getattr(agent,"retention_requests",None)
                     or time.time()*1000>=getattr(client,"cleanup_at",float("inf"))):client.recheck.set()
             with agent.lock:
                 completed=sum(j["state"]=="done" for j in agent.jobs.values())

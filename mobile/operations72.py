@@ -17,12 +17,90 @@ DETECTIONS={"verified":"Empreinte vérifiée","declared":"Déclarée","probable"
 
 
 def type_name(r):
+    if r.get("browserExtension72"):return TYPES["extension"]
     return TYPES.get(r.get("repoType"),TYPES["unknown"])
 
 
 def file_choice(r):
     return next((p for p in r.get("releases",[]) if p.get("tag")==r["summary"].get("tag")
                  and p.get("archives") and not p.get("withdrawn")),None)
+
+
+def auto_status(r,record,options,zip_only=False):
+    """Un mode actif n'est pas une preuve d'éligibilité de la prochaine mise à jour."""
+    from modui72 import ERRORS
+    active=options.get("smartInstall") is True
+    target=next((p for p in r.get("releases",[]) if not (p.get("missing") or p.get("withdrawn")
+                 or p.get("labOnly") or p.get("tag")==r.get("ignore")) and
+                 (not (p.get("prerelease") or p.get("beta")) or
+                  options.get("allowBeta") and r.get("followBeta") is not False)),None)
+    issue=r.get("smartIssue") or {}
+    plan=record.get("plan") or {}
+    reason=""
+    if r.get("repoTypeConflict") or r.get("browserExtension72"):
+        reason="Type de dépôt à vérifier. Les extensions restent hors du jeu."
+    elif r.get("approved") is False or r.get("downloadOnly"):
+        reason="Windows doit vérifier la source avant toute installation."
+    elif options["method"] in ("manual","script","download"):
+        reason="La méthode choisie exclut l’installation automatique."
+    elif not target:
+        reason="Aucune publication compatible."
+    elif zip_only and any((a.get("file") or "").lower().endswith((".zip",".rar",".7z"))
+                          for a in target.get("archives") or [target]):
+        reason="Le réglage de téléchargement conserve l’archive sans l’extraire."
+    elif active and issue.get("release") and issue["release"]==target.get("id") and issue.get("tag")==target.get("tag"):
+        reason=ERRORS.get(issue.get("reason"),"Vérifie le plan sur ce PC.")
+    elif plan.get("conflicts") or record.get("conflicts"):
+        reason=ERRORS["conflict"]
+    elif record.get("scripts") or plan.get("scripts"):
+        reason=ERRORS["script"]
+    elif record.get("smartEligible") is False or record.get("state") in (
+            "error","conflict","changed","manual","reinstall","ambiguous","partial","probable"):
+        reason=ERRORS.get(record.get("reason"),"Vérifie le plan sur ce PC.")
+    elif not (target.get("archives") or target.get("file")):
+        reason="Aucun fichier compatible dans cette publication."
+    available=not reason and record.get("smartEligible") is True and target.get("tag")==record.get("tag")
+    return ("Indisponible" if reason else "Disponible" if available else "À vérifier par le PC",
+            "Désactivé" if not active else "En attente" if reason else "Activé",reason)
+
+
+def last_install(r,record):
+    last=record.get("lastInstall73") or {}
+    stamp=last.get("at") or r.get("lastInstalledAt")
+    if type(stamp) not in (int,float) or not stamp>0:return "Non renseignée"
+    try:date=datetime.fromtimestamp(stamp/1000).strftime("%d/%m/%Y à %H:%M")
+    except (ValueError,OSError,OverflowError):return "Non renseignée"
+    return date+("   ·   "+str(last["tag"]) if last.get("tag") else "")
+
+
+def advice_text(advice,record=None):
+    """Traduire uniquement les codes connus. Un avis ne devient jamais une règle de copie."""
+    targets={"plugins":"bin/plugins","mods":"mods","scripts":"bin/scripts",
+             "preserve":"Conserver","manual":"Vérifier manuellement"}
+    reasons={"guide":"instructions du guide","structure":"arborescence de l’archive",
+             "type":"type de fichier","preserve":"données à préserver","installer":"installateur requis",
+             "ambiguity":"destination ambiguë","dependency":"dépendance à vérifier","conflict":"conflit signalé"}
+    if not isinstance(advice,list) or not 1<=len(advice)<=8:return ""
+    groups=[]
+    if record and record.get("files"):
+        from local72 import abstract_plan
+        summary=abstract_plan(record)
+        if not summary or len(summary["groups"])!=len(advice):return ""
+        groups=summary["groups"]
+    kinds={"config":"Configuration","data":"Données","installer":"Installateur","resource":"Ressources",
+           "unknown":"Autres fichiers"}
+    places={"root":"racine","nested":"sous-dossier"}
+    rows=[]
+    for i,a in enumerate(advice):
+        if (not isinstance(a,dict) or set(a)!={"id","target","reason"} or type(a["id"]) is not int
+                or a["id"]!=i or not isinstance(a["target"],str) or a["target"] not in targets
+                or not isinstance(a["reason"],str) or a["reason"] not in reasons):return ""
+        source=f"Groupe {i+1}"
+        if groups:
+            kind,folder=groups[i]["kind"],groups[i]["structure"]
+            source=f"{kinds.get(kind,kind.upper())} ({places.get(folder,folder)})"
+        rows.append(f"{source}   →   {targets[a['target']]}   ·   {reasons[a['reason']]}")
+    return "\n".join(rows)
 
 
 class Operations:
@@ -58,7 +136,7 @@ class Operations:
         policy={i["file"]:i["role"] for i in saved.get("items",[])}
         try:resolved=selection(r,publication)
         except (ValueError,KeyError):resolved=None
-        if resolved and resolved["ready"] and saved["tag"]!=publication["tag"]:
+        if resolved and resolved["ready"] and saved.get("tag")!=publication["tag"]:
             for name in resolved["selected"]:policy[name]="primary" if name==resolved["selected"][-1] else "required"
         for a in publication["archives"]:
             row,h=line(True)
@@ -88,6 +166,8 @@ class Operations:
         box,v=self.win.dialog("Analyser mon installation",610)
         v.addWidget(text("Lecture seule des trois dossiers de la racine LMB. Les empreintes et les chemins restent sur ce PC. Aucun fichier ne sera lancé ou déplacé.",14,wrap=True))
         v.addWidget(text(self.local.get("root") or "Sélectionne une racine dans les paramètres.",13,DIM,elide=True))
+        if self.local.get("rootVersion"):
+            v.addWidget(text("Version LMB détectée   ·   "+self.local["rootVersion"],13,self.win.accent,elide=True))
         def start(full):
             box.accept()
             self.win.say("Inventaire des fichiers en cours…")
@@ -197,6 +277,11 @@ class Operations:
         box,v=win.dialog(type_name(r)+"  ·  "+r["name"],710)
         kind=r.get("repoType")
         self.type_field(r,v)
+        if r.get("browserExtension72") and kind!="extension":
+            v.addWidget(text("Une extension de navigateur a été détectée. Confirme son type avant toute copie. Elle ne sera jamais installée dans le jeu.",14,DIM,wrap=True))
+            v.addWidget(button("Fermer",box.reject))
+            box.open()
+            return
         if kind in (None,"unknown","watch"):
             v.addWidget(text("Surveillance et alertes uniquement." if kind=="watch" else
                 "Type à confirmer. Seul le téléchargement est disponible.",14,DIM,wrap=True))
@@ -206,11 +291,20 @@ class Operations:
         extension=kind=="extension"
         v.addWidget(text("Dossier permanent indépendant",16,win.accent,True))
         v.addWidget(text(record.get("external") or "Aucun dossier associé",13,wrap=True))
+        if extension:
+            v.addWidget(text("Cette extension reste hors du jeu. Son dossier permanent est exclu du nettoyage automatique.",13,DIM,wrap=True))
         v.addWidget(text("Choisis un dossier réservé à ce projet. Une sauvegarde précède chaque remplacement. Aucune exécution automatique."+
                          (" Les nouveaux accès sont présentés avant validation. Recharge ensuite l’extension dans ton navigateur." if extension else ""),13,DIM,wrap=True))
         def run(op,**params):
             box.accept()
             self.request(op,rid,lambda _:self.show(rid),**params)
+        proposed=record.get("suggestedExternal")
+        if extension and proposed and not record.get("external"):
+            v.addWidget(text("Dossier détecté sur ce PC",14,INK,True))
+            v.addWidget(text(proposed,13,win.accent,elide=True))
+            v.addWidget(button("Utiliser le dossier détecté",lambda:confirm(win,"Associer ce dossier ?",
+                proposed+"\n\nSeule l’association sera enregistrée. Aucun fichier ne sera copié.",
+                "Associer",lambda:run("external-root",path=proposed)),"folder"))
         def choose():
             if win.client.preview:return run("external-root")
             parent=QFileDialog.getExistingDirectory(win,"Dossier permanent réservé au projet","",

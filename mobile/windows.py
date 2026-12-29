@@ -158,6 +158,7 @@ class Agent:
         self.api, self.delete, self.can_open = api, delete, can_open
         self.paired=[]
         self.automatic={}
+        self.trusted_smart=set()
         self.revision71=None
         self.approved = {validate_repo(r["repo"].lower()):dict(r) for r in approved}
         self.db = sqlite3.connect(archive.safe_path(root / "jobs.sqlite"), check_same_thread=False)
@@ -311,7 +312,8 @@ class Agent:
         require(c["expires"] > time.time()*1000)
         if c["repo"] not in self.approved:
             pin=self.automatic.get(c["repo"])
-            require(pin and pin[0]==self.settings.get("trusted71") and op!="open")
+            require(pin and (pin[0]==self.settings.get("trusted71") or
+                             pin[0]=="pc" and c["repo"] in self.trusted_smart) and op!="open")
             if op=="download":c=dict(c,publicId=pin[1])
         require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
         if op == "download":
@@ -410,7 +412,8 @@ class Agent:
         archive.free_space(folder.parent, c["total"])
         if c.get("publicId"):
             pin=self.automatic.get(c["repo"])
-            require(pin and pin[0]==self.settings.get("trusted71") and pin[1]==c["publicId"])
+            require(pin and (pin[0]==self.settings.get("trusted71") or
+                             pin[0]=="pc" and c["repo"] in self.trusted_smart) and pin[1]==c["publicId"])
             require(self.api.public_id(c["repo"])==pin[1])
         url, reference = self.api.resolve(c)
         if j.get("layout") == 2:
@@ -449,6 +452,8 @@ class Agent:
         digest = self.file_hash(path)
         require(streamed==[digest] and original[:2]==j["identity"] and original[2]==c["total"])
         require(not reference or "sha256:" + digest == reference)
+        if getattr(self,"install_capable72",False) and reference:
+            self.update(j,githubSha256=digest)
         policy=dict(self.settings.get("archive71",{}).get(c["repo"],{}))
         if getattr(self,"install_capable72",False) and isinstance(c.get("install72"),dict):
             if c.get("openFolder") is False:policy["open"]=False
@@ -507,7 +512,7 @@ class Agent:
                 removed = True
             except OSError:
                 pass
-        self.update(j, state="done", count=count, extracted=True, removed=removed, extraction=100, started=False,
+        self.update(j, state="done", count=count, extracted=True, removed=removed, archiveHash=digest, extraction=100, started=False,
                     completedAt=int(time.time()*1000), extractedPath=str(folder))
         if not policy.get("keepVersions",self.settings.get("keep_versions",True)):
             self.archive_previous(j)
@@ -565,18 +570,24 @@ class Agent:
         self.paired=[x for x in result.get("paired",[]) if isinstance(x,str) and re.fullmatch(r"[a-f0-9]{64}",x)]
         trusted=self.settings.get("trusted71")
         current={}
-        if trusted in self.paired:
+        smart=bool(getattr(self,"install_capable72",False) and result.get("smartInstall") is True)
+        if trusted in self.paired or smart:
             for r in result["sources"]:
                 name=validate_repo(r["repo"])
-                if not r["active"] or r.get("addedBy")!=trusted or name in self.approved:continue
+                if not r["active"] or name in self.approved:continue
+                if trusted in self.paired and r.get("addedBy")==trusted:owner=trusted
+                elif smart and r.get("addedOnPC") is True and not r.get("addedBy"):owner="pc"
+                else:continue
                 try:
                     pin=self.automatic.get(name)
-                    if pin and pin[0]==trusted:current[name]=pin
-                    elif len(current)+len(self.approved)<20:current[name]=(trusted,self.api.public_id(name))
+                    if pin and pin[0]==owner:current[name]=pin
+                    elif len(current)+len(self.approved)<20:current[name]=(owner,self.api.public_id(name))
                 except (ValueError,OSError,KeyError,TypeError):
                     continue
-        changed=current!=self.automatic
+        promoted=set(current) if smart else set()
+        changed=current!=self.automatic or promoted!=self.trusted_smart
         self.automatic=current
+        self.trusted_smart=promoted
         return changed
 
     def refresh_profile(self, sources):
@@ -603,10 +614,12 @@ class Agent:
     def poll(self):
         full = time.monotonic() >= self.sync_at
         fields = {"trust71":True}
-        if getattr(self,"install_capable72",False):fields["install72"]=True
+        if getattr(self,"install_capable72",False):fields.update(install72=True,smart73=True)
         if full:
-            catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.2.0 Unified" if fields.get("install72") else "7.1.2 Unified", sources=[
+            catalog={**{name:({"star":False,"downloadOnly":False,
+                               "smartTrusted73":self.automatic[name][0]!="pc"} if name in self.trusted_smart
+                              else {"star":False,"downloadOnly":True}) for name in self.automatic},**self.approved.copy()}
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.0 Unified" if fields.get("install72") else "7.1.2 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
@@ -657,6 +670,10 @@ class Agent:
                 task.start()
         if full:
             changed=self.reconcile_sources(result)
+            if result.get("smartInstall") is True and (changed or getattr(self,"promotion73",False)
+                    or result.get("reconcile")!=getattr(self,"revision71",None)):
+                self.discover73=True
+            self.promotion73=changed and result.get("smartInstall") is True
             self.revision71=result.get("reconcile")
             self.refresh_profile(result["sources"])
             self.sync_at = time.monotonic() + (5 if self.translations else 120)

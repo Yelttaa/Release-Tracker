@@ -1,4 +1,4 @@
-"""V7.2 • Parcours Windows hors écran sur un catalogue fictif, sans aucun accès disque du service."""
+"""Parcours Windows hors écran sur un catalogue fictif."""
 from pathlib import Path
 import os
 import sys
@@ -93,6 +93,114 @@ class InstallationUI(unittest.TestCase):
             if b.isVisible():
                 self.assertGreaterEqual(b.width()+3,b.minimumSizeHint().width(),b.text())
                 self.assertGreaterEqual(b.height(),24,b.text())
+
+    def labels(self,target):
+        from PySide6.QtWidgets import QLabel
+        self.settle()
+        return [getattr(x,"full",x.text()) for x in target.findChildren(QLabel) if x.isVisible()]
+
+    def smart_profile(self):
+        self.service.repo.update(releases=[dict(id="r2",tag="v2.0",at=12,file="demo.zip",size=128)],
+                                 verifiedTag="v1.0",installAfter=True)
+        self.service.record.update(smartEligible=True,lastInstall73=dict(tag="v1.0",at=1700000000000))
+        self.win.received(dict(self.service.data,prefs=dict(install72=dict(smartInstall=True),installAfter=True)))
+        self.settle()
+
+    def test_smart_global_toggle_waits_for_confirmed_settings(self):
+        self.win.settings(2)
+        self.settle()
+        def toggle():
+            return next(x for x in self.win.holder.findChildren(self.ui.Switch) if
+                        x.isVisible() and x.accessibleName()=="Installation intelligente automatique des mods")
+        self.assertFalse(toggle().isChecked())
+        toggle().click()
+        self.send.assert_called_once_with(dict(kind="install-pref",target="global",
+                                             value=dict(field="smartInstall",before=None,next=True)))
+        self.assertFalse(toggle().isChecked())
+        self.smart_profile()
+        self.assertTrue(toggle().isChecked())
+        self.win.mods.local["rootVersion"]="2.5.0"
+        self.win.mods.render_settings()
+        self.assertIn("Version LMB détectée   ·   2.5.0",self.labels(self.win))
+        for size in ((840,450),(1180,754),(1550,900)):
+            self.win.resize(*size)
+            self.settle()
+            self.geometry(self.win)
+        toggle().click()
+        self.send.assert_called_with(dict(kind="install-pref",target="global",
+                                         value=dict(field="smartInstall",before=True,next=False)))
+        self.click("Réglages avancés")
+        names={c.accessibleName() for c in self.dialog().findChildren(self.mods.ComboBox)}
+        self.assertIn("Autoriser les préversions",names)
+        for name in ("Installation automatique","Téléchargement automatique","Conserver mes configurations",
+                     "Sauvegarde étendue avant installation","Attendre la fermeture du jeu"):
+            self.assertNotIn(name,names)
+        self.click("Enregistrer")
+        self.assertEqual(self.send.call_count,2)
+
+    def test_smart_plan_read_only_and_installation_proof(self):
+        from PySide6.QtWidgets import QPushButton,QTableWidget
+        self.smart_profile()
+        self.click("Configurer")
+        labels=self.labels(self.dialog())
+        for label in ("Disponible","Activé","v1.0   ·   vérifiée","bin/plugins","Dernière installation réussie"):
+            self.assertIn(label,labels)
+        self.assertTrue(any(label.endswith("·   v1.0") for label in labels))
+        self.geometry(self.dialog())
+        self.click("Voir le plan d’installation")
+        self.geometry(self.dialog())
+        table=self.dialog().findChild(QTableWidget)
+        self.assertEqual(table.item(0,1).text(),"bin/plugins/orbite.asi")
+        self.assertEqual(table.item(1,2).text(),"Préserver")
+        self.assertEqual([b.text() for b in self.dialog().findChildren(QPushButton) if b.isVisible()],["Fermer"])
+        self.dismiss()
+        self.win.detail(self.win.rows[0])
+        title="Marquer comme installée après extraction"
+        self.assertNotIn(title,self.labels(self.dialog()))
+        self.dismiss()
+        self.win.settings(0)
+        self.assertNotIn(title,self.labels(self.win))
+        self.send.assert_not_called()
+        self.assertTrue(all(op=="view" for op,_,_ in self.service.calls))
+
+    def test_smart_conflict_advice_is_never_an_authorization(self):
+        from PySide6.QtWidgets import QPushButton
+        self.smart_profile()
+        self.service.record.update(advice=[dict(id=0,target="manual",reason="conflict")],
+                                   smartEligible=False,state="conflict",reason="conflict")
+        self.service.plan.update(ready=False,conflicts=["Ressource partagée"])
+        self.click("Configurer")
+        self.assertIn("Indisponible",self.labels(self.dialog()))
+        self.assertIn(self.mods.ERRORS["conflict"],self.labels(self.dialog()))
+        self.click("Voir le plan d’installation")
+        self.assertIn("Groupe 1   →   Vérifier manuellement   ·   conflit signalé",self.labels(self.dialog()))
+        for b in self.dialog().findChildren(QPushButton):
+            self.assertNotIn(b.text(),("Installer","Mettre à jour","Autoriser la méthode"))
+        for patch in (dict(id=True),dict(target="../"),dict(action="install"),dict(reason="<img>")):
+            row=dict(self.service.record["advice"][0],**patch)
+            self.assertEqual(self.mods.advice_text([row]),"")
+        self.send.assert_not_called()
+
+    def test_smart_asset_without_saved_policy_and_external_confirmation(self):
+        self.smart_profile()
+        r=self.service.repo
+        asset=dict(file="demo.zip",asset=9,size=128)
+        r.update(smartAsset=dict(asset,tag="v2.0"))
+        r["releases"][0]["archives"]=[asset]
+        self.win.mods.assets(r)
+        self.assertEqual(self.dialog().findChild(self.mods.ComboBox).currentData(),"primary")
+        self.dismiss()
+        r.update(repoType="extension",browserExtension72=True)
+        self.service.record.update(suggestedExternal="Atelier indépendant")
+        self.win.mods.show("demo")
+        self.assertIn("Atelier indépendant",self.labels(self.dialog()))
+        self.click("Utiliser le dossier détecté")
+        self.click("Annuler")
+        self.assertTrue(all(op=="view" for op,_,_ in self.service.calls))
+        self.click("Utiliser le dossier détecté")
+        self.click("Associer")
+        self.assertIn(("external-root","demo",dict(path="Atelier indépendant")),self.service.calls)
+        self.send.assert_not_called()
 
     def test_sidebar_page_filters_and_resize(self):
         from PySide6.QtWidgets import QLineEdit

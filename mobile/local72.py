@@ -2,6 +2,8 @@
 from copy import deepcopy
 from pathlib import Path
 import os
+import re
+import json
 import tempfile
 import time
 
@@ -14,6 +16,205 @@ import inventory72
 az=windows.archive
 
 
+def detect_roots(parents=None):
+    """Reconnaissance locale limitée aux bibliothèques de jeux et à leurs enfants directs."""
+    if parents is None:
+        if os.name!="nt":return []
+        import ctypes
+        drives=[Path(f"{letter}:/") for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                if ctypes.windll.kernel32.GetDriveTypeW(letter+":\\")==3]
+        parents=[Path.home(),Path.home()/"Games",Path.home()/"Jeux"]
+        parents.extend(base/s for base in drives for s in ("","Games","Jeux"))
+    names=re.compile(r"(?i)(?:larp[ _-]*more[ _-]*better|lmb)(?:[ _-]+v?(\d+(?:\.\d+){1,3}))?")
+    found={}
+    for parent in parents:
+        try:
+            for entry in (parent if parent.is_absolute() and parent.parent==parent else az.safe_path(parent)).iterdir():
+                match=names.fullmatch(entry.name)
+                if not match:continue
+                try:
+                    root=az.safe_path(entry)
+                    if not root.is_dir():continue
+                    for rel in ("lmb.toml","larp-launcher.exe"):az.stamp(az.safe_path(root/rel))
+                    if not az.safe_path(root/"bin").is_dir():continue
+                    for rel in ("bin/plugins","bin/scripts","mods"):
+                        child=az.safe_path(root/rel)
+                        if child.exists() and not child.is_dir():raise ValueError()
+                    found[root]=dict(path=str(root),version=match[1])
+                except (OSError,ValueError):continue
+        except (OSError,ValueError):continue
+    return list(found.values())
+
+
+def classify(doc, names, source=None):
+    """Une extension plausible exclut toujours une installation comme mod."""
+    for n in names:
+        if Path(n).name.casefold()!="manifest.json":continue
+        if not source:return "unknown"
+        try:
+            file=az.safe_path(source/n)
+            if not file.is_relative_to(source) or az.stamp(file)[2]>512000:return "unknown"
+            manifest=json.loads(file.read_bytes())
+            if isinstance(manifest,dict) and manifest.get("manifest_version") in (2,3):
+                return "extension"
+        except (ValueError,OSError,RecursionError):pass
+        return "unknown"
+    text="\n".join([*doc.get("docs",{}).values(),doc.get("release","")])
+    if re.search(r"(?i)\b(browser extension|chrome web store|extension (?:pour )?(?:navigateur|chrome|firefox)|addons\.mozilla\.org)\b",text):
+        return "extension"
+    ext={Path(n).suffix.lower() for n in names}
+    if ext & {".asi",".luau"}:return "mod"
+    if re.search(r"(?i)(?:bin[/\\](?:scripts|plugins)|\b(?:luau|asi) (?:script|plugin)\b|\.asi\b|\bmods[/\\]\w+)",text):return "mod"
+    if ext and ext<={".exe",".msi",".txt",".md"} and ext&{".exe",".msi"}:return "windows"
+    if ext and ext<={".ps1",".bat",".cmd",".sh",".py",".txt",".md"} and ext&engine.SCRIPT:return "tools"
+    return "unknown"
+
+
+def auto_asset(row,release):
+    """Recouper localement le choix distant avec le nom et les variantes GitHub."""
+    hint=row.get("smartAsset") or {}
+    if hint.get("tag")!=release.get("tag") or not hint.get("asset"):return None
+    matches=[a for a in release.get("archives",[]) if a.get("file")==hint.get("file")
+             and a.get("asset")==hint.get("asset")]
+    if len(matches)!=1:return None
+    name=matches[0]["file"]
+    if not name.lower().endswith((".zip",".7z",".rar",".asi",".dll")):return None
+    if re.search(r"(?i)(?:^|[_. -])(sources?|src|sdk|symbols|debug|linux|macos|installer|build-assets)(?:[_. -]|$)",name):return None
+    return dict(selected=[name],ready=True,changed=False,missing=[],ambiguous=[])
+
+
+def runtime_evidence(root, references=()):
+    """Un manifeste sans preuve des octets du moteur ne prouve aucune version."""
+    if not root:return {}
+    found={}
+    def metadata(path):
+        stamp=engine._stamp(path)
+        if stamp[2]>1024**2:raise ValueError()
+        data=json.loads(path.read_bytes().decode("utf-8-sig"))
+        if engine._stamp(path)!=stamp or not isinstance(data,dict):raise ValueError()
+        return data
+    try:
+        base=az.safe_path(Path(root)/"bin")
+        for path in base.glob("*-bundle.json"):
+            try:
+                name=path.name[:-len("-bundle.json")].casefold()
+                if not re.fullmatch(r"[a-z0-9_-]{1,60}",name):continue
+                entry=metadata(path)
+                core=entry["core_library"]
+                if not re.fullmatch(r"[\w.-]+\.dll",core,re.I):continue
+                ver=entry["version"].removeprefix("v")
+                if not re.fullmatch(r"\d+(?:\.\d+){1,3}",ver):continue
+                core_sha,bundle_sha=engine._digest(base/core),engine._digest(path)
+                for hashes in references:
+                    if not isinstance(hashes,dict):continue
+                    if any(Path(rel).name==path.name and digest==bundle_sha and
+                           hashes.get(Path(rel).with_name(core).as_posix())==core_sha
+                           for rel,digest in hashes.items()):
+                        found[name]=ver
+                        break
+                if name not in found:
+                    hashes=metadata(base/("."+name+"-install-manifest.json"))["file_hashes"]
+                    if core_sha==hashes[core] and bundle_sha==hashes[path.name]:found[name]=ver
+            except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):continue
+    except (OSError,ValueError):pass
+    return found
+
+
+def verified_payload(job):
+    digest=job.get("githubSha256")
+    return bool(isinstance(digest,str) and engine.SHA.fullmatch(digest)
+                and job.get("verified") and job.get("state")=="done" and not job.get("recycled")
+                and (job.get("extracted") and job.get("proof") and job.get("archiveHash")==digest
+                     or not job.get("extracted") and job.get("fileHash")==digest))
+
+
+def runtime_references(agent):
+    """Ne hacher que les paquets contenant les métadonnées du moteur."""
+    with agent.lock:
+        jobs=[deepcopy(j) for j in agent.jobs.values() if j.get("extracted") and verified_payload(j)]
+    for job in reversed(jobs):
+        try:
+            base=az.safe_path(agent.folder(job))
+            if not base.is_dir() or not any(base.rglob("*-bundle.json")):continue
+            records,_,actual=engine._scan(base)
+            if actual==job["proof"]:yield {k:v[0] for k,v in records.items()}
+        except (ValueError,OSError):continue
+
+
+def abstract_plan(info):
+    """Vocabulaire fermé. Ne jamais transmettre de texte, identifiant ou nom de fichier."""
+    signals=set(info.get("update",{}).get("codes",())) & {
+        "clean","remove","reset","breaking","dependency","intermediate","conflict","replace","merge"}
+    if info.get("scripts") or info.get("scriptAssets"):signals.add("installer")
+    if info.get("configurations"):signals.add("preserve")
+    if info.get("dependencies"):signals.add("dependency")
+    if info.get("ignoredInstallers"):signals.add("manual")
+    if info.get("method") in guide.DEST:signals.add(info["method"])
+    groups=[]
+    seen=set()
+    if not isinstance(info.get("files"),list):return None
+    for item in info.get("files",[]):
+        path=Path(item)
+        parts=[x.casefold() for x in path.parts[:-1]]
+        structure=next((x for x in reversed(parts) if x in
+                       {"plugins","scripts","mods","bin","lib","resources","assets","config"}),
+                       "nested" if parts else "root")
+        for part in parts:
+            if re.fullmatch(r"manual[ _-]*install(?:ation)?",part):signals.add("manual")
+        ext=path.suffix.lower()
+        if ext in engine.SCRIPT:kind="installer"
+        elif ext in {".asi",".dll",".lua",".luau",".pak"}:kind=ext[1:]
+        elif ext in {".ini",".toml",".xml",".json",".cfg"}:kind="config"
+        elif ext in {".dat",".data",".sav"}:kind="data"
+        elif ext in {".png",".jpg",".dds",".ogg",".wav"}:kind="resource"
+        else:kind="unknown"
+        if (structure,kind) in seen:continue
+        if len(groups)>=8:return None
+        seen.add((structure,kind))
+        groups.append(dict(id=len(groups),structure=structure,kind=kind))
+    if not groups or len(signals)>12:return None
+    return dict(groups=groups,signals=sorted(signals))
+
+
+def advisory(api,info):
+    value=abstract_plan(info)
+    if not value:return []
+    try:
+        reply=api.send(op="advice73",value=value)
+        if reply.get("available") is not True or reply.get("advisoryOnly") is not True:return []
+        rows=reply["plan"]
+        if not isinstance(rows,list) or len(rows)!=len(value["groups"]):return []
+        for i,row in enumerate(rows):
+            if not isinstance(row,dict) or set(row)!={"id","target","reason"}:return []
+            if type(row["id"]) is not int or row["id"]!=i:return []
+            if row["target"] not in ("plugins","scripts","mods","preserve","manual"):return []
+            if row["reason"] not in ("structure","guide","type","preserve","ambiguity","dependency","installer","conflict"):return []
+        return rows
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):return []
+
+
+def extension_destination(source,parents=None):
+    """Retrouver une extension permanente uniquement par son manifeste homologué."""
+    import extensions72
+    try:incoming=extensions72.inspect(source)
+    except (OSError,ValueError):return None
+    matches=[]
+    # Un nom localisé générique n'identifie pas une extension de façon unique.
+    localized=incoming["name"].startswith("__MSG_")
+    for base in parents if parents is not None else [Path(os.environ.get("SystemDrive","C:")+"/")]:
+        try:
+            for folder in (base if base.is_absolute() and base.parent==base else az.safe_path(base)).iterdir():
+                try:
+                    if not folder.is_dir() or not az.safe_path(folder/"manifest.json").is_file():continue
+                    old=extensions72.inspect(folder)
+                    if old["name"]!=incoming["name"]:continue
+                    if localized and engine._digest(Path(incoming["root"])/"manifest.json")!=engine._digest(folder/"manifest.json"):continue
+                    matches.append(str(folder))
+                except (ValueError,OSError):pass
+        except (ValueError,OSError):pass
+    return matches[0] if len(matches)==1 else None
+
+
 def check(ok,code="unapproved"):
     if not ok:raise engine.Blocked(code,"Vérification requise sur le PC.")
 
@@ -24,7 +225,7 @@ def asset_names(release):
 
 def selection(row,release):
     policy=row.get("assetPolicy")
-    if not policy:return None
+    if not policy:return auto_asset(row,release)
     # Une règle distante ne peut jamais définir une destination Windows.
     choices=[dict(file=i["file"],role=i["role"]) for i in policy["items"]]
     return guide.resolve_assets(asset_names(release),dict(tag=policy["tag"],items=choices),tag=release["tag"])
@@ -104,7 +305,7 @@ def bundle(service,row,jobs):
 
 
 class LocalActions:
-    def scan_mods(self,rows,full):
+    def scan_mods(self,rows,full,*,quiet=False):
         manager=self.manager({})
         refs=[]
         declared={}
@@ -126,6 +327,7 @@ class LocalActions:
                 if any(release.get(k) for k in ("withdrawn","labOnly","missing")):continue
                 try:jobs=chosen_jobs(agent,row,release,archived=True)
                 except (KeyError,ValueError):continue
+                if quiet and not all(verified_payload(j) for j in jobs):continue
                 group=[]
                 for j in jobs:
                     try:
@@ -136,6 +338,7 @@ class LocalActions:
                     except (ValueError,OSError):break
                 if len(group)==len(jobs):refs.extend(group)
         report=inventory72.scan(manager,refs,full=full,declared=declared)
+        if quiet:return report
         self.scan_result=report
         for rid,row in rows.items():
             if row.get("repoType")!="mod":continue

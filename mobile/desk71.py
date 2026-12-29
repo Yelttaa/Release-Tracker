@@ -174,6 +174,7 @@ class Unified(Dashboard,Window):
         if data==self.data and not cleanup_changed:return
         self.recycled_ids=recycled
         old_detail=next((x for x in self.data.get("repos",[]) if x["id"]==self.detail_key),None)
+        smart_changed=self.mods.smart()!=self.mods.smart(data)
         self.data=data
         accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
         if self.accent!=accent:
@@ -190,13 +191,14 @@ class Unified(Dashboard,Window):
         for r in data["repos"]:self.cfg.setdefault("aliases",{}).setdefault(r["repo"].lower(),r["name"])
         if self.detail_key and self.details and self.details.isVisible():
             updated=next((row for row in self.rows if row[3]["source"]["id"]==self.detail_key),None)
-            if updated and (updated[3]["source"]!=old_detail or cleanup_changed) and application().activeModalWidget()==self.details:
+            if updated and (updated[3]["source"]!=old_detail or cleanup_changed or smart_changed) and application().activeModalWidget()==self.details:
                 self.details.accept()
                 self.detail(updated)
         if self.page in (1,2):self.draw_table()
         elif self.page==9:
             self.mods.redraw()
             self.mods.reload()
+        elif self.page==8 and self.settings_page==2 and smart_changed:self.mods.render_settings()
         elif self.page!=8 or self.settings_page==0:self.navigate(self.page)
         self.update_status()
 
@@ -436,13 +438,16 @@ class Unified(Dashboard,Window):
                            lambda:set_value("followBeta",not r.get("followBeta")),"update"))
         v.addWidget(bar)
         v.addWidget(button(translation72.TITLE,lambda:translation72.Preferences(self,r),"repos"))
-        select=QComboBox()
-        select.addItems(["Réglage global","Oui","Non"])
-        select.setCurrentIndex([None,True,False].index(r.get("installAfter")))
-        select.activated.connect(lambda i:set_value("installAfter",[None,True,False][i]))
-        bar,h=line(True)
-        h.addWidget(text("Marquer comme installée après extraction"),1);h.addWidget(select)
-        v.addWidget(bar)
+        policy=r.get("install72") or {}
+        if not (self.mods.smart() or r.get("browserExtension72") or r.get("repoType") in ("watch","extension")
+                or r.get("installState") or policy.get("method") or policy.get("autoInstall")):
+            select=QComboBox()
+            select.addItems(["Réglage global","Oui","Non"])
+            select.setCurrentIndex([None,True,False].index(r.get("installAfter")))
+            select.activated.connect(lambda i:set_value("installAfter",[None,True,False][i]))
+            bar,h=line(True)
+            h.addWidget(text("Marquer comme installée après extraction"),1);h.addWidget(select)
+            v.addWidget(bar)
         mode=QComboBox()
         mode.addItems(["Réglage global","Archive seule","Extraire"])
         mode.setCurrentIndex([None,True,False].index(r.get("zipOnly")))
@@ -656,6 +661,7 @@ class Unified(Dashboard,Window):
             ("quiet","Mode silencieux",f"De {prefs.get('start','22:00')} à {prefs.get('end','07:00')} · heure de Paris."),
             ("sync","Actualisation automatique","Synchroniser à chaque réouverture et lorsque la fenêtre est visible.")):
             if key in ("digestStars","digestEmpty") and not prefs.get("digest"):continue
+            if key=="installAfter" and self.mods.smart():continue
             card=Card(pad=15)
             w,h=line(True)
             sub,v=line(False,5)

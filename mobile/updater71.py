@@ -17,7 +17,7 @@ import runtime65
 
 require=windows.require
 safe=windows.archive.safe_path
-VERSION=70200
+VERSION=70300
 MANIFEST="mobile/release72.json"
 LEGACY_FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
     "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",
@@ -64,16 +64,17 @@ def save(home,state):
 
 
 # Empreinte de la liste canonique (chemin, SHA-256) de la dernière 7.1.
-# Réservée au secours local. Le canal distant reste strictement en 7.2.
+# Réservées au secours local. Le canal distant reste strictement en 7.3.
+LEGACY_720="ee9b8e490547a4435a736ec776995feaba7ee2255a997568b212c20a6b614be1"
 LEGACY_715="5425ef22bf1903259a40f56b7e681a40be9fe3fa7ee52863509b53d42ecaab04"
 
 
 def package(home,item,*,fallback=False):
-    if fallback and item.get("build")==70105:
-        require(type(item["build"]) is int and set(item["files"])==set(LEGACY_FILES))
+    if fallback and item.get("build") in (70105,70200):
+        paths,expected=(LEGACY_FILES,LEGACY_715) if item["build"]==70105 else (FILES,LEGACY_720)
+        require(type(item["build"]) is int and set(item["files"])==set(paths))
         signed=json.dumps(sorted(item["files"].items()),separators=(",",":")).encode()
-        require(digest(signed)==LEGACY_715)
-        paths=LEGACY_FILES
+        require(digest(signed)==expected)
     else:
         validate(item)
         paths=FILES

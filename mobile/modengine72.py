@@ -35,6 +35,7 @@ MAX_CONFIG = 512 * 1024
 PLAYER_DATA = re.compile(
     r"(?i)(?:^|[/._ -])(?:saves?|sauvegardes?|progress(?:ion)?|players?|profiles?|profils?|"
     r"presets?|preferences?|choix|choices?|names?|users?|userdata|outfits?|tenues?|captures?|"
+    r"savegames?|savedgames?|savefiles?|playerdata|userprofiles?|checkpoints?|personnages?|"
     r"screenshots?|photos?|settings|réglages?|options?|personal|personnel|custom)(?:$|[/._ -])")
 
 
@@ -42,8 +43,9 @@ def personal_role(name):
     """Les ressources statiques d'un paquet ne rendent pas les données locales remplaçables."""
     path = Path(name)
     suffix = path.suffix.casefold()
-    if any(p.casefold() == ".data" for p in path.parts) or suffix in {
-        ".data", ".save", ".sav", ".db", ".sqlite", ".sqlite3", ".bak", ".log", ".state"
+    if any(p.casefold().endswith(".data") for p in path.parts) or suffix in {
+        ".data", ".save", ".sav", ".db", ".sqlite", ".sqlite3", ".bak", ".log", ".state",
+        ".db-wal", ".db-shm", ".sqlite-wal", ".sqlite-shm", ".sqlite3-wal", ".sqlite3-shm", ".savegame"
     }:
         return "progress"
     if suffix in CONFIG or suffix in {".txt", ".conf", ".yml", ".yaml", ".properties", ".prefs", ".config"}:
@@ -497,7 +499,8 @@ class Manager:
                 return ["Un emplacement n’a pas pu être vérifié."]
         return sorted(candidates)
 
-    def plan(self, repo, version, source, rules, *, proof=None, guide="", dependencies=(), keep_other=False):
+    def plan(self, repo, version, source, rules, *, proof=None, guide="", dependencies=(), keep_other=False,
+             ignored_installers=()):
         """Aucune écriture ici. La signature approuve une méthode, jamais une commande."""
         key = _repo(repo)
         _check(type(keep_other) is bool, "rules", "Politique de conservation invalide.")
@@ -528,6 +531,10 @@ class Manager:
                    "changed", "Source de la règle absente. Réexaminer la méthode.")
             mappings.setdefault(src, []).append(dst)
         _check(mappings, "rules", "Aucune règle de copie active.")
+        _check(isinstance(ignored_installers,(list,tuple)) and all(
+            name in excluded and name in manifest and name not in mappings and
+            Path(name).suffix.casefold() in SCRIPT for name in ignored_installers),
+            "rules", "L’installateur annexe doit être exclu de toute copie.")
         owners = {_key(dest): mod for mod, item in state["installed"].items() for dest in item["owned"]}
         shared = set(state.get("shared", ()))
         owned = previous.get("owned", {})
@@ -537,7 +544,7 @@ class Manager:
         scripts, configs, files, conflicts, skipped = [], [], [], [], []
         for name, (digest, size) in sorted(manifest.items()):
             extension = Path(name).suffix.casefold()
-            if extension in SCRIPT:
+            if extension in SCRIPT and name not in ignored_installers:
                 scripts.append(name)
             parents = [name, *(p.as_posix() for p in Path(name).parents)]
             s = next((p for p in parents if p in mappings), None)
@@ -651,8 +658,9 @@ class Manager:
                     signature=signature, method=method, previousMethod=old, proof=actual,
                     bytes=sum(f["size"] for f in files if f["action"] in ("copy", "replace")),
                     _request=dict(repo=key, version=version, source=str(base), rules=rules,
-                                  proof=dict(proof) if isinstance(proof, dict) else actual,
-                                  guide=guide, dependencies=dependencies, keep_other=keep_other))
+                                  proof=dict(proof) if isinstance(proof, dict) else proof,
+                                  guide=guide, dependencies=dependencies, keep_other=keep_other,
+                                  ignored_installers=tuple(ignored_installers)))
 
     def _blob(self, digest):
         _check(SHA.fullmatch(digest))
@@ -688,7 +696,69 @@ class Manager:
                "config", "Le format d’une valeur a changé.")
         return json.dumps(defaults | personal, indent=2, ensure_ascii=False, allow_nan=False)
 
-    def install(self, plan, *, approved):
+    def autonomous(self, plan, info):
+        """Décision locale, pour ce seul transfert. Une proposition distante ne suffit jamais."""
+        if not isinstance(plan,dict) or not isinstance(info,dict):
+            return False
+        request = plan.get("_request", {})
+        update = info.get("update", {})
+        if not (info.get("smartEligible") is True and info.get("kind")=="mod probable"
+                and info.get("safe") is True and info.get("confidence")=="high"
+                and info.get("complete") is True and not info.get("ignored")
+                and not info.get("scripts") and not info.get("scriptAssets")
+                and not info.get("dependencies") and not info.get("warnings")
+                and update.get("kind") in {"merge","replace"}
+                and update.get("blockAuto") is False and update.get("blockCopy") is False
+                and not set(update.get("codes",()))-{"asi","replace","merge"}
+                and request.get("proof") and request.get("guide")==info.get("guideHash")
+                and not request.get("dependencies")
+                and request.get("keep_other")==bool(update.get("asiOnly"))
+                and request.get("rules")==info.get("proposedRules")
+                and request.get("ignored_installers")==tuple(info.get("ignoredInstallers",()))
+                and (not info.get("tag") or plan.get("version")==info["tag"])
+                and plan.get("files") and plan.get("adoption") is False
+                and all(plan.get(k)==[] for k in ("scripts","locations","conflicts"))):
+            return False
+        # Le plan est toujours reconstruit avec les empreintes des fichiers présents.
+        # Les différences d'emballage sont admises, les suppressions ne le sont pas.
+        import modguide72 as guide
+        if not info.get("instructionHash") or guide.smart_hash(info)!=request["guide"]:
+            return False
+        excluded = {rule["source"] for rule in request["rules"] if rule.get("exclude")}
+        if (excluded!=set(plan.get("skipped",())) or
+                sorted(excluded | {f["source"] for f in plan["files"] if f["source"]})!=info.get("files")):
+            return False
+        primary = False
+        for item in plan["files"]:
+            destination = Path(item["destination"])
+            source = item["source"]
+            if (not any(destination.is_relative_to(base) for base in DEFAULTS)
+                    or item["action"] not in {"copy","same","replace","keep"}):
+                return False
+            if not source:
+                if not request["keep_other"] or item["action"] not in {"same","keep"}:
+                    return False
+                continue
+            if destination.name!=Path(source).name:
+                return False
+            ext = destination.suffix.casefold()
+            if (ext in SCRIPT | ARCHIVE or ext==".lua" and not info.get("luaConfirmed")
+                    or ext not in COMPONENTS | CONFIG | {
+                        ".txt",".cfg",".conf",".yaml",".yml",".properties",".jsonc",
+                        ".png",".jpg",".jpeg",".dds",".bmp",".webp",".ttf",".otf",
+                        ".wav",".ogg",".mp3",".dat",".bin",".ytd",".ydr",".ymap",".yft",".meta"}):
+                return False
+            if (personal_role(source)=="progress" or personal_role(destination)=="progress" or
+                    item["action"]=="replace" and (self._personal(source) or self._personal(destination))):
+                return False
+            if shape := guide.classify(source):
+                if _key(item["destination"])!=_key(guide.DEST[shape[0]]+"/"+shape[1]):
+                    return False
+            if ext in COMPONENTS and not self._personal(source) and not self._personal(destination):
+                primary = True
+        return primary
+
+    def install(self, plan, *, approved, autonomous=None):
         _check(isinstance(approved, str) and approved == plan.get("signature"),
                "changed", "La méthode doit être validée sur ce PC.")
         self._closed()
@@ -696,6 +766,9 @@ class Manager:
             # Le plan vient de l'interface et n'est jamais exécuté tel quel.
             fresh = self.plan(**plan["_request"])
             _check(fresh == plan, "changed", "Le plan a changé. Vérifie les fichiers à nouveau.")
+            if autonomous is not None:
+                _check(self.autonomous(fresh,autonomous), "unapproved",
+                       "Les preuves actuelles ne permettent pas cette installation automatique.")
             _check(not fresh["conflicts"], "conflict", "Résous les conflits avant l’installation.")
             _check(not fresh["adoption"], "unapproved", "Analyse puis adopte les fichiers identiques sur ce PC.")
             state, repo = self._load(), fresh["repo"]
