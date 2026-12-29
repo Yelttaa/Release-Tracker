@@ -2,8 +2,8 @@ import {allowedName,filesFor,isArchive,format} from './public/assets.js'
 import {presentation} from './notifications71.mjs'
 import {downloaded,desktop,seed,files} from './desktop.mjs'
 import {preview} from './public/versions.js'
-import {installAction,installationReport,reconcile,requests,mobileRequests,scheduleDownload,refreshProject,retention,retentionPoll} from './install72.mjs'
-import {installOptions,approvedCopy} from './public/install72.js'
+import {classify73,installAction,installationReport,newSource73,resumeSmart,reconcile,requests,mobileRequests,scheduleDownload,refreshProject,retention,retentionPoll} from './install72.mjs'
+import {installOptions,approvedCopy,citedAsset} from './public/install72.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
@@ -117,6 +117,8 @@ function syncSources(s,items,now){
       r.star=item.star===true
     }
     r.approved=true
+    if(item.smartTrusted73===true)r.smartTrusted73=true
+    else delete r.smartTrusted73
     if(item.downloadOnly===true)r.downloadOnly=true
     else delete r.downloadOnly
     // Amorçage en lecture seule par le PC associé, uniquement pour une liste encore vide.
@@ -163,7 +165,11 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   need(original.length<=250000,'Notes trop longues pour une lecture fiable',413)
   const p={id:rid,tag,at,beta:!!data.prerelease,original,read:silent,
     notes:[],size:first?first.size/1048576:0,file:first?.name||null,asset:first?.id||null}
-  if(archives.length>1)p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
+  if(archives.length>1){
+    p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
+    const cited=citedAsset(p.archives,original)
+    if(cited)p.citedAsset=cited
+  }
   if(ambiguousAssets)p.ambiguousAssets=true
   p.fingerprint=hash(JSON.stringify((data.assets||[]).map(a=>[a.id,a.name,a.size,a.digest||null]).sort()))
   if(prior){
@@ -173,6 +179,7 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
       old.tag!==tag?'Version renommée':changed?'Fichiers mis à jour':''
     const revision=old.tag!==p.tag||(old.detail?old.detail!==hash(p.original):old.original!==p.original)
     if(!p.archives)delete old.archives
+    if(!p.citedAsset)delete old.citedAsset
     if(!ambiguousAssets)delete old.ambiguousAssets
     Object.assign(old,{...p,read:old.read,notes:revision?[]:old.notes,withdrawn:false})
     if(!revision&&old.detail)old.original=''
@@ -258,6 +265,7 @@ export function mergeFeed(s,r,items,now,db){
   if(items.length)r.releases=r.releases.filter((p,i)=>current.has(p.id)||pinned.has(p.id)||i<100)
   r.tag=r.releases.find(p=>!p.withdrawn)?.tag||null
   refreshProject(s,r,items)
+  resumeSmart(s,r,now)
   // Lors d’un amorçage PC les autres autorisations sont encore en cours de lecture.
   if(!first){
     reconcile(s,now)
@@ -386,7 +394,8 @@ function report(s,x,now){
     activity(s,label+' · '+find(s,j.release,false).r.name,'check',now)
     const r=find(s,j.release,false).r
     const policy=installOptions(s,r)
-    if(!j.autoInstall72||!approvedCopy(s,r)||!policy.autoInstall||!policy.finalOnly||!policy.notify||j.zipOnly)
+    const automatic=j.autoInstall72&&(j.smart73?policy.smartInstall:approvedCopy(s,r)&&policy.autoInstall)
+    if(!automatic||!policy.finalOnly||!policy.notify||j.zipOnly)
       alert(s,j.release,label,now,retained?'zip':'transfer',undefined,{bytes:j.total,format:format(j.file)})
   }
 }
@@ -396,24 +405,28 @@ function selection(p,c){
   need(asset,'Fichier retiré',409)
   return asset
 }
-function exchange(s,b,now){
+function exchange(db,b,now){
+  const {s}=db
   s.seen=now;s.pc=true
   if(b.sources){
     syncSources(s,b.sources,now)
+    enforceTrust(db)
+    for(const r of s.repos)resumeSmart(s,r,now)
     s.machine=short(b.machine,48)?b.machine:'PC Windows'
     s.version=short(b.version,32)?b.version:null
     s.synced=now
   }
   reconcile(s,now)
+  const compatible=c=>(!c.auto72||b.install72===true)&&(!c.smart73||b.smart73===true)
   if(b.ack){
-    const index=s.commands.findIndex(c=>c.id===b.ack&&c.sent&&(!c.auto72||b.install72===true))
+    const index=s.commands.findIndex(c=>c.id===b.ack&&c.sent&&compatible(c))
     if(index>=0){
       const [c]=s.commands.splice(index,1)
       if(b.accepted===true&&c.kind==='download'){
         const {p}=find(s,c.target,false)
         const a=c.dispatchedFile||selection(p,c)
         s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,fileOnly:!isArchive(a.file),zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
-          speed:0,percent:0,at:now,order:now,autoInstall72:c.autoInstall72})
+          speed:0,percent:0,at:now,order:now,autoInstall72:c.autoInstall72,smart73:c.smart73})
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
       else if(c.kind==='open'||c.kind==='folder')activity(s,'Ouverture demandée sur le PC','pc',now)
@@ -434,7 +447,7 @@ function exchange(s,b,now){
   })
   if(s.transfers71?.length>500)s.transfers71=s.transfers71.sort((a,b)=>b.at-a.at).slice(0,500)
   let c
-  while((c=s.commands.find(cmd=>!cmd.auto72||b.install72===true))){
+  while((c=s.commands.find(compatible))){
     if(can(s,c.kind,c.target,c.repeat,c.asset))break
     s.commands.splice(s.commands.indexOf(c),1)
     activity(s,'Commande devenue indisponible','warning',now)
@@ -447,6 +460,8 @@ function exchange(s,b,now){
       const {r,p}=source
       const policy=installOptions(s,r)
       policy.autoInstall=policy.autoInstall&&approvedCopy(s,r)&&(!preview(p)||policy.allowBeta)
+      policy.smartInstall=!!c.smart73&&policy.smartInstall
+      if(policy.smartInstall)Object.assign(policy,{autoDownload:true,autoInstall:true,preserveConfig:true,backup:true,deferGame:true})
       if(c.kind==='download'&&!c.sent){
         const {file,asset,size}=selection(p,c)
         c.dispatchedFile={file,asset,size}
@@ -470,8 +485,9 @@ function enforceTrust(db){
   // Une révocation doit s'appliquer avant la prochaine commande, même si le PC
   // n'a pas encore mis à jour son instantané local des appareils.
   for(const r of db.s.repos){
-    if(!r.downloadOnly||db.devices.some(d=>d.id===db.provenance?.[r.id]))continue
+    if(!(r.downloadOnly||r.smartTrusted73)||db.devices.some(d=>d.id===db.provenance?.[r.id]))continue
     r.approved=false
+    if(db.s.pending73)delete db.s.pending73[r.id]
     db.s.commands=db.s.commands.filter(c=>c.kind!=='download'||!r.releases.some(v=>v.id===c.target))
   }
 }
@@ -549,6 +565,8 @@ export function route(db,{path,body:b,session,auth},env,now){
     }
     if(b.op==='desktop-notes')return note(s,b.target)
     if(b.op==='install-state')return installationReport(db,b,now)
+    if(b.op==='classify73')return classify73(s,b,now)
+    if(b.op==='advice73')return {advice73:true}
     if(b.op==='desktop-files')return files(s,b,now)
     if(b.op==='desktop'){
       const view=desktop(translationView(db,now,!!env.AI))
@@ -562,7 +580,11 @@ export function route(db,{path,body:b,session,auth},env,now){
       need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
       if(b.kind==='add')need(s.repos.filter(r=>r.active).length<20)
       const message=act(s,b,'pc',now)
-      if(b.kind==='add')s.repos[0].approved=false
+      if(b.kind==='add'){
+        s.repos[0].approved=false
+        ;(db.desktopOrigins73??={})[s.repos[0].id]=true
+        newSource73(s,s.repos[0])
+      }
       return {message}
     }
     if(b.op==='lab-reference'){
@@ -611,7 +633,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       return {pin}
     }
     need(b.op==='poll')
-    const reply=exchange(s,b,now)
+    const reply=exchange(db,b,now)
     enforceTrust(db)
     if(b.install72===true){
       reply.installRequests=requests(s)
@@ -621,7 +643,8 @@ export function route(db,{path,body:b,session,auth},env,now){
     // Seule l'API du PC expose les identifiants de confiance, sans cookie ni jeton.
     if(b.trust71){
       // Les ajouts et révocations sont visibles dès le prochain battement.
-      reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id)]))
+      if(b.smart73===true)reply.smartInstall=s.prefs.install72?.smartInstall===true
+      reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id),reply.smartInstall]))
     }
     if(reply.sources&&b.trust71){
       reply.paired=db.devices.map(d=>hash(d.id))
@@ -629,6 +652,7 @@ export function route(db,{path,body:b,session,auth},env,now){
         const source=s.repos.find(v=>key(v)===row.repo)
         const owner=db.provenance?.[source.id]
         if(owner&&db.devices.some(d=>d.id===owner))row.addedBy=hash(owner)
+        if(b.smart73===true&&!owner&&db.desktopOrigins73?.[source.id]===true)row.addedOnPC=true
       }
     }
     return reply
@@ -671,7 +695,7 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/history')return {historyPage:true}
   if(path==='/api/notes')return note(s,b.target)
   if(path==='/api/state'){
-    const {commands,notices,installRequests,retention72,...rest}=translationView(db,now,!!env.AI)
+    const {commands,notices,installRequests,retention72,pending73,...rest}=translationView(db,now,!!env.AI)
     return {...rest,retention72:retention72?.map(({target,value})=>({target,value})),installRequests:mobileRequests(s),lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,dispatchedFile,fingerprint,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
       delivery:dev.delivery,demo:false,associationUntil:dev.until,labClock:env.LAB71==='isolated'?now:undefined,
@@ -735,6 +759,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       const message=act(s,b,dev.id,now)
       s.repos[0].approved=false
       ;(db.provenance??={})[s.repos[0].id]=dev.id
+      newSource73(s,s.repos[0])
       return {message}
     }
     case 'lab-series':{

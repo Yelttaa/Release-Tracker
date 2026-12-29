@@ -1,7 +1,7 @@
 import {appVersion} from './build.js'
 import {translationBlock,translationForm,diagnostics} from './translation-view.js'
 import {installLink,installSheet,installationQueue,typeField,assetEditor,customDelay,delayLabel} from './install-view.js'
-import {managed,repoTypes,typeOf,selectedAssets,installOptions} from './install72.js'
+import {managed,repoTypes,typeOf,selectedAssets,installOptions,smartSelection} from './install72.js'
 import {availableFiles,format} from './assets.js'
 import {versions,compare,counts,installation,statistics} from './versions.js'
 import {icon,avatar} from './art.js'
@@ -18,11 +18,11 @@ const amount=n=>n>0&&n<1/1024?Math.max(1,Math.round(n*1048576))+' o':
 const date=t=>short(t)+' à '+clock(t)
 const jobLabel=j=>j.recycled?'Dossier mis à la corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
 const fileLabel=a=>'<span class="asset-kind">'+e(format(a.file))+'</span><span class="grow">'+e(a.file)+'</span><span class="asset-size">'+amount(a.size)+'</span>'
-function filePicker(options,r,p){
+function filePicker(options,r,p,smart){
   if(!options.length)return ''
   if(options.length===1)return '<div class="file">'+fileLabel(options[0])+'</div>'
   let first=true
-  const chosen=r.assetPolicy?selectedAssets(r,p):null
+  const chosen=r.assetPolicy?selectedAssets(r,p):smart?smartSelection(r,p):null
   return '<fieldset class="assets"><legend>Choisir les fichiers</legend>'+options.map(a=>{
     const state=a.pending?'En attente du PC':a.job?jobLabel(a.job):''
     const select=!state&&(chosen?chosen.some(v=>v.asset===a.asset):first)
@@ -147,9 +147,13 @@ export function settings(s){
       (s.lab71&&s.subscribed?linkRow('Tester 4 alertes dans 25 s','lab-series','bell')+linkRow('Essai PC éteint dans 2 min','lab-delay','clock'):'')))+
     group('Récapitulatif quotidien',panel(on('digest','Recevoir le bilan','bell')+
       (p.digest?time('digestAt','Heure · Paris')+on('digestStars','Favoris uniquement','star')+on('digestEmpty','Même sans nouveauté','clock'):'')))+
-    group('Téléchargements',panel(on('zipOnly','Conserver les archives sans extraction','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box'))+
+    group('Téléchargements',panel(on('zipOnly','Conserver les archives sans extraction','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+
+      (p.install72?.smartInstall?field('Après extraction','Vérification requise'):on('installAfter','Marquer comme installée après extraction','check'))+on('keepZip','Conserver le ZIP après extraction','box'))+
       '<p class="muted installHelp">Nettoyage des dossiers temporaires sur PC · '+delayLabel(installOptions(s).cleanupHours)+'. Les installations en attente et les extensions sont exclues.</p>')+
-    group('Installations',panel(action('installation','global','box','Gestion des installations','row')))+
+    group('Installations',panel(toggle('Installation intelligente automatique des mods','smartInstall',
+      p.install72?.smartInstall===true,'global','box')+
+      action('installation','global','settings','Réglages d’installation','row'))+
+      '<p class="muted installHelp">Pour les prochaines versions des mods reconnus. Windows vérifie le plan, attend la fermeture du jeu et sauvegarde les fichiers avant tout remplacement.</p>')+
     group('Lecture',panel(action('translationSettings','global','repo','Traduction et résumés','row')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+
@@ -181,9 +185,9 @@ function publication(s,key,offline,translationView){
     ${options.length===1&&archive?.recycled?'<p class="muted space">Dossier mis à la corbeille sur le PC.</p>':
       r.extracted!==false&&!r.downloadRecycled&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
     ${translationBlock(s,r,p,offline,translationView)}
-    ${!p.withdrawn&&!watch?filePicker(options,r,p):''}
+    ${!p.withdrawn&&!watch?filePicker(options,r,p,installOptions(s,r).smartInstall):''}
     ${!p.withdrawn&&!p.missing&&!p.labOnly&&!p.ambiguousAssets&&!watch&&(options.length>1||options.length&&r.assetPolicy)?action('roles',p.id,'settings','Rôle des fichiers','row'):''}
-    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
+    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length||options.length>1&&installOptions(s,r).smartInstall&&!smartSelection(r,p).length)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
     ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
     ${!p.withdrawn&&!watch&&options.length===1&&!waiting&&archive?.state==='done'&&!archive.recycled?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
@@ -263,7 +267,7 @@ export function sheet(s,type,key,offline,translationView){
           (watch?'':toggle('Confirmer les transferts','sourceAlert',(r.transferAlert??s.prefs.confirmTransfer)!==false,r.id,'check'))+
           (r.active?action('translationSettings',r.id,'repo','Traduction et résumés','row'):'')+
           (watch?'':action('sourceZip',r.id,'download','Archive seule · '+(r.zipOnly==null?'Global · '+(s.prefs.zipOnly?'oui':'non'):r.zipOnly?'Oui':'Non'),'row')+
-          (managed(r)||typeOf(r)!=='mod'?field('Après extraction','Vérification requise'):action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))))+
+          (s.prefs.install72?.smartInstall||managed(r)||r.browserExtension72||typeOf(r)!=='mod'?field('Après extraction','Vérification requise'):action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))))+
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']

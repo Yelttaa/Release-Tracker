@@ -1,7 +1,7 @@
 import {activity,alert,can,id,need,revokePlan} from './domain.mjs'
-import {filesFor} from './public/assets.js'
+import {filesFor,isArchive} from './public/assets.js'
 import {preview} from './public/versions.js'
-import {approvedCopy,assetRoles,defaults,installCandidate,installLabels,installOptions,methods,reasons,selectedAssets,simpleMethods,typeOf} from './public/install72.js'
+import {approvedCopy,assetRoles,defaults,installCandidate,installLabels,installOptions,methods,reasons,selectedAssets,simpleMethods,smartSelection,typeOf,versionBlock} from './public/install72.js'
 
 const week=7*86400000
 const data=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
@@ -9,43 +9,74 @@ const member=(obj,v)=>typeof v==='string'&&Object.hasOwn(obj,v)
 const trusted=(s,r)=>r?.active&&!r.downloadOnly&&(s.live?r.approved===true:r.approved!==false)
 const source=(s,target)=>s.repos.find(r=>r.id===target&&r.active)
 const ongoing=['pending','game','installing']
-const notifiable=['ready','manual','conflict','changed','error','game','verified','restored','reinstall','partial']
-const counts=['progress','backups','bytes','conflicts','added','replaced','unchanged','preserved']
-const fields=['state','tag','method','approvedMethod','confidence','reason',...counts]
+const notifiable=['ready','manual','conflict','changed','error','game','verified','restored','reinstall','partial','ambiguous']
+const counts=['progress','backups','bytes','backupBytes','conflicts','added','replaced','unchanged','preserved']
+const fields=['state','tag','method','approvedMethod','confidence','reason','smartEligible',...counts]
 
 // Ces indices sont des suggestions. Un texte GitHub ne crée ni autorisation
 // Windows, ni destination, ni règle de copie. Ne jamais analyser des chemins PC.
-export function inferType(release,rawAssets=[]){
-  if(!release)return 'unknown'
-  const text=(release.original||'').slice(0,12000)
+function signals(release,rawAssets=[]){
+  if(!release)return {}
+  const text=(release.original||'').slice(0,250000)
   const names=[...filesFor(release).map(a=>a.file),...rawAssets.map(a=>String(a?.name||''))]
   const browserBuilds=['chrome','firefox','edge','chromium'].filter(k=>
     names.some(f=>f.toLowerCase().split(/[-_. ]/).includes(k)))
-  const extension=browserBuilds.length>=2||/\b(?:webextension|browser (?:extension|add-on)|(?:chrome|firefox|edge) extension|extension (?:de navigateur|chrome|firefox|edge))\b/i.test(text)
+  const extension=browserBuilds.length>=2||names.some(f=>/\.(?:crx|xpi)$/i.test(f))||
+    /\b(?:webextension|browser (?:extension|add-on)|(?:chrome|chromium|firefox|edge|safari) extension|extension (?:de navigateur|chrome|firefox|edge|safari)|chrome web store|addons\.mozilla\.org)\b/i.test(text)
   const mod=/\bLMB\b/i.test(text)&&
-    (names.some(f=>/\.(asi|luau)$/i.test(f))||/\b(?:mods?|plugins?|scripts?|\.asi|\.luau)\b/i.test(text))
+    (names.some(f=>/\.(asi|luau)$/i.test(f))||/\b(?:mods?|plug-?ins?|scripts?|\.asi|\.luau)\b/i.test(text))
   const windows=names.some(f=>/\.(?:msix|msi|appx)$/i.test(f))||
     names.some(f=>/\.exe$/i.test(f))&&/\bwindows\b/i.test(text)
   const tools=names.some(f=>/\.(?:ps1|py|sh)$/i.test(f))&&/\b(?:cli|command[- ]line|ligne de commande|powershell)\b/i.test(text)
-  const known=Object.entries({extension,mod,windows,tools}).filter(([,detected])=>detected)
+  return {extension,mod,windows,tools}
+}
+export function inferType(release,rawAssets=[]){
+  const known=Object.entries(signals(release,rawAssets)).filter(([,detected])=>detected)
   return known.length===1?known[0][0]:'unknown'
 }
 
+function classify(s,r,type,extension){
+  // La découverte d’une extension reste une protection même si l’utilisateur
+  // a classé le dépôt avant l’analyse du manifeste sur le PC.
+  if(extension||r.repoType==='extension'){
+    if(!r.browserExtension72&&typeOf(r)==='mod')revokePlan(s,r)
+    r.browserExtension72=true
+  }
+  if(r.repoTypeManual&&r.repoType==='mod'&&['windows','tools','other'].includes(type)&&!r.repoTypeConflict){
+    revokePlan(s,r)
+    r.repoTypeConflict=true
+  }
+  if(r.repoTypeManual||r.repoTypeConflict)return
+  if(!r.repoType||r.repoType==='unknown')r.repoType=type
+  else if(type!=='unknown'&&type!==r.repoType){
+    revokePlan(s,r)
+    r.repoType='unknown'
+    r.repoTypeConflict=true
+  }
+  r.repoTypeManual??=false
+}
+export function classify73(s,{target,repoType,tag},now){
+  const r=source(s,target)
+  need(trusted(s,r),'Dépôt non autorisé',403)
+  need(['mod','extension','windows','tools','other'].includes(repoType))
+  const latest=r.releases.find(p=>!p.withdrawn&&!p.labOnly)
+  need(latest&&!latest.missing&&latest.tag===tag,'La publication a changé.',409)
+  classify(s,r,repoType,repoType==='extension')
+  resumeSmart(s,r,now)
+  reconcile(s,now)
+  return {ok:true,repoType:typeOf(r),browserExtension72:!!r.browserExtension72}
+}
 export function refreshProject(s,r,items=[]){
   const p=r.releases.find(p=>!p.withdrawn&&!p.labOnly)
-  if(!r.repoTypeManual&&!r.repoTypeConflict){
-    const raw=items.find(a=>'gh-'+a?.id===p?.id)
-    // Pour une publication déjà connue, le corps est conservé dans SQLite.
-    // Consulter la réponse fraîche sans réinsérer le texte dans le profil.
-    const type=inferType(p&&typeof raw?.body==='string'?{...p,original:raw.body}:p,raw?.assets||[])
-    if(type==='extension'||r.repoType==='extension')r.browserExtension72=true
-    if(!r.repoType||r.repoType==='unknown')r.repoType=type
-    else if(type!=='unknown'&&type!==r.repoType){
-      revokePlan(s,r)
-      r.repoType='unknown'
-      r.repoTypeConflict=true // Ne pas alterner entre deux types contradictoires.
-    }
-    r.repoTypeManual??=false
+  const raw=items.find(a=>'gh-'+a?.id===p?.id)
+  // Le corps historique est conservé dans SQLite. Observer la réponse fraîche.
+  const found=signals(p&&typeof raw?.body==='string'?{...p,original:raw.body}:p,raw?.assets||[])
+  const known=Object.keys(found).filter(k=>found[k])
+  classify(s,r,known.length===1?known[0]:'unknown',found.extension)
+  if(known.length>1&&typeOf(r)==='mod'&&!r.repoTypeConflict){
+    revokePlan(s,r)
+    if(!r.repoTypeManual)r.repoType='unknown'
+    r.repoTypeConflict=true
   }
   if(r.assetPolicy)r.assetPolicy.selected=p?selectedAssets(r,p).map(a=>a.file):[]
 }
@@ -73,6 +104,7 @@ function assets(s,target,value){
   if(r.assetPolicy?.tag===tag&&JSON.stringify(r.assetPolicy.items)===JSON.stringify(normalized))return
   revokePlan(s,r)
   r.assetPolicy={tag,items:normalized}
+  delete r.smartIssue
   refreshProject(s,r)
 }
 
@@ -83,6 +115,7 @@ function settings(s,target,value){
   need(data(value)&&Object.keys(value).length===3)
   const {field,before,next}=value
   need(member(defaults,field)&&Object.hasOwn(value,'before')&&Object.hasOwn(value,'next'))
+  if(field==='smartInstall')need(global&&typeof next==='boolean','Active ou désactive le mode intelligent dans les réglages généraux.',403)
   need(next===null||(field==='method'?member(methods,next):field==='cleanupHours'?
     Number.isSafeInteger(next)&&next>=0&&next<=8760:typeof next==='boolean'))
   if(!global&&next!==null){
@@ -103,6 +136,10 @@ function settings(s,target,value){
   else r.install72[field]=next
   if(!Object.keys(r.install72).length)delete r.install72
   if(global&&field==='deleteZip'&&next!==null)s.prefs.keepZip=!next
+  if(field==='smartInstall'&&next===false){
+    delete s.pending73
+    for(const row of s.repos)delete row.smartIssue
+  }
 }
 
 // L’identifiant d’appareil et l’empreinte de la publication restent dans le relais.
@@ -112,7 +149,7 @@ export const mobileRequests=s=>(s.installRequests||[]).map(({id,target,kind,tag,
   ({target,kind,tag,at,...(!started?{cancelId:id}:{})}))
 
 function matches(s,r,c){
-  if(!trusted(s,r)||typeOf(r)!=='mod')return false
+  if(!trusted(s,r)||typeOf(r)!=='mod'||r.browserExtension72||r.repoTypeConflict)return false
   if(c.kind!=='install')return true
   const p=r.releases.find(p=>p.id===c.release)
   return !r.downloadRecycled&&approvedCopy(s,r)&&r.installState.approvedMethod===c.method&&r.downloaded===c.tag&&
@@ -142,6 +179,11 @@ export function retentionPoll(s,b){
   return (s.retention72||[]).filter(c=>eligibleJob(s,c.target)).map(({id,target,value})=>({id,target,value}))
 }
 export function reconcile(s,now,devices){
+  if(s.pending73)for(const key of Object.keys(s.pending73)){
+    const r=source(s,key)
+    if(!r||r.repoTypeManual||r.repoTypeConflict||r.browserExtension72||!s.prefs.install72?.smartInstall||
+        !['unknown','mod'].includes(typeOf(r)))delete s.pending73[key]
+  }
   if(s.retention72?.length)s.retention72=s.retention72.filter(c=>c.at+week>now&&eligibleJob(s,c.target)&&
     (!devices||c.device==='pc'||devices.some(d=>d.id===c.device)))
   if(s.installRequests?.length)s.installRequests=s.installRequests.filter(c=>{
@@ -151,10 +193,17 @@ export function reconcile(s,now,devices){
     return valid
   })
   if(s.commands.some(c=>c.auto72))s.commands=s.commands.filter(c=>{
-    if(!c.auto72||c.sent)return true
+    if(!c.auto72||c.sent&&!c.smart73)return true
     const r=source(s,c.auto72)
     const p=r?.releases.find(p=>p.id===c.target)
-    return trusted(s,r)&&p&&p.fingerprint===c.fingerprint&&p.tag===c.autoTag&&autoAllowed(s,r,p)
+    if(!trusted(s,r)||!p||p.fingerprint!==c.fingerprint||p.tag!==c.autoTag)return false
+    if(!c.smart73)return autoAllowed(s,r,p)
+    const policy=installOptions(s,r)
+    if(!policy.smartInstall||currentRelease(r,policy)!==p||!automaticFiles(s,r,p).some(a=>a.asset===c.asset&&a.file===c.file))return false
+    // Un PC éteint n'expire pas la dernière version validée. La révocation,
+    // le retrait et tout changement d'asset restent prioritaires.
+    if(!c.sent&&c.expires<now+86400000)c.expires=now+week
+    return true
   })
 }
 
@@ -172,7 +221,7 @@ export function installAction(s,{kind,target,value},device,now){
   const choice=data(value)?value.kind:value
   need(kind==='install-request'&&['install','verify','analyze','cancel'].includes(choice))
   const r=source(s,target)
-  need(trusted(s,r)&&typeOf(r)==='mod','Autorisation Windows nécessaire.',403)
+  need(trusted(s,r)&&typeOf(r)==='mod'&&!r.browserExtension72&&!r.repoTypeConflict,'Autorisation Windows nécessaire.',403)
   if(choice==='cancel'){
     const task=s.installRequests?.find(item=>item.target===target)
     need(data(value)&&Object.keys(value).length===2&&task&&task.id===value.id&&!task.started&&
@@ -214,12 +263,13 @@ export function installationReport(db,{target,value:v,request},now){
   if(v.state==='verified'||v.state==='declared')need(v.tag,'Version requise pour confirmer l’installation.')
   need(v.method==null||member(methods,v.method))
   need(v.approvedMethod==null||simpleMethods.includes(v.approvedMethod))
-  if(typeOf(r)!=='mod')need(v.approvedMethod==null&&!['plugins','scripts','mods','multi'].includes(v.method),
+  if(Object.hasOwn(v,'smartEligible'))need(typeof v.smartEligible==='boolean')
+  if(typeOf(r)!=='mod'||r.browserExtension72||r.repoTypeConflict)need(!v.smartEligible&&v.approvedMethod==null&&!['plugins','scripts','mods','multi'].includes(v.method),
     'Cette destination est réservée aux mods.',403)
   need(v.confidence==null||['low','medium','high'].includes(v.confidence))
   need(v.reason==null||member(reasons,v.reason))
   for(const field of counts)if(v[field]!=null)need(Number.isSafeInteger(v[field])&&v[field]>=0&&
-    v[field]<=(field==='progress'?100:field==='bytes'?Number.MAX_SAFE_INTEGER:1000000))
+    v[field]<=(field==='progress'?100:['bytes','backupBytes'].includes(field)?Number.MAX_SAFE_INTEGER:1000000))
   const current=r.installState||{}
   if(request!=null){
     if(db.installDone?.includes(request))return {ok:true}
@@ -233,11 +283,15 @@ export function installationReport(db,{target,value:v,request},now){
     }
   }
   const next={...v}
-  for(const k of ['approvedMethod','method','confidence','backups','bytes'])if(!Object.hasOwn(next,k)&&current[k]!=null)next[k]=current[k]
+  for(const k of ['approvedMethod','method','confidence','backups','bytes','backupBytes'])if(!Object.hasOwn(next,k)&&current[k]!=null)next[k]=current[k]
   if(typeOf(r)!=='mod'||['changed','manual','reinstall','partial','probable','ambiguous'].includes(v.state)||v.reason==='root'||['script','manual','download'].includes(next.method))
     next.approvedMethod=null
   const previous=r.local
   if(['verified','restored','declared'].includes(v.state)&&v.tag){
+    // Une reconnaissance d'installation préexistante ne date pas la copie.
+    if(v.state==='verified'&&current.state==='installing'&&current.tag===v.tag)
+      r.lastInstalledAt=now
+    if(r.smartIssue?.tag===v.tag)delete r.smartIssue
     r.local=v.tag
     if(v.state==='declared')r.localOrigin='manual'
     else {r.localOrigin='files';r.verifiedTag=v.tag;r.verifiedAt=now}
@@ -253,8 +307,9 @@ export function installationReport(db,{target,value:v,request},now){
     const text=installLabels[next.state]+' · '+r.name+(v.tag?' '+v.tag:'')
     activity(s,text,['conflict','error','changed'].includes(v.state)?'warning':'box',now)
     const policy=installOptions(s,r)
-    const grouped=policy.finalOnly&&v.state==='ready'&&policy.autoInstall&&approvedCopy(s,r)&&
-      s.jobs.some(j=>j.id===r.downloadedJob&&j.autoInstall72)
+    const grouped=policy.finalOnly&&v.state==='ready'&&v.tag===r.downloaded&&
+      s.jobs.some(j=>j.id===r.downloadedJob&&j.autoInstall72&&
+        (j.smart73?policy.smartInstall&&v.smartEligible===true:policy.autoInstall&&approvedCopy(s,r)))
     if(notifiable.includes(v.state)&&!grouped&&!r.mute&&policy.notify){
       const release=r.releases.find(p=>p.tag===v.tag&&!p.withdrawn)?.id||null
       alert(s,release,text,now,'installation',undefined,{source:r.id,stage:v.state,reason:v.reason,
@@ -271,23 +326,79 @@ function autoAllowed(s,r,p){
   return prefs.autoDownload&&(!preview(p)||prefs.allowBeta&&r.followBeta!==false)&&
     !p.labOnly&&!p.missing&&!p.withdrawn&&p.tag!==r.ignore&&selectedAssets(r,p).length>0
 }
-// Uniquement lors de la détection. Jamais à l’import, au changement de préférence
-// ou à la relecture d’une publication. Le PC revalide l’asset avant transfert.
-export function scheduleDownload(s,r,fresh,now){
-  if(!trusted(s,r)||!fresh.length||!installOptions(s,r).autoDownload)return
+const currentRelease=(r,prefs)=>r.releases.find(p=>!p.labOnly&&!p.missing&&!p.withdrawn&&p.tag!==r.ignore&&
+  (!preview(p)||prefs.allowBeta&&r.followBeta!==false))
+function automaticFiles(s,r,p){
+  if(versionBlock(r,p))return []
+  const files=smartSelection(r,p)
+  return (r.zipOnly??s.prefs.zipOnly)&&files.some(a=>isArchive(a.file))?[]:files
+}
+export function smartAsset(s,r){
   const prefs=installOptions(s,r)
-  const p=r.releases.find(p=>!p.labOnly&&!p.missing&&!p.withdrawn&&p.tag!==r.ignore&&
-    (!preview(p)||prefs.allowBeta&&r.followBeta!==false))
+  if(!prefs.smartInstall||r.assetPolicy)return
+  const p=currentRelease(r,prefs)
+  if(filesFor(p).length<2)return
+  const [file]=automaticFiles(s,r,p)
+  if(file)return {tag:p.tag,file:file.file,asset:file.asset}
+}
+function blocked(s,r,p,reason,now){
+  if(r.smartIssue?.release===p.id&&r.smartIssue.reason===reason)return
+  r.smartIssue={release:p.id,tag:p.tag,reason,at:now}
+  const message='Installation à vérifier · '+r.name+' '+p.tag
+  activity(s,message,'warning',now)
+  if(!r.mute&&installOptions(s,r).notify)
+    alert(s,p.id,message,now,'installation',undefined,{source:r.id,stage:'manual',reason,tag:p.tag})
+}
+// Seul un ajout explicite postérieur à l’activation ou une nouvelle publication
+// ouvre une attente. Aucun rattrapage des imports ou du catalogue antérieur.
+export function newSource73(s,r){
+  if(s.prefs.install72?.smartInstall===true)(s.pending73??={})[r.id]={added:true}
+}
+export function resumeSmart(s,r,now){
+  const pending=s.pending73?.[r.id]
+  if(!pending)return
+  const release=currentRelease(r,installOptions(s,r))
+  if(pending.added&&!r.releases.length)return
+  if(pending.added&&release)Object.assign(pending,{added:false,id:release.id,tag:release.tag,fingerprint:release.fingerprint})
+  if(!release||release.id!==pending.id||release.tag!==pending.tag||release.fingerprint!==pending.fingerprint||
+     !s.prefs.install72?.smartInstall||!r.active||r.browserExtension72||r.repoTypeConflict||r.repoTypeManual||
+     !['mod','unknown'].includes(typeOf(r))){
+    delete s.pending73[r.id]
+    return
+  }
+  if(typeOf(r)!=='mod'||!trusted(s,r))return
+  delete s.pending73[r.id]
+  if(installOptions(s,r).smartInstall)scheduleDownload(s,r,[release],now)
+}
+export function scheduleDownload(s,r,fresh,now){
+  if(!r.active||!fresh.length)return
+  const prefs=installOptions(s,r)
+  const p=currentRelease(r,prefs)
   if(!p||!fresh.includes(p))return
+  if(s.prefs.install72?.smartInstall===true&&typeOf(r)==='unknown'&&!r.repoTypeConflict&&
+      !r.repoTypeManual&&!r.browserExtension72&&trusted(s,r)){
+    ;(s.pending73??={})[r.id]={id:p.id,tag:p.tag,fingerprint:p.fingerprint}
+    return
+  }
+  if(!trusted(s,r)||!prefs.autoDownload&&!prefs.smartInstall)return
   s.commands=s.commands.filter(c=>c.auto72!==r.id||c.sent)
-  if(!autoAllowed(s,r,p)){
+  delete r.smartIssue
+  const smart=prefs.smartInstall&&(!(r.zipOnly??s.prefs.zipOnly)||!filesFor(p).some(a=>isArchive(a.file)))
+  const reason=smart&&versionBlock(r,p)
+  if(reason)return blocked(s,r,p,reason,now)
+  const chosen=smart?automaticFiles(s,r,p):selectedAssets(r,p)
+  if(smart&&!chosen.length)return blocked(s,r,p,filesFor(p).length?'assets':'unavailable',now)
+  if(!smart&&!autoAllowed(s,r,p)){
     if(r.assetPolicy)activity(s,'Fichiers requis à vérifier · '+r.name+' '+p.tag,'warning',now)
     return
   }
-  const chosen=selectedAssets(r,p)
-  if(s.commands.length+chosen.length>50||chosen.some(a=>!can(s,'download',p.id,false,a.asset))||
+  if(s.commands.length+chosen.length>50){
+    if(smart)blocked(s,r,p,'queue',now)
+    return
+  }
+  if(chosen.some(a=>!can(s,'download',p.id,false,a.asset))||
     s.commands.some(c=>c.target===p.id&&c.kind==='download'))return
   for(const a of chosen)s.commands.push({id:id(),kind:'download',target:p.id,asset:a.asset,file:a.file,device:'pc',
-    auto72:r.id,autoTag:p.tag,fingerprint:p.fingerprint,expires:now+week})
+    auto72:r.id,autoTag:p.tag,fingerprint:p.fingerprint,expires:now+week,...(smart?{smart73:true}:{})})
   activity(s,'Téléchargement automatique demandé · '+r.name+' '+p.tag,'download',now)
 }

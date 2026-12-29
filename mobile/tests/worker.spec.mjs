@@ -24,7 +24,7 @@ test('Distribution • le site public et le Worker excluent les outils, tests et
     .filter(path=>!path.split('/').includes('node_modules'))
     .map(path=>path.replace(/^([.][.]\/)+/,''))
   assert.deepEqual(sources.sort(),[
-    'connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','install72.mjs','public/install72.js','notes71.mjs',
+    'advisor73.mjs','connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','install72.mjs','public/install72.js','notes71.mjs',
     'notifications71.mjs','parallel.mjs','public/assets.js','public/versions.js','summary72.mjs','token-watch.mjs','worker.mjs'
   ].sort())
   const sample=JSON.parse(readFileSync('demos/sample.json','utf8'))
@@ -51,6 +51,33 @@ async function isolatedWorker(t,network,bindings={},fixture=''){
   const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
   return {mf,origin,call,sign,pc}
 }
+
+test('Conseil IA • PC authentifié uniquement et cache SQLite sans seconde inférence',async t=>{
+  const fixture=String.raw`
+    const base=PrivateRelay.prototype.update
+    let runs=0
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async()=>{
+        if(++runs!==1)throw Error('Inférence imprévue')
+        return {response:{plan:[{id:0,target:'scripts',reason:'guide'}]}}
+      }}
+      return base.call(this,fn)
+    }`
+  const {call,sign,pc}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});',{},fixture)
+  const pin=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',pin)).headers.get('set-cookie').split(';')[0]
+  const request={op:'advice73',value:{groups:[{id:0,structure:'nested',kind:'lua'}],signals:['scripts']}}
+  assert.equal((await call('pc',sign(request),cookie)).status,403)
+  assert.ok((await call('action',sign({kind:'advice73',value:request.value}),cookie)).status>=400)
+  assert.deepEqual(await (await pc({...request,value:{...request.value,path:'forbidden'}})).json(),
+    {available:false,advisoryOnly:true,reason:'invalid'})
+  for(let i=0;i<2;i++)assert.deepEqual(await (await pc(request)).json(),
+    {available:true,advisoryOnly:true,plan:[{id:0,target:'scripts',reason:'guide'}]})
+  const s=await (await call('state',null,cookie)).json()
+  assert.equal(s.advisor73,undefined)
+  assert.equal(s.notices.length,0)
+  assert.equal(s.commands.length,0)
+})
 
 test('Worker SQLite local • demande d’installation préautorisée et confirmation du PC',async t=>{
   const {call,sign,pc}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});')

@@ -1,6 +1,7 @@
 import {approvedCopy,installOptions,installCandidate,status72,methods,reasons,installLabels,guideRelease,
-  typeOf,repoTypes,assetRoles,resolvedRoles} from './install72.js'
-import {filesFor} from './assets.js'
+  typeOf,repoTypes,assetRoles,resolvedRoles,smartSelection,versionBlock} from './install72.js'
+import {filesFor,isArchive} from './assets.js'
+import {preview} from './versions.js'
 import {translationOptions} from './translation-view.js'
 import {escape as e,group,panel,btn,empty,short,clock} from './ui.js'
 import {icon,avatar} from './art.js'
@@ -12,7 +13,13 @@ const flags={
   deleteZip:'Supprimer le ZIP après extraction',notify:'Notifications d’installation',
   finalOnly:'Une seule confirmation après installation automatique'
 }
-const warnings=['error','conflict','changed','manual','reinstall','ambiguous','partial']
+const warnings=['error','conflict','changed','manual','reinstall','ambiguous','partial','probable']
+function issue(s,r){
+  const flag=r.smartIssue
+  if(!flag||!installOptions(s,r).smartInstall)return
+  if(!r.releases.some(p=>p.id===flag.release&&p.tag===flag.tag&&!p.missing&&!p.withdrawn&&p.tag!==r.ignore))return
+  return reasons[flag.reason]
+}
 const timing={0:'Jamais',24:'Après 24 h',48:'Après 48 h',168:'Après 7 jours'}
 export const delayLabel=n=>timing[n]||'Après '+n+' h'
 const list=(choices,current)=>choices.map(([value,name])=>'<option value="'+e(value)+'"'+
@@ -42,6 +49,9 @@ export function assetEditor(r,p){
 const waiting=(s,r)=>s.installRequests?.find(c=>c.target===r.id)
 const summary=(s,r)=>{
   const c=waiting(s,r),stage=status72(r)
+  if(issue(s,r))return 'Installation à vérifier'
+  if(s.commands?.some(cmd=>cmd.smart73&&cmd.auto72===r.id))
+    return s.pc?'Téléchargement en attente':'En attente du PC'
   if(c&&!['installing','game'].includes(stage)){
     const name={verify:'Vérification',analyze:'Analyse du guide',install:'Installation'}[c.kind]
     return name+(s.pc?' en attente':' · PC hors ligne')
@@ -50,7 +60,7 @@ const summary=(s,r)=>{
   return installLabels[stage]+(stage==='installing'&&r.installState.progress!=null?' · '+r.installState.progress+' %':'')
 }
 export function installLink(s,r,compact=false){
-  const warning=warnings.includes(status72(r))
+  const warning=warnings.includes(status72(r))||issue(s,r)
   if(typeOf(r)==='watch')return ''
   const head=compact?(typeOf(r)==='mod'?'Installation':'Transferts et fichiers'):r.name
   const badge=compact?icon(warning?'warning':'box'):avatar(r)
@@ -58,11 +68,44 @@ export function installLink(s,r,compact=false){
     e(typeOf(r)==='mod'?summary(s,r):repoTypes[typeOf(r)])+'</span></span>'+icon('right',17),'row installLink'+(warning&&typeOf(r)==='mod'?' attention':''),'',r.id)
 }
 export function installationQueue(s){
-  const rows=s.repos.filter(r=>r.active&&typeOf(r)==='mod'&&(waiting(s,r)||r.installState&&!['none','verified','restored','declared'].includes(status72(r))))
-  const rank=r=>waiting(s,r)?0:warnings.includes(status72(r))?1:2
+  const rows=s.repos.filter(r=>r.active&&typeOf(r)==='mod'&&(waiting(s,r)||issue(s,r)||r.installState&&!['none','verified','restored','declared'].includes(status72(r))))
+  const rank=r=>waiting(s,r)?0:warnings.includes(status72(r))||issue(s,r)?1:2
   return rows.length?group('Installations',panel(rows.sort((a,b)=>rank(a)-rank(b)).map(r=>installLink(s,r)).join(''))):''
 }
 const field=(label,value)=>'<div class="row"><span class="grow">'+label+'</span><strong>'+e(value)+'</strong></div>'
+const disclosure=(name,body)=>'<details class="plan73"><summary>'+name+'</summary>'+body+'</details>'
+const advanced=(s,r)=>s.prefs.install72?.smartInstall?
+  disclosure('Réglages avancés',options(s,r)):options(s,r)
+function automation(s,r,data){
+  const policy=installOptions(s,r)
+  const target=r.releases.find(p=>!p.missing&&!p.withdrawn&&!p.labOnly&&p.tag!==r.ignore&&
+    (!preview(p)||policy.allowBeta&&r.followBeta!==false))
+  const chosen=smartSelection(r,target)
+  const verified=!!r.local&&r.local===r.verifiedTag
+  const method=data.method||data.approvedMethod
+  const specific=['plugins','scripts','mods','custom','multi'].includes(method)
+  const blocked=r.browserExtension72?'Protection des extensions de navigateur.':
+    r.repoTypeConflict?'Types de projet contradictoires.':
+    r.approved===false||r.downloadOnly?'La source doit être vérifiée par Windows.':
+    ['manual','script','download'].includes(policy.method)?'La méthode choisie exige une intervention.':
+    !target?'Aucune publication compatible.':
+    (r.zipOnly??s.prefs.zipOnly)&&filesFor(target).some(a=>isArchive(a.file))?'La conservation sans extraction est activée.':
+    reasons[versionBlock(r,target)]||issue(s,r)||(!chosen.length?'Fichiers à vérifier dans la publication.':
+      data.smartEligible===false||warnings.includes(status72(r))||data.conflicts?
+        reasons[data.reason]||'Vérifie le plan sur Windows.':'')
+  const available=!blocked&&data.smartEligible===true&&data.tag===target?.tag
+  const enabled=policy.smartInstall
+  const mode=blocked?'Indisponible':available?'Disponible':'À vérifier par le PC'
+  const last=r.lastInstalledAt?short(r.lastInstalledAt)+' à '+clock(r.lastInstalledAt):'Non renseignée'
+  const version=r.local?String(r.local)+(verified?' · vérifiée':' · déclarée'):'Non détectée'
+  const rows=field('Installation automatique',mode)+
+    field('Mode intelligent',enabled?blocked?'En attente':'Activé':'Désactivé')+
+    field('Version installée',version)+field('Destination détectée',specific?methods[method]:'À déterminer')+
+    field('Méthode',specific?'Copie contrôlée':methods[method]||'Analyse par le PC')+
+    field('Dernière installation réussie',last)
+  return group('Automatisation',panel(rows)+
+    (blocked?'<p class="muted installHelp attention">'+e(blocked)+'</p>':''))
+}
 const action=(kind,id,mark,name,cls='row')=>btn(kind,icon(mark,19)+e(name),cls,'',id)
 function cleanupSelect(r,current,global){
   const choices=Object.entries(timing)
@@ -108,11 +151,12 @@ function options(s,r){
       '<p class="muted installHelp">'+note+' Nettoyage automatique désactivé.</p>')
   }
   const guard=r?.browserExtension72?'Ce dépôt a été identifié comme extension. Installation et nettoyage automatiques désactivés.':
+    policy.smartInstall?'Le mode intelligent prend en charge les mises à jour éligibles et impose une sauvegarde, la préservation des configurations et l’attente de fermeture du jeu.':
     r&&!canInstall?'Valide la méthode sur Windows avant toute installation automatique.':
     'Seules les copies validées sur Windows peuvent être automatisées. Les scripts restent manuels.'
-  return group('Méthode',panel(select('method','Destination')+rows('autoDownload')+(r?.browserExtension72?'':rows('autoInstall'))+rows('allowBeta'))+
+  return group('Méthode',panel(select('method','Destination')+(policy.smartInstall?'':rows('autoDownload')+(r?.browserExtension72?'':rows('autoInstall')))+rows('allowBeta'))+
     '<p class="muted installHelp">'+guard+' Les chemins personnalisés restent sur ton PC.</p>')+
-    group('Protection des fichiers',panel(rows('deferGame','preserveConfig','backup','keepOld'))+
+    group('Protection des fichiers',panel(policy.smartInstall?rows('keepOld'):rows('deferGame','preserveConfig','backup','keepOld'))+
       '<p class="muted installHelp">Un conflit ou un changement du guide suspend l’installation. Le dernier point de secours est obligatoire. Sans préservation des réglages, un changement de configuration exige une comparaison sur le PC.</p>')+
     group('Après le transfert',panel(rows('openFolder','deleteZip','notify','finalOnly')+
       (r?.browserExtension72?'':cleanupSelect(r,r?raw.cleanupHours:policy.cleanupHours,inherited.cleanupHours)))+
@@ -129,10 +173,10 @@ export function installSheet(s,id,offline){
   const p=guideRelease(r)
   const pending=waiting(s,r)
   const stage=status72(r)
-  const color=warnings.includes(stage)?' attention':''
+  const color=warnings.includes(stage)||issue(s,r)?' attention':''
   const confidence={low:'Faible',medium:'Moyenne',high:'Élevée'}[data.confidence]
-  const canRequest=typeOf(r)==='mod'&&r.approved!==false&&!r.downloadOnly
-  const help=!canRequest?'Autorise ce dépôt dans Windows pour y vérifier les fichiers.':
+  const canRequest=typeOf(r)==='mod'&&r.approved!==false&&!r.downloadOnly&&!r.browserExtension72&&!r.repoTypeConflict
+  const help=!canRequest?'Les opérations sur les fichiers sont bloquées pour ce dépôt.':
     pending?'Demande du '+short(pending.at)+' à '+clock(pending.at)+(s.pc?'':' · reprise à la reconnexion du PC'):''
   const version=stage==='declared'?r.local:data.tag||r.downloaded||r.tag
   const header='<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong>'+
@@ -153,21 +197,26 @@ export function installSheet(s,id,offline){
   const detail=panel(
     (data.method?field('Méthode suggérée',methods[data.method]):'')+
     (confidence?field('Confiance',confidence):'')+
-    field('Autorisation Windows',methods[data.approvedMethod]||'À valider')+
+    (!installOptions(s,r).smartInstall?field('Autorisation Windows',methods[data.approvedMethod]||'À valider'):'')+
     (p?action('detail',p.id,'repo',guide?'Notes complètes et texte original':'Consulter les notes et instructions'):'')+
     (run?action('installAnalyze',id,'refresh','Analyser le guide')+action('installVerify',id,'shield','Vérifier les fichiers'):''))
-  const saved=data.backups!=null||data.bytes!=null?group('Sauvegardes sur le PC',panel(
+  const saved=data.backups!=null||data.backupBytes!=null?group('Sauvegardes sur le PC',panel(
     (data.backups!=null?field('Copies disponibles',String(data.backups)):'')+
-    (data.bytes!=null?field('Espace occupé',(data.bytes/1048576).toLocaleString('fr-FR',{maximumFractionDigits:2})+' Mo'):'')
+    (data.backupBytes!=null?field('Espace occupé',(data.backupBytes/1048576).toLocaleString('fr-FR',{maximumFractionDigits:2})+' Mo'):'')
   )):''
   const cancel=pending?.cancelId&&stage!=='installing'?action('cancelInstall',id,'cross','Annuler la demande','row red'):''
   const counters=[['added','Fichiers à ajouter'],['replaced','À remplacer'],['unchanged','Inchangés'],
     ['preserved','Configurations conservées'],['conflicts','Conflits']].filter(([key])=>data[key]!=null)
-  const plan=counters.length?group('Plan proposé par le PC',panel(counters.map(([k,label])=>field(label,String(data[k]))).join(''))):''
+  const inputs=smartSelection(r,p)
+  const plan=disclosure('Voir le plan d’installation',
+    (p?panel(field('Version',p.tag)+inputs.map(a=>field('Fichier',a.file)).join('')):'')+
+    (counters.length?group('Plan proposé par le PC',panel(counters.map(([k,label])=>field(label,String(data[k]))).join(''))):
+      '<p class="muted installHelp">Le détail des fichiers sera disponible après analyse sur Windows.</p>')+
+    group('Guide et vérification',detail+guide)+saved)
   if(typeOf(r)!=='mod')return ['Transferts et fichiers',header+
     (data.state&&data.reason!=='rules'?panel(field('État',installLabels[data.state])+
       (data.reason&&reasons[data.reason]?'<p class="row">'+e(reasons[data.reason])+'</p>':'')):'')+
     options(s,r)+saved+action('repoInfo',id,'repo','Fiche du dépôt')]
-  return ['Installation',header+status+cancel+install+plan+group('Guide et vérification',detail+guide)+saved+options(s,r)+
+  return ['Installation',header+status+cancel+install+automation(s,r,data)+plan+advanced(s,r)+
     action('repoInfo',id,'repo','Fiche du dépôt')]
 }

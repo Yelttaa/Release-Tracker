@@ -2,7 +2,7 @@
 // Une extraction vérifiée prouve le téléchargement, jamais l’installation.
 import {find,need,hours} from './domain.mjs'
 import {versions,counts,statistics,timeline,preview} from './public/versions.js'
-import {requests} from './install72.mjs'
+import {requests,smartAsset} from './install72.mjs'
 import {declareExtraction} from './public/install72.js'
 
 export function downloaded(s,j,automatic=false){
@@ -15,7 +15,7 @@ export function downloaded(s,j,automatic=false){
     downloadedJob:j.id,downloadRecycled:!!j.recycled,
     dateSource:j.completedAt?'journal':'relay'})
   const r=source.r
-  if(automatic&&j.extracted&&!j.zipOnly&&declareExtraction(s,r)){
+  if(automatic&&j.extracted&&!j.zipOnly&&!j.smart73&&declareExtraction(s,r)){
     r.local=r.downloaded;r.localOrigin='policy'
   }
 }
@@ -29,11 +29,13 @@ export function desktop(s){
     commands:s.commands.map(({target,kind,file})=>({target,kind,file})),installRequests:requests(s),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       repoType:r.repoType||'unknown',repoTypeManual:!!r.repoTypeManual,assetPolicy:r.assetPolicy,translationPrefs:r.translationPrefs,
+      repoTypeConflict:r.repoTypeConflict,lastInstalledAt:r.lastInstalledAt,smartAsset:smartAsset(s,r),smartIssue:r.smartIssue,
       browserExtension72:!!r.browserExtension72||r.repoType==='extension',
       install72:r.install72,installState:r.installState,downloadOnly:r.downloadOnly,extracted:r.extracted,downloadRecycled:r.downloadRecycled,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
       releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,prerelease:preview(p),missing:!!p.missing,labOnly:!!p.labOnly,
+        ambiguousAssets:p.ambiguousAssets,
         aiState:p.aiState,aiKind:p.aiKind,aiAfter:p.aiAfter,aiPosition:p.aiPosition,
         read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
         detail:p.detail,aiRevision:p.aiRevision,aiStatus:p.aiStatus,notes:p.withdrawn?'Publication retirée.':(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,900)}))})),

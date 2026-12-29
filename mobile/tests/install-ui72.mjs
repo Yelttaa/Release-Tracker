@@ -1,4 +1,4 @@
-// Base de démonstration en mémoire, PWA sans fenêtre, aucun accès au profil de l’utilisateur.
+// Base de démonstration en mémoire, aucun accès au profil de l’utilisateur.
 import {webkit} from 'playwright'
 import {once} from 'node:events'
 import {mkdir} from 'node:fs/promises'
@@ -6,8 +6,11 @@ import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {local} from '../demos/dev.mjs'
 
-await mkdir('.local',{recursive:true})
-const browser=await webkit.launch({headless:true})
+const visible=process.env.RT_VISIBLE_73==='1'
+const folder=visible?'.local/travail73':'.local'
+await mkdir(folder,{recursive:true})
+const host=visible?await webkit.launchServer({headless:false,host:'127.0.0.1'}):null
+const browser=host?await webkit.connect(host.wsEndpoint(),{slowMo:180}):await webkit.launch({headless:true})
 const server=local({hot:false}).listen(0,'127.0.0.1')
 await once(server,'listening')
 const origin='http://127.0.0.1:'+server.address().port
@@ -44,9 +47,25 @@ try{
       }).map(el=>el.className||el.dataset.option)
     })
     assert.deepEqual(issues,[],name)
-    await page.screenshot({path:'.local/iphone72-'+name+'.png'})
+    if(visible)await page.waitForTimeout(800)
+    await page.screenshot({path:folder+'/iphone72-'+name+'.png'})
   }
   await page.goto(origin+'/#settings')
+  if(host)console.log('WebKit local prêt',host.process().pid)
+  const smart=page.getByRole('switch',{name:'Installation intelligente automatique des mods'})
+  await smart.waitFor()
+  assert.equal(await smart.getAttribute('aria-checked'),'false')
+  page.once('dialog',dialog=>dialog.dismiss())
+  await smart.tap()
+  assert.equal((await desktop()).prefs.install72?.smartInstall,undefined)
+  page.once('dialog',dialog=>dialog.accept())
+  await smart.tap()
+  await page.locator('[data-action=smartInstall][aria-checked=true]').waitFor()
+  assert.equal((await desktop()).prefs.install72.smartInstall,true)
+  await inspect('smart73')
+  await smart.tap()
+  await page.locator('[data-action=smartInstall][aria-checked=false]').waitFor()
+  assert.equal((await desktop()).prefs.install72.smartInstall,false)
   await tap('installation','global')
   await inspect('reglages')
   await change('autoDownload','true')
@@ -56,6 +75,8 @@ try{
   await tap('repoInfo','r0')
   await tap('installation','r0')
   await inspect('fiche')
+  await page.getByText('Voir le plan d’installation',{exact:true}).tap()
+  await inspect('plan73')
   await page.locator('.installGuide').filter({hasText:'Fermez la version précédente'}).waitFor()
   assert.equal(await page.locator('[data-action=policy]').count(),0)
   await change('method','plugins')
@@ -109,6 +130,7 @@ try{
   assert.equal((await desktop()).jobs[0].cleanupAt,0)
   await tap('installation','r3')
   await inspect('conflit')
+  await page.getByText('Voir le plan d’installation',{exact:true}).tap()
   assert.match(await page.locator('.installGuide').innerText(),/Conservez votre dossier de cartes/)
   assert.equal(await page.locator('[data-action=installRequest]').count(),0)
   assert.ok(await page.locator('[data-option=method] option[value=custom]').isDisabled())
@@ -141,4 +163,4 @@ try{
   await inspect('paysage')
   assert.deepEqual(errors,[])
   console.log('WebKit • préférences héritées, conflits, demande hors ligne, installation simulée et synchronisation Qt')
-}finally{server.close();await browser.close()}
+}finally{server.close();await browser.close();await host?.close()}

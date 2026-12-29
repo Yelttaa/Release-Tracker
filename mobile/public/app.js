@@ -135,6 +135,7 @@ function readOnly(){
   for(const control of document.querySelectorAll('select[data-option],select[data-repo-type],[data-action=installVerify],[data-action=installAnalyze],[data-action=installRequest],[data-action=cancelInstall],[data-action=roles],form[data-form=roles] button,form[data-form=delay] button'))control.disabled=offline
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
+    if(name==='smartInstall'){control.disabled=offline;continue}
     if(['star','follow','followBeta','policy','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert'].includes(name)&&
       (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
     if(!name||['keepFolder','delayFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
@@ -227,12 +228,12 @@ function render(animated=false){
     const content=$('#sheet-body')
     if(content&&lastSheet!==html){
       const offset=dlg.scrollTop
-      const expanded=content.querySelector('details')?.open
+      const expanded=[...content.querySelectorAll('details')].map(el=>el.open)
       const selected=new Set([...content.querySelectorAll('input[name=asset]:checked')].map(el=>el.value))
       const hadChoices=!!content.querySelector('input[name=asset]')
       content.innerHTML=html
       if(hadChoices)for(const el of content.querySelectorAll('input[name=asset]'))el.checked=selected.has(el.value)
-      if(expanded&&content.querySelector('details'))content.querySelector('details').open=true
+      content.querySelectorAll('details').forEach((el,i)=>{if(expanded[i])el.open=true})
       lastSheet=html
       dlg.scrollTop=offset
     }
@@ -628,6 +629,12 @@ document.addEventListener('click',async ev=>{
   if(k==='installation'){
     $('#notice')?.remove()
     return show('installation',id)
+  }
+  if(k==='smartInstall'){
+    const before=state.prefs.install72?.smartInstall??null
+    const next=before!==true
+    if(next&&!confirm('Activer l’installation intelligente pour les prochaines versions des mods reconnus ? Windows téléchargera et installera uniquement les mises à jour dont le plan est validé. Tout doute exigera ton intervention.'))return
+    return act('install-pref','global',{field:'smartInstall',before,next})
   }
   if(['installRequest','installVerify','installAnalyze'].includes(k)){
     const r=state.repos.find(r=>r.id===id)

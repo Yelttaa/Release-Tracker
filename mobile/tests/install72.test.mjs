@@ -7,7 +7,7 @@ import {installOptions} from '../public/install72.js'
 import {sheet,transfers,settings} from '../public/pages.js'
 import {relay} from '../demos/relay.mjs'
 import {inferType} from '../install72.mjs'
-import {declareExtraction} from '../public/install72.js'
+import {declareExtraction,smartSelection} from '../public/install72.js'
 
 const now=Date.now()-40000
 const release=(id,change={})=>({id,tag_name:'v'+id,body:'Exemple de plugin pour LMB',published_at:new Date(now+id*1000).toISOString(),
@@ -481,5 +481,271 @@ test('Perte de la preuve locale après changement de racine ou de fichiers',()=>
     t.report(event)
     assert.equal(t.r.verifiedTag,null)
     assert.equal(t.r.local,null)
+  }
+})
+
+const smart=(t,b={})=>t.poll({smart73:true,trust71:true,...b})
+const enable=t=>t.pref('smartInstall',true,null,'global')
+const packed=(...names)=>release(2,{assets:names.map((name,i)=>({name,id:200+i,size:256}))})
+test('Mode intelligent • activation globale explicite, révision, aucune reprise historique',()=>{
+  const t=make()
+  const baseline=smart(t)
+  assert.equal(baseline.smartInstall,false)
+  assert.equal(installOptions(t.s,t.r).smartInstall,false)
+  assert.throws(()=>t.pref('smartInstall',true))
+  assert.throws(()=>t.pref('smartInstall',1,null,'global'))
+  assert.throws(()=>t.pref('smartInstall',null,null,'global'))
+  enable(t)
+  assert.equal(t.pc('desktop').prefs.install72.smartInstall,true)
+  assert.notEqual(smart(t).reconcile,baseline.reconcile)
+  assert.equal(smart(t).command,null)
+  t.merge([release(1)])
+  assert.equal(smart(t).command,null)
+  assert.throws(()=>t.pref('smartInstall',false,null,'global'),/synchronise/)
+  t.pc('desktop-action',{kind:'install-pref',target:'global',value:{field:'smartInstall',before:true,next:false}})
+  assert.equal(t.call('state',{}).prefs.install72.smartInstall,false)
+  assert.match(settings(t.call('state',{})),/Installation intelligente automatique des mods/)
+  t.merge([release(2),release(1)])
+  assert.equal(smart(t).command,null)
+})
+test('Mode intelligent • reprise PC hors ligne, dernière version seule, garde-fous et preuve de copie',()=>{
+  const t=make()
+  enable(t)
+  t.s.prefs.installAfter=true
+  for(const field of ['backup','preserveConfig','deferGame'])t.pref(field,false)
+  t.advance(100000)
+  const p=packed('atelier.zip')
+  t.merge([p,release(1)])
+  t.merge([p,release(1)])
+  assert.equal(t.s.commands.length,1)
+  assert.equal(t.poll().command,null)
+  const newRelease=release(3,{assets:[{name:'atelier.zip',id:301,size:256}]})
+  t.merge([newRelease,p,release(1)])
+  t.advance(9*86400000)
+  const {command:c}=smart(t)
+  assert.equal(c.tag,'v3')
+  assert.equal(c.auto72,true)
+  assert.equal(smart(t).command.id,c.id)
+  for(const field of ['smartInstall','autoInstall','autoDownload','backup','preserveConfig','deferGame'])
+    assert.equal(c.install72[field],true,field)
+  const done={id:c.id,state:'done',seq:1,bytes:256,speed:0,verified:true,extracted:true,removed:true,count:1}
+  smart(t,{ack:c.id,accepted:true,reports:[done]})
+  assert.equal(t.r.downloaded,'v3')
+  assert.equal(t.r.local,null)
+  assert.equal(t.s.jobs.length,1)
+  t.report({state:'ready',method:'plugins',smartEligible:true,tag:'v3',added:3})
+  assert.ok(!t.s.notices.some(n=>n.type==='installation'||n.type==='transfer'))
+  t.report({state:'installing',method:'plugins',tag:'v3',smartEligible:true})
+  const final={state:'verified',method:'plugins',tag:'v3',smartEligible:true,backups:1,backupBytes:2097152,bytes:4194304}
+  t.report(final)
+  const at=t.r.lastInstalledAt
+  assert.ok(at)
+  t.advance(100000)
+  t.report(final)
+  assert.equal(t.s.notices.filter(n=>n.type==='installation').length,1)
+  for(const view of [t.call('state',{}),t.pc('desktop')]){
+    const r=view.repos[0]
+    assert.equal(r.installState.smartEligible,true)
+    assert.equal(r.local,'v3')
+    assert.equal(r.lastInstalledAt,at)
+    assert.equal(r.installState.backupBytes,2097152)
+  }
+  const body=sheet(t.call('state',{}),'installation',t.r.id,false)[1]
+  for(const label of ['Voir le plan d’installation','Destination détectée','Disponible','Activé','2 Mo','v3 · vérifiée'])
+    assert.ok(body.includes(label),label)
+  assert.doesNotMatch(body,/4 Mo/)
+})
+test('Mode intelligent • annulation en cas de changement avant transmission',()=>{
+  for(const reason of ['off','legacy','beta','asset','newer','stop','manual','script','zipOnly','source','trust','missing','ignore']){
+    const t=make()
+    enable(t)
+    const p=packed('atelier.zip')
+    if(reason==='beta')p.prerelease=true
+    t.merge([p,release(1)])
+    if(reason==='off')t.pref('smartInstall',false,true,'global')
+    if(reason==='legacy'){assert.equal(t.poll().command,null);continue}
+    if(reason==='asset')t.merge([packed('nouveau.zip'),release(1)])
+    if(reason==='newer')t.merge([release(3,{assets:[]}),p,release(1)])
+    if(reason==='stop')t.mobile('follow',false)
+    if(['manual','script'].includes(reason))t.pref('method',reason)
+    if(reason==='zipOnly')t.mobile('change',{field:'zipOnly',before:null,next:true})
+    if(reason==='source')t.mobile('change',{field:'repoType',before:'mod',next:'tools'})
+    if(reason==='trust')smart(t,{sources:[]})
+    if(reason==='missing')t.merge([release(1)])
+    if(reason==='ignore')t.mobile('ignore',null,'gh-2')
+    assert.equal(smart(t).command,null,reason)
+  }
+})
+test('Mode intelligent • pas de variante implicite ni de fichiers de configuration isolés',()=>{
+  for(const names of [['atelier-win.zip','atelier-x64.zip'],['atelier.zip','atelier-addon.zip'],
+    ['atelier.zip','addon.7z'],['atelier.7z','atelier.rar'],['atelier.zip','ATELIER.zip'],
+    ['atelier.dll','atelier.json'],['atelier.txt'],['atelier.xml'],['atelier.ini'],['setup.exe']]){
+    const t=make()
+    enable(t)
+    t.merge([packed(...names),release(1)])
+    t.merge([packed(...names),release(1)])
+    assert.equal(smart(t).command,null)
+    assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
+    assert.equal(t.s.notices.filter(n=>n.type==='installation').length,1)
+    assert.match(presentation(t.s,t.s.notices.find(n=>n.type==='installation')).body,/manuelle/)
+  }
+  for(const ext of ['zip','7z','rar','asi','lua','luau','dll','pak']){
+    const t=make()
+    enable(t)
+    t.merge([packed('atelier.'+ext),release(1)])
+    assert.equal(smart(t).command.file,'atelier.'+ext)
+  }
+})
+test('Mode intelligent • projets distincts, même publication et nom exact, jamais le premier par défaut',()=>{
+  const t=make()
+  enable(t)
+  t.merge([packed('nuage.zip','Atelier-v2.zip'),release(1)])
+  const chosen={file:'Atelier-v2.zip',tag:'v2',asset:201}
+  assert.deepEqual(t.pc('desktop').repos[0].smartAsset,chosen)
+  assert.equal(smart(t).command.asset,201)
+  const p=t.r.releases[0]
+  t.mobile('asset-policy',{tag:p.tag,items:[{file:'nuage.zip',role:'primary'},{file:'Atelier-v2.zip',role:'variant'}]})
+  assert.deepEqual(smartSelection(t.r,p).map(a=>a.file),['nuage.zip'])
+  assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
+})
+test('Mode intelligent • les archives de développement ne sont ni installées ni confondues avec un complément',()=>{
+  for(const [main,extra] of [['A-1.0.zip','A-1.0-source.zip'],['A-v8.zip','A-v8-build-assets.zip'],
+                            ['A-1.0.zip','A-1.0-sources.7z'],['A-1.0.zip','A-1.0-src.zip']]){
+    const t=make()
+    enable(t)
+    const entry=packed(extra,main)
+    entry.tag_name=main.includes('1.0')?'v1.0':'v8'
+    t.merge([entry,release(1)])
+    assert.equal(t.pc('desktop').repos[0].smartAsset.file,main)
+    assert.equal(smart(t).command.file,main)
+    assert.equal(t.r.releases[0].archives.length,2)
+    assert.deepEqual(smartSelection(t.r,{...t.r.releases[0],archives:null,file:extra}),[])
+  }
+})
+test('Mode intelligent • projets frères, citation et version uniques obligatoires, preuve stable sans les notes SQLite',()=>{
+  const first='Autre-Projet-1.3.zip',second='Mon-Projet-2.3.zip'
+  for(const [tag,note,file] of [
+    ['v2.3','Download '+second+'.',second],['v1.3','Installer '+first+' puis '+first,first],
+    ['v2.3',first],['v1.3',second],['v1.3',''],['v1.3',first+' et '+second],['v1.3','alt-'+first],
+    ['v1.3',first+'.exe'],['v1.3.1',first]
+  ]){
+    const t=make()
+    enable(t)
+    const entry={...packed(first,second),body:note,tag_name:tag}
+    t.merge([entry,release(1)])
+    const p=t.r.releases[0]
+    p.original=''
+    p.notes=[['Installation',first]]
+    assert.equal(smart(t).command?.file,file,note)
+    assert.equal(t.pc('desktop').repos[0].smartAsset?.file,file)
+    t.merge([{...entry,body:'Sans citation.'},release(1)])
+    assert.equal(p.citedAsset,undefined)
+    assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
+  }
+  for(const sibling of ['Autre-Projet-2.3.zip','Mon-Projet-1.3.zip','Mon-Projet-Lite-1.3.zip']){
+    const t=make()
+    enable(t)
+    t.merge([{...packed(sibling,second),body:second,tag_name:'v2.3'},release(1)])
+    assert.equal(smart(t).command,null)
+  }
+})
+test('Classification PC • choix manuel conservé, protection permanente du navigateur et schéma fermé',()=>{
+  const t=make()
+  const body={target:t.r.id,repoType:'extension',tag:'v1'}
+  assert.throws(()=>t.mobile('classify73',body))
+  assert.throws(()=>t.pc('classify73',{...body,tag:'v0'}))
+  assert.throws(()=>t.pc('classify73',{...body,repoType:'__proto__'}))
+  t.mobile('change',{field:'repoType',before:'mod',next:'mod'})
+  enable(t)
+  t.pc('classify73',body)
+  assert.equal(t.r.repoType,'mod')
+  assert.equal(t.r.browserExtension72,true)
+  assert.equal(installOptions(t.s,t.r).smartInstall,false)
+  assert.throws(()=>t.request('verify'))
+  t.merge([release(2),release(1)])
+  assert.equal(smart(t).command,null)
+  assert.equal(installOptions(t.s,t.r).cleanupHours,0)
+  for(const value of [{smartEligible:true},{smartEligible:'oui'},{backupBytes:-1},{files:['privé']},{path:'local'}])
+    assert.throws(()=>t.report({state:'ready',...value}))
+  const v=make()
+  enable(v)
+  v.merge([release(2,{body:'Plugin LMB, Chrome extension'}),release(1)])
+  assert.equal(v.r.browserExtension72,true)
+  assert.equal(smart(v).command,null)
+})
+test('Mode intelligent • origine authentifiée et révocation avant un envoi du PC',()=>{
+  const t=make()
+  enable(t)
+  t.pc('desktop-action',{kind:'add',value:'https://github.com/demo/nebuleuse'})
+  t.mobile('add','https://github.com/demo/nuage')
+  const first=smart(t,{sources:[t.source]})
+  assert.equal(first.sources.find(r=>r.repo==='demo/nebuleuse').addedOnPC,true)
+  const mobile=first.sources.find(r=>r.repo==='demo/nuage')
+  assert.equal(mobile.addedBy,first.paired[0])
+  assert.equal(mobile.addedOnPC,undefined)
+  const sources=[t.source,{repo:mobile.repo,smartTrusted73:true,bootstrap:[release(3)]}]
+  smart(t,{sources})
+  const r=t.s.repos.find(r=>r.slug==='nuage')
+  mergeFeed(t.s,r,[release(4),release(3)],now+15000)
+  assert.equal(t.s.commands.length,1)
+  t.mobile('logout')
+  assert.equal(smart(t,{sources}).command,null)
+  assert.equal(r.approved,false)
+  assert.equal(t.s.commands.length,0)
+})
+test('Mode intelligent • premier ajout après activation, source épinglée et type confirmé avant transfert',()=>{
+  for(const origin of ['mobile','pc']){
+    const t=make()
+    enable(t)
+    const repo='demo/nuage'
+    if(origin==='mobile')t.mobile('add','https://github.com/'+repo)
+    else t.pc('desktop-action',{kind:'add',value:'https://github.com/'+repo})
+    const target=t.s.repos[0].id
+    const sources=[t.source,{repo,smartTrusted73:origin==='mobile',bootstrap:[release(4,{body:'Nouveautés.'})]}]
+    assert.equal(smart(t).command,null)
+    assert.equal(smart(t,{sources}).command,null)
+    assert.equal(t.call('state',{}).pending73,undefined)
+    assert.equal(t.pc('desktop').pending73,undefined)
+    t.pc('classify73',{target,repoType:'mod',tag:'v4'})
+    const transfer=smart(t,{sources}).command
+    assert.equal(transfer.tag,'v4')
+    assert.equal(transfer.repo,repo)
+    assert.equal(transfer.install72.smartInstall,true)
+    t.pc('classify73',{target,repoType:'mod',tag:'v4'})
+    assert.equal(smart(t).command.id,transfer.id)
+    assert.equal(t.s.commands.length,1)
+    assert.equal(t.s.notices.length,0)
+  }
+})
+test('Mode intelligent • activation différée, révocation, retrait et absence de transfert rétroactif',()=>{
+  for(const cause of ['before','off','ignore','type','revoke','mutated']){
+    const t=make()
+    if(cause!=='before')enable(t)
+    t.mobile('add','https://github.com/demo/nuage')
+    const r=t.s.repos[0]
+    const sources=[t.source,{repo:'demo/nuage',smartTrusted73:true,bootstrap:[release(4,{body:''})]}]
+    assert.equal(smart(t,{sources}).command,null)
+    if(cause==='before')enable(t)
+    if(cause==='off'){t.pref('smartInstall',false,true,'global');t.pref('smartInstall',true,false,'global')}
+    if(cause==='ignore')t.mobile('ignore',null,'gh-4')
+    if(cause==='type')t.pc('classify73',{target:r.id,repoType:'extension',tag:'v4'})
+    if(cause==='mutated')mergeFeed(t.s,r,[release(4,{body:'',assets:[{name:'variante.zip',size:200,id:7}]})],now+10000)
+    if(cause==='revoke')t.mobile('logout')
+    else t.pc('classify73',{target:r.id,repoType:'mod',tag:'v4'})
+    assert.equal(smart(t,{sources}).command,null,cause)
+  }
+})
+test('Mode intelligent • aucune régression de version, aucun tag doublé, logiciel incompatible',()=>{
+  for(const cause of ['older','duplicate','software','beforeSend']){
+    const t=make()
+    enable(t)
+    if(cause==='older')t.report({state:'verified',tag:'v3'})
+    if(cause==='software')t.mobile('change',{field:'repoType',before:'mod',next:'mod'})
+    t.merge([release(2,{tag_name:cause==='duplicate'?'v1':'v2'}),release(1)])
+    if(cause==='software')t.pc('classify73',{target:t.r.id,repoType:'windows',tag:'v2'})
+    if(cause==='beforeSend')t.report({state:'verified',tag:'v3'})
+    assert.equal(smart(t).command,null,cause)
+    if(['older','duplicate'].includes(cause))assert.equal(t.r.smartIssue.reason,cause)
+    assert.equal(t.r.lastInstalledAt,undefined)
   }
 })

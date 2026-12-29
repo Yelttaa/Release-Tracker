@@ -1,7 +1,7 @@
 // Vocabulaire fermé partagé par la PWA et le relais. Une méthode n’est jamais
 // un chemin. Seul Windows connaît la racine, les règles et les fichiers.
-import {preview} from './versions.js'
-import {filesFor} from './assets.js'
+import {compare,preview} from './versions.js'
+import {filesFor,isArchive} from './assets.js'
 
 export const repoTypes={
   unknown:'À confirmer',mod:'Mod LMB',extension:'Extension de navigateur',windows:'Logiciel Windows',
@@ -54,6 +54,66 @@ export function selectedAssets(r,p){
   return ['required','primary'].flatMap(role=>roles.filter(a=>a.role===role))
 }
 
+// Les notes ne peuvent pas ajouter de fichier. Elles servent seulement
+// d'indice entre les noms fournis par GitHub et déjà contrôlés par le relais.
+export function citedAsset(files,original){
+  if(files.length<2||!original)return
+  const text=original.toLowerCase()
+  let cited
+  for(const a of files){
+    const name=a.file.toLowerCase()
+    for(let i=text.indexOf(name);i>=0;i=text.indexOf(name,i+name.length)){
+      const end=i+name.length
+      if(i&&/[\w.+-]/.test(text[i-1])||/[\w+-]/.test(text[end]||'')||/^\.\w/.test(text.slice(end,end+2)))continue
+      if(cited)return // Plusieurs noms distincts dans les notes.
+      cited=a.asset
+      break
+    }
+  }
+  return cited
+}
+const development=file=>/(^|[-_. ])(sources?|source[-_. ]?code|src|build[-_. ]?assets|sdk|symbols|debug|installer|setup|linux|macos)(?:[-_. ]|$)/i.test(file)
+// Un lot explicitement choisi reste indivisible. Les suffixes de compilations
+// et les sources sont exclus, sans hiérarchiser des variantes d'usage.
+export function smartSelection(r,p){
+  if(!p||p.ambiguousAssets||p.missing||p.withdrawn||p.labOnly)return []
+  const files=filesFor(p).filter(a=>!development(a.file))
+  const payload=a=>!development(a.file)&&(isArchive(a.file)||/\.(asi|dll|lua|luau|pak)$/i.test(a.file))
+  if(r.assetPolicy){
+    const chosen=selectedAssets(r,p)
+    return chosen.length&&payload(chosen.at(-1))&&chosen.every(a=>!development(a.file))?chosen:[]
+  }
+  if(files.length<2)return files.filter(payload)
+  if(!files.every(a=>isArchive(a.file)))return []
+  const canonical=name=>name.toLowerCase().replace(/[-_. ]+/g,'')
+  const repo=canonical(r.slug||'')
+  const version=/[-_. ]v?(\d+(?:\.\d+)*(?:[-_.]?(?:alpha|beta|rc)\d*)?)$/
+  const stems=files.map(a=>a.file.slice(0,a.file.lastIndexOf('.')).toLowerCase())
+  const names=stems.map(stem=>canonical(stem.replace(version,'')))
+  if(new Set(names).size!==names.length||names.some(n=>!n||names.some(other=>other!==n&&other.includes(n))))return []
+  // Les compléments et variantes partagent souvent une publication sans
+  // reprendre le nom du projet. Dans ce cas, demander un choix explicite.
+  if(files.some(a=>/(^|[-_. ])(addon|patch|fix|optional|required|dependencies|dependency|config|data|assets|resources|textures|plus|dlc|lite|full|legacy|manual|setup|installer|portable|debug|x64|x86|arm64|win(?:dows)?|linux|mac)(?:[-_. ]|$)/i.test(a.file)))return []
+  const tags=stems.map(stem=>version.exec(stem)?.[1])
+  const tag=p.tag.toLowerCase().replace(/^v(?=\d)/,'')
+  const idx=repo.length>=3?names.indexOf(repo):-1
+  if(tags.every(Boolean)){
+    // Deux projets peuvent partager la même liste de fichiers. Ne jamais se
+    // baser sur la version seule ni sur des notes traduites ou régénérées.
+    const hit=tags.indexOf(tag)
+    if(hit<0||new Set(tags).size!==tags.length||idx>=0&&idx!==hit)return []
+    const cited=p.citedAsset??citedAsset(filesFor(p),p.original)
+    return cited===files[hit].asset?[files[hit]]:[]
+  }
+  if(idx>=0&&tags[idx]&&tags[idx]!==tag)return []
+  return idx<0?[]:[files[idx]]
+}
+export function versionBlock(r,p){
+  if(!p)return
+  if(r.releases.some(v=>v.id!==p.id&&!v.labOnly&&!v.withdrawn&&!v.missing&&v.tag===p.tag))return 'duplicate'
+  if(compare(r.local,p.tag)>0)return 'older'
+}
+
 export const methods={
   auto:'Automatique · Analyse intelligente',mods:'mods',plugins:'bin\\plugins',scripts:'bin\\scripts',
   custom:'Dossier personnalisé',multi:'Plusieurs destinations',script:'Installation assistée par script',
@@ -62,7 +122,7 @@ export const methods={
 export const defaults={
   method:'auto',autoDownload:false,autoInstall:false,allowBeta:false,preserveConfig:true,
   backup:true,openFolder:true,deleteZip:true,keepOld:true,notify:true,deferGame:true,
-  cleanupHours:48,finalOnly:true
+  cleanupHours:48,finalOnly:true,smartInstall:false
 }
 export const installLabels={
   none:'Non installé',downloaded:'Téléchargé',extracted:'Extrait',ready:'Prêt à installer',
@@ -87,6 +147,9 @@ export const reasons={
   integrity:'Le contrôle d’intégrité a échoué.',interrupted:'Installation interrompue. Vérifie la récupération sur le PC.',
   error:'Consulte le journal sur le PC.',restored:'La restauration a été confirmée par Windows.',
   unsupported:'Cette méthode nécessite une intervention manuelle.',ambiguous:'Plusieurs méthodes sont possibles.',
+  assets:'Vérifie le choix des fichiers de cette publication.',queue:'La file de téléchargement est pleine.',
+  duplicate:'Plusieurs publications portent cette version. Vérifie la fiche sur le PC.',
+  older:'La version installée est plus récente que celle de cette publication.',
   changed:'Vérifie les changements sur le PC.',network:'Connexion interrompue.',
   verified:'Fichiers contrôlés par Windows.',pending:'Une opération est déjà en cours.',
   path:'Vérifie les chemins autorisés sur ton PC.',rules:'Les règles de copie sont à vérifier sur ton PC.',
@@ -98,7 +161,10 @@ export const reasons={
 export const simpleMethods=['mods','plugins','scripts','custom','multi']
 export function installOptions(s,r){
   const value={...defaults,deleteZip:!s.prefs.keepZip,...s.prefs.install72,...r?.install72}
-  if(r?.browserExtension72){
+  value.smartInstall=s.prefs.install72?.smartInstall===true&&(!r||
+    r.active&&!r.downloadOnly&&!r.browserExtension72&&!r.repoTypeConflict&&typeOf(r)==='mod'&&
+    (s.live?r.approved===true:r.approved!==false)&&!['manual','script','download'].includes(value.method))
+  if(r?.browserExtension72||r?.repoTypeConflict){
     value.autoInstall=false
     value.cleanupHours=0
   }
@@ -113,13 +179,14 @@ export function installOptions(s,r){
 export const managed=r=>!!(r.installState||r.install72?.method||r.install72?.autoInstall)
 export function declareExtraction(s,r){
   // Les options de transfert seules n’annulent pas les déclarations de la V7.1.
-  return !['watch','extension'].includes(typeOf(r))&&!managed(r)&&(r.installAfter??s.prefs.installAfter)
+  return !s.prefs.install72?.smartInstall&&!r.browserExtension72&&!['watch','extension'].includes(typeOf(r))&&
+    !managed(r)&&(r.installAfter??s.prefs.installAfter)
 }
 export const guideRelease=r=>r?.releases.find(p=>p.tag===(r.installState?.tag||r.downloaded||r.tag)&&!p.withdrawn)
 export function approvedCopy(s,r){
   const {method}=installOptions(s,r)
   const approved=r.installState?.approvedMethod
-  return typeOf(r)==='mod'&&!r.browserExtension72&&r.active&&r.approved!==false&&!r.downloadOnly&&simpleMethods.includes(approved)&&
+  return typeOf(r)==='mod'&&!r.browserExtension72&&!r.repoTypeConflict&&r.active&&r.approved!==false&&!r.downloadOnly&&simpleMethods.includes(approved)&&
     !r.installState.conflicts&&
     (method==='auto'||method===approved)&&!['manual','changed','error','conflict','reinstall','ambiguous','partial','probable'].includes(r.installState.state)
 }

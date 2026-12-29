@@ -25,7 +25,7 @@ export function presentation(s,n){
   const lines=[]
   const expiry=/^expiry-(30|7|1|0)$/.exec(type)
   if(type==='installation'){
-    const mark={verified:'✅',ready:'📦',manual:'🛠️',changed:'⚠️',conflict:'⚠️',game:'🎮',error:'❌',restored:'↩️',reinstall:'⚠️',partial:'⚠️'}
+    const mark={verified:'✅',ready:'📦',manual:'🛠️',changed:'⚠️',conflict:'⚠️',game:'🎮',error:'❌',restored:'↩️',reinstall:'⚠️',partial:'⚠️',ambiguous:'⚠️'}
     const next=version(n.tag),old=version(n.before)
     title=(mark[n.stage]||'📦')+' '+(name||'Installation')
     lines.push(n.stage==='verified'?'Installation vérifiée sur ton PC':
@@ -37,7 +37,7 @@ export function presentation(s,n){
       if(n.stage==='verified'&&n.reason==='reload')lines.push(reasons.reload)
       if(n.stage==='changed'&&methods[n.previousMethod]&&methods[n.method]&&n.previousMethod!==n.method)
         lines.push(methods[n.previousMethod]+' → '+methods[n.method])
-      else if(['manual','conflict','changed','error','reinstall','partial'].includes(n.stage))
+      else if(['manual','conflict','changed','error','reinstall','partial','ambiguous'].includes(n.stage))
         lines.push(reasons[n.reason]||'Une intervention sur ton PC est nécessaire.')
     }
   }else if(expiry){
