@@ -276,22 +276,6 @@ def confirmation(url,size,count,removed,downloaded):
     return "\n".join(lines)
 
 
-def use_verified(rt,operation,source,path,tag,digest,proof,**kwargs):
-    """Reuse the existing installation checks after ZIP cleanup, only on explicit request."""
-    if not proof:return operation(source,path,tag,digest,**kwargs)
-    if fingerprint(path)!=proof:raise Unsafe("Le dossier extrait a été modifié")
-    with tempfile.TemporaryDirectory(prefix="RT-verification-") as work:
-        candidate=Path(work)/"copie.zip"
-        files=[f for f in path.rglob("*") if f.is_file()]
-        free_space(Path(work),sum(f.stat().st_size for f in files))
-        with zipfile.ZipFile(candidate,"x") as archive:
-            for file in files:
-                safe_path(file)
-                archive.write(file,file.relative_to(path).as_posix())
-        if fingerprint(path)!=proof:raise Unsafe("Contenu modifié pendant la comparaison")
-        return operation(source,candidate,tag,rt.file_hash(candidate),**kwargs)
-
-
 def retire(rt,url,target,tick):
     """Move intact, owned versions out of this repository, never delete personal data."""
     name,tag=identify(url)

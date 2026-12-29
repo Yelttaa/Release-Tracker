@@ -294,24 +294,10 @@ dialog .status:before{inset:0}
 .asset-size{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap;font-size:13px}
 .asset-state{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--sub)}
 .asset-state .row{font-size:13px;color:var(--a);width:auto}
-.installState{color:var(--a);background:color-mix(in srgb,var(--a) 10%,#0d1416);padding:16px;border-radius:20px;overflow-wrap:anywhere}
-.installState strong{display:flex;align-items:center;gap:10px}
-.installState p{font-size:14px;line-height:1.45;margin-top:8px;color:#c1d5d0}
-.installState.attention{background:#2b231a;color:#ffc886}
-.installState.attention p{color:#e0caaa}
-.installLink.attention .sub,.installLink.attention>svg:first-child{color:#ffc886}
-.installHelp{margin:10px 5px 0}
-.installNow{padding-block:12px;overflow-wrap:anywhere}
-.installOption{padding:10px 0;gap:8px}
-.installOption select{flex:0 0 8.6em;min-height:44px}
-.installOption.method select{flex-basis:100%}
-.installOption select:disabled{opacity:.55}
-.installOption option{color:#f3f6fa;background:#202529}
-.installOption option:disabled{color:#9ba4ae}
-.installGuide{padding:0 6px}
-.installHelp.attention{color:#ffc886}
-.plan73{margin-block:14px;min-width:0}
-.plan73>summary{cursor:pointer;min-height:48px;color:var(--a);font-weight:600;line-height:1.35;
-  padding:14px 16px;background:color-mix(in srgb,var(--a) 9%,#101418);border-radius:16px;overflow-wrap:anywhere}
-.plan73[open]>summary{margin-bottom:12px}
-.plan73>summary:focus-visible{outline:2px solid var(--a);outline-offset:3px}
+.hint{margin:10px 5px 0;line-height:1.45;overflow-wrap:anywhere}
+.preference{padding:10px 0;gap:8px}
+.preference select{flex:0 0 8.6em;min-height:44px}
+.preference.full select{flex-basis:100%}
+.preference select:disabled{opacity:.55}
+.preference option{color:#f3f6fa;background:#202529}
+.preference option:disabled{color:#9ba4ae}

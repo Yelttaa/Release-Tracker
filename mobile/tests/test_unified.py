@@ -26,12 +26,18 @@ class OldVersions(unittest.TestCase):
         self.job["state"]="cancelled"
         self.assertFalse(m.recover(self.catalog,{},[self.job])[self.repo]["downloaded"])
 
-    def test_version_read_only_in_explicit_location(self):
+    def test_only_saved_declaration_survives_without_inspecting_the_game(self):
         profile={"preferences":{"installations":{self.repo:str(self.root)}}}
         (self.root/"version.txt").write_text("1.0")
-        self.assertEqual(m.recover(self.catalog,profile,[])[self.repo]["installed"],"v1.0")
-        (self.root/"package.json").write_text('{"version":"2.0"}')
         self.assertIsNone(m.recover(self.catalog,profile,[])[self.repo]["installed"])
+        profile["preferences"]["installed"]={self.repo:[str(self.root),"v1.1"]}
+        self.assertEqual(m.recover(self.catalog,profile,[])[self.repo]["installed"],"v1.1")
+
+    def test_previous_direct_transfer_keeps_its_version_after_recycling(self):
+        job=dict(self.job,fileHash="a"*64,extracted=False,recycled=True)
+        record=m.recover(self.catalog,{},[job])[self.repo]
+        self.assertEqual(record["downloaded"],"v1.0")
+        self.assertIsNone(record["installed"])
 
     def test_conflicting_order_without_dates_is_not_guessed(self):
         url="https://github.com/demo/atlas/releases/download/v2.0/demo.zip"

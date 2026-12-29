@@ -122,8 +122,8 @@ class Assets(unittest.TestCase):
         with patch.object(windows,"windows_reader",return_value=None):
             j=self.transfer("Pack.rar",small_rar())
         self.assertTrue(j["retained"] and not j["extracted"])
-        self.assertTrue((self.agent.folder(j).parent/"atlas - v1.rar").is_file())
-        self.open.assert_called_once_with(str(self.agent.folder(j).parent))
+        self.assertTrue((self.agent.folder(j)/"Pack.rar").is_file())
+        self.open.assert_called_once_with(str(self.agent.folder(j)))
 
     def test_rar(self):
         if not windows_reader("rar"):self.skipTest("Lecteur RAR indisponible")
@@ -137,7 +137,8 @@ class Assets(unittest.TestCase):
         job=self.transfer("data."+fmt,payload)
         self.assertEqual(job["state"],"done")
         self.assertTrue(job["removed"] and job["extracted"])
-        self.assertEqual((self.agent.folder(job)/"file.txt").read_bytes(),b"Test")
+        self.assertEqual((self.agent.folder(job)/"wrapper"/"file.txt").read_bytes(),b"Test")
+        self.assertFalse((self.agent.folder(job)/"file.txt").exists())
         self.assertTrue(self.agent.valid_folder(job))
         self.open.assert_called_once_with(str(self.agent.folder(job)))
 

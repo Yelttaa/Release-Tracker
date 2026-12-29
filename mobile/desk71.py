@@ -1,4 +1,4 @@
-"""Adaptateur Qt V7.1. La démonstration reste strictement locale."""
+"""Interface Qt Unified. La démonstration reste strictement locale."""
 import datetime as dt
 import json
 import re
@@ -15,7 +15,7 @@ import Receiver as rt
 from desktop65 import Window, application, scroll, compact, size_text
 from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QCheckBox
-from art65 import choose_item, ComboBox as QComboBox
+from art65 import ComboBox as QComboBox
 from PySide6.QtCore import QTimer, Qt
 
 
@@ -37,9 +37,6 @@ class Demo:
     def load(self):
         return self.call("desktop")
 
-    def mod_action(self,op,repo_id="",**params):
-        from modservice72 import action
-        return action(self,op,repo_id,**params)
 
     def change(self,**params):
         return self.call("action",dict(params,stamp=int(time.time()*1000),nonce=str(uuid.uuid4())))
@@ -88,38 +85,29 @@ def presentation(data):
 
 
 from dashboard71 import Dashboard
-from modui72 import Installations
+from suivi73 import Suivi
 import translation72
 
 
-class Unified(Dashboard,Window):
+class Unified(Suivi,Dashboard,Window):
     unified=True
-    page_titles=Window.page_titles+["Installations"]
-    page_icons=Window.page_icons+["folder"]
-    page_descriptions=Window.page_descriptions+["Méthodes, fichiers et interventions sur ce PC"]
-    page_order=(0,1,2,3,9,4,5,6,7,8)
-
-    def extra_page(self,page):
-        if page==9:self.mods.page()
-
-    def fit_page(self):
-        super().fit_page()
-        if self.page==9:self.mods.fit()
-        elif self.page==8 and self.settings_page==2:self.mods.fit_settings()
+    page_descriptions=list(Window.page_descriptions)
+    page_descriptions[6]="Préférences et historique de Release Tracker"
 
     def __init__(self,client,stop=None,requests=None):
         self.client=client
-        self.mods=Installations(self)
         self.file_preview=client.preview
         self.version=updater71.display_version()
         self.environment="Démo liée" if client.preview else "V"+self.version
         self.details=None
         self.detail_key=None
+        self.detail_dirty=False
         self.translation_views={}
         self.translation_limits={}
         self.transfers={}
         self.recycled_ids=set()
         self.data={}
+        self.publications={}
         self.last_sync=0
         self.error=False
         self.busy=False
@@ -171,10 +159,18 @@ class Unified(Dashboard,Window):
             self.sync_timer.setInterval(3500 if self.detail_key or self.translation_views else 10000 if self.client.idle else 4000)
         recycled={j["id"] for j in data.get("jobs",[]) if self.is_recycled(j)}
         cleanup_changed=self.recycled_ids!=recycled
-        if data==self.data and not cleanup_changed:return
+        if data==self.data and not cleanup_changed:
+            if self.detail_dirty:self.refresh_detail()
+            return
         self.recycled_ids=recycled
-        old_detail=next((x for x in self.data.get("repos",[]) if x["id"]==self.detail_key),None)
-        smart_changed=self.mods.smart()!=self.mods.smart(data)
+        if self.detail_key:
+            def detail_state(snapshot):
+                repo=next((x for x in snapshot["repos"] if x["id"]==self.detail_key),None)
+                ids={p["id"] for p in repo["releases"]} if repo else set()
+                jobs=[(j["id"],j["state"]) for j in snapshot["jobs"] if j["release"] in ids]
+                queue=[c for c in snapshot.get("commands",[]) if c["target"] in ids]
+                return repo,jobs,queue
+            self.detail_dirty|=cleanup_changed or detail_state(data)!=detail_state(self.data)
         self.data=data
         accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
         if self.accent!=accent:
@@ -186,27 +182,30 @@ class Unified(Dashboard,Window):
         self.stamp=(data.get("last") or 0)//1000
         self.rows,self.alerts,self.read=presentation(data)
         self.map_jobs()
-        self.cfg.update({k:v for k,v in data.get("prefs",{}).items() if k in ("alerts","quiet","keepZip","installAfter","sync")})
+        self.cfg.update({k:v for k,v in data.get("prefs",{}).items() if k in ("alerts","quiet","keepZip","sync")})
         self.cfg["categories"]={r["repo"].lower():r["category"] for r in data["repos"] if r.get("category")}
         for r in data["repos"]:self.cfg.setdefault("aliases",{}).setdefault(r["repo"].lower(),r["name"])
-        if self.detail_key and self.details and self.details.isVisible():
-            updated=next((row for row in self.rows if row[3]["source"]["id"]==self.detail_key),None)
-            if updated and (updated[3]["source"]!=old_detail or cleanup_changed or smart_changed) and application().activeModalWidget()==self.details:
-                self.details.accept()
-                self.detail(updated)
+        if self.detail_dirty:self.refresh_detail()
         if self.page in (1,2):self.draw_table()
-        elif self.page==9:
-            self.mods.redraw()
-            self.mods.reload()
-        elif self.page==8 and self.settings_page==2 and smart_changed:self.mods.render_settings()
         elif self.page!=8 or self.settings_page==0:self.navigate(self.page)
         self.update_status()
+
+    def refresh_detail(self):
+        # Conserver une saisie en cours, même pendant une synchronisation.
+        if not self.details or application().activeModalWidget()!=self.details:return
+        updated=next((row for row in self.rows if row[3]["source"]["id"]==self.detail_key),None)
+        self.details.accept()
+        if updated:self.detail(updated)
 
     def update_status(self):
         super().update_status()
         state="Conflit à résoudre" if getattr(self.client,"conflict",None) else "Hors ligne" if self.error else "Synchronisation" if self.busy else "Connecté" if self.last_sync else "En attente"
         for label,value in zip(self.connections,[state,"Connecté" if self.data.get("pc") else "Déconnecté"]):
             label.setText(value)
+            color=self.accent if value=="Connecté" else DIM if value in ("En attente","Synchronisation") else COLORS["orange"]
+            if label.property("stateColor")!=color:
+                label.setProperty("stateColor",color)
+                label.setStyleSheet(f"color:{color};font-size:12px;font-weight:600;background:transparent;")
         if self.page==0:
             s=max(0,int((self.data.get("next") or 0)/1000-time.time()))
             self.clock.setText(f"{s//60} min {s%60:02d} s" if self.data else "—")
@@ -276,12 +275,16 @@ class Unified(Dashboard,Window):
         self.send(action("readAll"))
 
     def download_options(self,row):
-        return row[3].get("archives",[]) if row[2] and not row[3].get("failed") else []
+        r=row[3]["source"]
+        if not r["active"] or r.get("failed") or r.get("repoType")=="watch":return []
+        p=next((p for p in r["releases"] if p["tag"]==row[3].get("tag")),None)
+        return row[3].get("archives",[]) if p and self.eligible(p) else []
 
     def eligible(self,p,again=False):
-        if not p.get("file") or p.get("withdrawn"):return []
-        if any(r.get("repoType")=="watch" and any(v["id"]==p["id"] for v in r["releases"])
-               for r in self.data.get("repos",[])):return []
+        if not p.get("file") or p.get("withdrawn") or p.get("missing") or p.get("labOnly"):return []
+        owner=self.publications.get(p["id"],({},None))[0]
+        if (owner.get("repoType")=="watch" or owner.get("approved") is False
+            or owner.get("ignore") and owner["ignore"]==p.get("tag") or not owner.get("active",True)):return []
         result=[]
         for a in p.get("archives") or [p]:
             if any(c["kind"]=="download" and c["target"]==p["id"] and c.get("file",p["file"])==a["file"]
@@ -316,6 +319,7 @@ class Unified(Dashboard,Window):
             def update_selection():
                 confirm.setEnabled(0<sum(opt.isChecked() for opt in checks)<=50)
             for option in checks:option.toggled.connect(update_selection)
+            update_selection()
             v.addWidget(confirm)
             if not box.exec():return
             asset=[a["asset"] for a,opt in zip(choices,checks) if opt.isChecked()]
@@ -365,19 +369,31 @@ class Unified(Dashboard,Window):
         return label
 
     def customize(self,row):
+        from suivi73 import valid_text
         r=row[3]["source"]
         box,v=self.dialog("Personnaliser ce dépôt")
         alias=QLineEdit(self.alias(row[0]))
         category=QLineEdit(r.get("category") or "")
         for title,field,limit in (("Nom local sur le PC",alias,48),("Catégorie commune",category,40)):
             field.setMaxLength(limit)
+            field.setAccessibleName(title)
             v.addWidget(text(title,13,DIM))
             v.addWidget(field)
-        v.addWidget(button("Enregistrer",box.accept,"check","main"))
+        warning=text("Utilise des lettres, chiffres, espaces, points, tirets, + ou _.",12,COLORS["orange"],wrap=True)
+        warning.hide()
+        v.addWidget(warning)
+        def save():
+            if not valid_text(category.text()):
+                warning.show()
+                category.setFocus()
+                return
+            box.accept()
+        v.addWidget(button("Enregistrer",save,"check","main"))
         if box.exec():
             self.cfg.setdefault("aliases",{})[row[0].lower()]=alias.text().strip()
             self.save()
-            self.send(patch(r,"category",category.text().strip()))
+            if category.text().strip()!=(r.get("category") or ""):
+                self.send(patch(r,"category",category.text().strip()))
             self.navigate(self.page)
 
     def rules(self,row):
@@ -401,70 +417,21 @@ class Unified(Dashboard,Window):
                     self.client.authorize(r["repo"])
                     box.accept()
             v.addWidget(button("Autoriser ce dépôt sur le PC",allow,"shield"))
-        from inspect_ui71 import evidence_bar
-        v.addWidget(text(r["summary"]["status"]+"   ·   "+r["summary"].get("installation",""),14,self.accent,True))
-        self.mods.type_field(r,v)
-        if r.get("verifiedAt"):
-            proof=("Fichiers identifiés • "+r["verifiedTag"]) if r.get("verifiedTag") else "Contrôle sans preuve"
-            v.addWidget(text(proof+"   ·   "+timestamp(r["verifiedAt"]),12,DIM))
-        stamp={"extraction":"Dernière extraction","relay":"Confirmation du transfert"}.get(r.get("dateSource"),"Dernier téléchargement")
-        for title,val in (("Installée",r.get("local")),("Téléchargée",r.get("downloaded")),
-                          ("Dernière stable",r["summary"].get("stable")),("Dernière préversion",r["summary"].get("beta")),
-                          (stamp,timestamp(r.get("downloadedAt")))):
-            w,h=line(True)
-            h.addWidget(text(title,13,DIM),1)
-            label=text(val or "—",14,INK,True,elide=True)
-            label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
-            h.addWidget(label,2)
-            v.addWidget(w)
         def set_value(field,value):
             box.accept()
             self.send(patch(r,field,value))
-        def installed():
-            choices=[p["tag"] for p in r["releases"]]+[""]
-            if r.get("local") and r["local"] not in choices:choices.insert(0,r["local"])
-            value,ok=choose_item(box,"Version installée","Sélectionne ou saisis la version. Vide pour effacer.",choices,
-                                         choices.index(r["local"]) if r.get("local") else 0,True)
-            if ok:set_value("local",value.strip() or None)
-        def category():
-            value,ok=QInputDialog.getText(box,"Catégorie","Catégorie commune",text=r.get("category",""))
-            if ok:set_value("category",value.strip())
-        self.mods.detail_section(r,v)
-        evidence_bar(self,box,v,row,installed,lambda:set_value("local",r["downloaded"]))
-        bar,h=line(True)
-        h.addWidget(button("Modifier la version",installed,"repos"))
-        h.addWidget(button("Catégorie",category,"box"))
-        h.addWidget(button("Ignorer les préversions" if r.get("followBeta") else "Suivre les préversions",
-                           lambda:set_value("followBeta",not r.get("followBeta")),"update"))
-        v.addWidget(bar)
-        v.addWidget(button(translation72.TITLE,lambda:translation72.Preferences(self,r),"repos"))
-        policy=r.get("install72") or {}
-        if not (self.mods.smart() or r.get("browserExtension72") or r.get("repoType") in ("watch","extension")
-                or r.get("installState") or policy.get("method") or policy.get("autoInstall")):
-            select=QComboBox()
-            select.addItems(["Réglage global","Oui","Non"])
-            select.setCurrentIndex([None,True,False].index(r.get("installAfter")))
-            select.activated.connect(lambda i:set_value("installAfter",[None,True,False][i]))
-            bar,h=line(True)
-            h.addWidget(text("Marquer comme installée après extraction"),1);h.addWidget(select)
-            v.addWidget(bar)
-        mode=QComboBox()
-        mode.addItems(["Réglage global","Archive seule","Extraire"])
-        mode.setCurrentIndex([None,True,False].index(r.get("zipOnly")))
-        mode.activated.connect(lambda i:set_value("zipOnly",[None,True,False][i]))
-        bar,h=line(True)
-        h.addWidget(text("Après le téléchargement"),1);h.addWidget(mode)
-        v.addWidget(bar)
+        self.version_panel(row,box,v,set_value)
         body,items=line(False,10,(2,2,12,2))
         area=scroll(body)
-        area.setMinimumHeight(max(142,min(245,self.screen().availableGeometry().height()-558)))
+        area.setMinimumHeight(max(145,min(360,self.screen().availableGeometry().height()-440)))
         v.addWidget(area)
+        if not r["releases"]:items.addWidget(text("Aucune publication disponible.",13,DIM))
         for p in r["releases"]:
             card=Card(pad=13)
             bar,h=line(True)
             h.addWidget(text(p["tag"],15,INK,True,elide=True),1)
-            for label,flag in (("Vérifiée" if r.get("verifiedTag")==p["tag"] else "Déclarée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
-                    ("Dernière stable",r["summary"].get("stable")==p["tag"]),("Préversion",p.get("beta"))):
+            for label,flag in (("Installée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
+                               ("Préversion",p.get("beta"))):
                 if flag:h.addWidget(badge(label,self.accent))
             card.col.addWidget(bar)
             bar,h=line(True)
@@ -476,17 +443,19 @@ class Unified(Dashboard,Window):
                 if self.is_recycled(job):
                     h.addWidget(badge("Dossier mis à la Corbeille",DIM))
                     if self.eligible(p,True):h.addWidget(button("Télécharger à nouveau",lambda p=p:self.again(p),"down"))
-                else:
+                elif job.get("extracted") or job.get("verified") and (job.get("zipOnly") or job.get("fileOnly")):
                     h.addWidget(button("Dossier",lambda j=job:self.destination(j["id"]),"folder"))
-                    h.addWidget(button("",lambda p=p:self.again(p),"down"))
-                    h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
-            elif job and job["state"]=="error":
+                    if self.eligible(p,True):
+                        h.addWidget(button("",lambda p=p:self.again(p),"down"))
+                        h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
+            elif job and job["state"]=="error" and r.get("repoType")!="watch":
                 h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
             if h.count()>1 or self.screen().availableGeometry().width()<700:
                 h.addStretch()
                 card.col.addWidget(bar)
                 bar,h=line(True)
-            h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
+            if r.get("local")!=p["tag"]:
+                h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
             h.addWidget(button("Notes",lambda p=p:self.notes(p),"repos"))
             h.addWidget(button("Réactiver" if r.get("ignore")==p["tag"] else "Ignorer",
                        lambda p=p:set_value("ignore",None if r.get("ignore")==p["tag"] else p["tag"])))
@@ -501,6 +470,7 @@ class Unified(Dashboard,Window):
     def forget(self,box):
         if self.details is box:
             self.details=self.detail_key=None
+            self.detail_dirty=False
             if not self.client.preview:self.sync_timer.setInterval(10000 if self.client.idle else 4000)
 
     def note_view(self,box,p):
@@ -526,8 +496,7 @@ class Unified(Dashboard,Window):
 
     def repositories(self):
         super().repositories()
-        self.tree.horizontalHeaderItem(2).setText("Sur le PC")
-        from operations72 import TYPES
+        from suivi73 import TYPES
         from art65 import ComboBox
         selector=ComboBox()
         selector.setAccessibleName("Filtrer par type de dépôt")
@@ -541,10 +510,33 @@ class Unified(Dashboard,Window):
         selector.setSizeAdjustPolicy(ComboBox.AdjustToMinimumContentsLengthWithIcon)
         selector.setMinimumContentsLength(8)
         selector.setMaximumWidth(195)
-        self.search.parentWidget().layout().addWidget(selector)
+        bar=self.search.parentWidget().layout()
+        self.repo_filters=(bar.itemAt(bar.count()-2).widget(),selector)
+        self.search_hint=self.search.placeholderText()
+        bar.addWidget(selector)
         if self.page==1:
             from inspect_ui71 import review_all
-            self.search.parentWidget().layout().addWidget(self.toolbar_button(690,"Installations",lambda:review_all(self),"folder"))
+            bar.addWidget(self.toolbar_button(760,"Versions",lambda:review_all(self),"repos"))
+
+    def filter_category(self,value):
+        if self.repo_filters[0].currentIndex()==0:value="Toutes les catégories"
+        super().filter_category(value)
+
+    def fit_page(self):
+        super().fit_page()
+        if self.page not in (1,2) or not hasattr(self,"repo_filters"):return
+        from shiboken6 import isValid
+        category,kind=self.repo_filters
+        if not isValid(category) or not isValid(kind):return
+        tight=self.width()-self.sidebar.width()<800
+        self.search.setPlaceholderText("Rechercher" if tight else self.search_hint)
+        for field,title,label,width in ((category,"Toutes les catégories","Catégories",119),
+                                        (kind,"Tous les types","Types",93)):
+            blocked=field.blockSignals(True)
+            field.setItemText(0,label if tight else title)
+            field.setMaximumWidth(width if tight else 195)
+            field.setToolTip(title if not field.currentIndex() else field.currentText())
+            field.blockSignals(blocked)
 
     def again(self,p):
         if QMessageBox.question(self,"Nouvelle copie","Télécharger à nouveau sans remplacer les fichiers existants ?")==QMessageBox.Yes:
@@ -577,7 +569,7 @@ class Unified(Dashboard,Window):
         super().open_event(event)
 
     def map_jobs(self):
-        publications={p["id"]:(r,p) for r in self.data["repos"] for p in r["releases"]}
+        self.publications=publications={p["id"]:(r,p) for r in self.data["repos"] for p in r["releases"]}
         names={"queued":"En attente","running":"En cours","paused":"En pause","checking":"Vérification",
                "extracting":"Extraction en cours","cancelled":"Annulé","error":"Échec","done":"Extraction terminée"}
         self.transfers={}
@@ -613,31 +605,11 @@ class Unified(Dashboard,Window):
     def transfer_action(self,url,kind):
         if url in self.transfers:self.send(action(kind,self.transfers[url]["id"]))
 
-    def associate_copy(self,name,directory,version):
-        super().associate_copy(name,directory,version)
-        r=next((r for r in self.data["repos"] if r["repo"].lower()==name.lower()),None)
-        if r and version not in ("","Inconnue","Non détectée"):
-            self.send(patch(r,"local",version))
-
-    def folder(self,row,installation):
-        if not installation:
-            from inspect_ui71 import downloads
-            return downloads(self,row)
-        from inspect_ui71 import associate
-        associate(self,row)
-
     def destination(self,key):
-        if not self.client.preview and (str(key) in self.cfg.get("backups",{}).values()
-                or any(str(key)==record[3] for record in self.cfg.get("snapshots",[]))
-                or str(key) in self.cfg.get("installations",{}).values()):
-            folder=windows.archive.safe_path(windows.Path(key))
-            if folder.is_dir():windows.os.startfile(str(folder))
-            return
         if any(j["id"]==key and j["state"]=="done" and not self.is_recycled(j) for j in self.data["jobs"]):
             self.send(action("folder",key))
 
     def preferences(self):
-        if self.settings_page==2:return self.mods.settings()
         if self.settings_page!=0:
             return self.windows_settings()
         body,area=line(False,11,(2,2,10,10))
@@ -645,12 +617,10 @@ class Unified(Dashboard,Window):
         area.addWidget(text("Préférences communes",18,INK,True))
         area.addWidget(button(translation72.TITLE,lambda:translation72.Preferences(self),"repos"))
         area.addWidget(button("Diagnostic · Traduction et résumés",lambda:translation72.diagnostic(self),"pulse"))
-        area.addWidget(button("Gestion des installations",lambda:self.settings(2),"folder"))
+        area.addWidget(button("Téléchargements et conservation",lambda:self.download_preferences(),"down"))
         prefs=self.data.get("prefs",{})
         for key,label,description in (
-            ("zipOnly","Conserver les archives sans extraction","Vérifier et conserver l’archive sans l’extraire ni déclarer une installation."),
-            ("installAfter","Marquer comme installée après extraction","Désactivé par défaut. Ne lance aucun fichier et ne déplace rien dans les jeux."),
-            ("keepZip","Conserver l’archive après extraction","Les archives en échec sont toujours conservées."),
+            ("zipOnly","Conserver les archives sans extraction","Le fichier est vérifié et conservé. La version installée ne change pas."),
             ("confirmTransfer","Confirmer les téléchargements","Envoyer une confirmation sur les appareils associés."),
             ("notifyFailure","Alerter en cas d’échec","Aucune information personnelle dans la bannière."),
             ("alerts","Alertes de publication","Gérer les notifications de la V7 sur les appareils associés."),
@@ -661,7 +631,6 @@ class Unified(Dashboard,Window):
             ("quiet","Mode silencieux",f"De {prefs.get('start','22:00')} à {prefs.get('end','07:00')} · heure de Paris."),
             ("sync","Actualisation automatique","Synchroniser à chaque réouverture et lorsque la fenêtre est visible.")):
             if key in ("digestStars","digestEmpty") and not prefs.get("digest"):continue
-            if key=="installAfter" and self.mods.smart():continue
             card=Card(pad=15)
             w,h=line(True)
             sub,v=line(False,5)
@@ -684,7 +653,7 @@ class Unified(Dashboard,Window):
         body,area=line(False,12,(2,2,10,10))
         self.canvas.addWidget(scroll(body),1)
         area.addWidget(button("Préférences communes",lambda:self.settings(0),"left","quiet"))
-        area.addWidget(button("Gestion des installations",lambda:self.settings(2),"folder"))
+        area.addWidget(button("Téléchargements et conservation",lambda:self.download_preferences(),"down"))
         prefs=self.data.get("prefs",{})
         card=Card()
         card.col.addWidget(text("Apparence sur les deux appareils",16,INK,True))
@@ -706,7 +675,7 @@ class Unified(Dashboard,Window):
         area.addWidget(card)
         card=Card()
         row,h=line(True)
-        label="Nettoyer les sources temporaires vérifiées"
+        label="Autoriser le nettoyage des téléchargements temporaires"
         h.addWidget(text(label,15,INK,True,wrap=True),1)
         def cleanup(value):
             if self.client.preview:return
@@ -721,24 +690,15 @@ class Unified(Dashboard,Window):
                 toggle.setChecked(settings.get("cleanup48",True))
                 toggle.blockSignals(False)
                 self.say("Impossible d’enregistrer le réglage de nettoyage.")
-        toggle=Switch(True if self.client.preview else self.client.settings.get("cleanup48",True),cleanup,self.accent)
+        toggle=Switch(False if self.client.preview else self.client.settings.get("cleanup48",True),cleanup,self.accent)
         toggle.setAccessibleName(label)
         toggle.setEnabled(not self.client.preview)
         h.addWidget(toggle)
         card.col.addWidget(row)
-        card.col.addWidget(text("Les sources intactes ayant servi à installer un mod vérifié peuvent rejoindre la Corbeille selon le délai choisi. Les dossiers permanents restent protégés.",13,DIM,wrap=True))
-        card.col.addWidget(button("Conservation des téléchargements",self.mods.retention,"time"))
+        card.col.addWidget(text("Le délai se règle dans les options de téléchargement. Par défaut, aucun nettoyage n’est programmé. Les fichiers modifiés, extensions et dossiers permanents restent protégés.",13,DIM,wrap=True))
+        card.col.addWidget(button("Conservation des téléchargements",self.retention,"time"))
         area.addWidget(card)
-        card=Card()
-        card.col.addWidget(text("Données de Windows",16,INK,True))
-        card.col.addWidget(text("Les chemins et les identifiants restent sur ce PC.",13,DIM))
-        bar,h=line(True)
-        for val,label in ((True,"Exporter les préférences"),(False,"Importer les préférences")):
-            b=button(label,lambda v=val:self.transfer_preferences(v),"repos")
-            b.setEnabled(not self.client.preview)
-            h.addWidget(b)
-        card.col.addWidget(bar)
-        area.addWidget(card)
+        area.addWidget(button("Sauvegardes de Release Tracker",lambda:self.navigate(6),"box"))
         from controls71 import controls
         controls(self,area)
         area.addWidget(text("Dernière synchronisation · "+timestamp(self.last_sync*1000),13,DIM))

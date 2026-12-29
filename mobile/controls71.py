@@ -40,7 +40,7 @@ def controls(win,area):
             win.save()
         switch=Switch(bool(win.cfg.get(key,default)),apply,win.accent)
         switch.setEnabled(enabled)
-        h.addWidget(text(label,13),1)
+        h.addWidget(text(label,13,wrap=True),1)
         h.addWidget(switch)
         card.col.addWidget(row)
     if live:
@@ -70,8 +70,8 @@ def controls(win,area):
     trust.activated.connect(remember)
     card.col.addWidget(trust)
     option("Réduire près de l’horloge","minimize")
-    option("Ouvrir le dossier après vérification","open_folder")
-    option("Garder les versions précédentes hors de _Archives","keep_versions")
+    option("Autoriser l’ouverture des dossiers sur ce PC","open_folder")
+    option("Conserver les anciennes versions sur place par défaut sur ce PC","keep_versions")
     for key,label,limit,default in (("parallel","Transferts simultanés",4,2),("bandwidth","Limite globale en Mo/s · 0 pour illimité",500,0)):
         field=NumberField()
         field.setAccessibleName(label)

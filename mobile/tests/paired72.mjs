@@ -16,7 +16,7 @@ const env={PC_HASH:hash(credential)}
 let db=initial(Date.now()),origin
 const pc=fields=>route(db,{path:'/api/pc',auth:'Bearer '+credential,
   body:{stamp:Date.now(),nonce:randomUUID(),...fields}},env,Date.now())
-pc({op:'poll',install72:true,sources:[{repo:'demo/atelier',bootstrap:[{
+pc({op:'poll',downloads73:true,sources:[{repo:'demo/atelier',bootstrap:[{
   id:9,tag_name:'v2',body:'Plugin LMB de démonstration',published_at:new Date(Date.now()-60000).toISOString(),
   assets:[{id:117,name:'exemple.asi',size:200}]}]}]})
 const {pin}=pc({op:'pair'})
@@ -100,7 +100,7 @@ try{
     await form.waitFor({state:'detached'})
   }
   const cleanup=page.locator('[data-option=cleanupHours]')
-  const changeInstall=async(field,value)=>{
+  const changeDownload=async(field,value)=>{
     const option=page.locator('[data-option="'+field+'"]')
     const saved=page.waitForResponse(r=>r.url()===origin+'/api/action'&&r.status()===200)
     await option.selectOption(value)
@@ -112,8 +112,7 @@ try{
   }
   const cleanupValue=async (value,choice)=>page.waitForFunction(([delay,override])=>
     document.querySelector('[data-option=cleanupHours]')?.value===delay&&
-    document.querySelector('[data-option=openFolder]')?.value===override&&
-    document.querySelector('[data-option=finalOnly]')?.value===override,[value,choice])
+    document.querySelector('[data-option=openFolder]')?.value===override,[value,choice])
   await page.goto(origin+'/#settings')
   await tap('translationSettings','global')
   await check(1500,3000,'balanced')
@@ -124,11 +123,10 @@ try{
   await tap('translationSettings',repo)
   await check(1200,3400,'long')
   await save(1400,4300)
-  await tap('installation',repo)
-  await changeInstall('openFolder','false')
-  await changeInstall('finalOnly','false')
-  await changeInstall('cleanupHours','24')
-  assert.deepEqual(db.s.repos[0].install72,{openFolder:false,finalOnly:false,cleanupHours:24})
+  await tap('downloadSettings',repo)
+  await changeDownload('openFolder','false')
+  await changeDownload('cleanupHours','48')
+  assert.deepEqual(db.s.repos[0].downloads73,{openFolder:false,cleanupHours:48})
   await tap('repoInfo',repo)
   await tap('translationSettings',repo)
   await check(1400,4300,'long')
@@ -137,10 +135,10 @@ try{
   await page.screenshot({path:'.local/iphone72-paired-translation.png'})
   await tap('close')
   await tap('repoInfo',repo)
-  await tap('installation',repo)
-  await cleanupValue('168','true')
+  await tap('downloadSettings',repo)
+  await cleanupValue('0','true')
   await cleanup.scrollIntoViewIfNeeded()
-  await page.screenshot({path:'.local/iphone72-paired-installation.png'})
+  await page.screenshot({path:'.local/iphone72-paired-downloads.png'})
   await tap('repoInfo',repo)
   await tap('translationSettings',repo)
   await field('summaryAt').fill('6200')
@@ -160,15 +158,15 @@ try{
   await page.reload()
   await tap('go','repo')
   await tap('repoInfo',repo)
-  await tap('installation',repo)
-  await cleanupValue('0','')
-  assert.deepEqual(db.s.repos[0].install72,{cleanupHours:0})
+  await tap('downloadSettings',repo)
+  await cleanupValue('','')
+  assert.deepEqual(db.s.repos[0].downloads73??{},{})
   await windows('verify')
   child.stdin.end()
   assert.equal((await done)[0],0)
   assert.equal(db.devices.length,1)
   assert.deepEqual(errors,[])
-  console.log('V7.2 • Qt et WebKit associés au relais local, seuils 1 500 / 3 000, dérogations, nettoyage, conflit et reconnexion validés')
+  console.log('V7.3 • Qt et WebKit associés au relais local, seuils 1 500 / 3 000, dérogations, nettoyage, conflit et reconnexion validés')
 }finally{
   if(child&&child.exitCode===null){child.stdin.end();await done}
   await browser?.close()

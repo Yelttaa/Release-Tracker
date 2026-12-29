@@ -99,7 +99,7 @@ test('Reconnexion avec file persistante, ordre des transferts et détection des 
   assert.equal(state().jobs.find(j=>j.release==='p0').state,'cancelled')
 })
 
-test('Contrôle, extraction, confirmation une seule fois et maintien du statut installé',t=>{
+test('Contrôle, extraction, confirmation unique et déclaration de version',t=>{
   const {act,state,advance}=setup(t)
   act('download','p0')
   advance(21000)
@@ -111,7 +111,8 @@ test('Contrôle, extraction, confirmation une seule fois et maintien du statut i
   advance(60000)
   assert.equal(state().jobs[0].state,'done')
   assert.equal(state().notices.length,1)
-  assert.equal(state().repos[0].local,'v2.3.1')
+  assert.equal(state().repos[0].local,'v2.4.0')
+  assert.equal(state().repos[0].localOrigin,'download')
   assert.throws(()=>act('download','p0'))
 })
 

@@ -1,5 +1,5 @@
 import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
-import {declareExtraction,repoTypes,typeOf} from './public/install72.js'
+import {repoTypes,typeOf} from './public/downloads73.js'
 import {preview} from './public/versions.js'
 // États partagés entre le relais et la démonstration. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
@@ -77,7 +77,7 @@ function consume(s,now){
       const {r,p}=find(s,target)
       const a=filesFor(p).find(x=>x.asset===(cmd.asset??p.asset))
       const fileOnly=!isArchive(a.file)
-      s.jobs.unshift({id:cmd.id,release:target,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),fileOnly,
+      s.jobs.unshift({id:cmd.id,release:target,order73:cmd.order73,batchSize73:cmd.batchSize73,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),fileOnly,
         zipOnly:!fileOnly&&!!(r.zipOnly??s.prefs.zipOnly),state:'queued',percent:0,at:now,order:nextOrder(s)})
       activity(s,'Fichier ajouté à la file','download',now)
     }else{
@@ -110,7 +110,7 @@ function progress(s,now) {
     j.at=now
     if(j.zipOnly||j.fileOnly){
       Object.assign(j,{state:'done',extracted:false,removed:false,count:0})
-      Object.assign(r,{downloaded:p.tag,downloadedAt:now,downloadedRelease:p.id,extracted:false})
+      recordDownload(r,p,j,now)
       const label=format(j.file||p.file)+' vérifié'
       activity(s,r.name+' '+p.tag+' · '+label,'check',now)
       alert(s,p.id,label,now,'zip',undefined,{format:format(j.file||p.file),bytes:j.total})
@@ -120,10 +120,9 @@ function progress(s,now) {
   }else if(j.state==='extracting'&&elapsed>=3000){
     Object.assign(j,{state:'done',extracted:true,removed:true,verified:true,extraction:100})
     j.at=now
-    r.extracted=true;r.downloaded=p.tag;r.downloadedAt=now;r.downloadedRelease=p.id
-    if(declareExtraction(s,r)){r.local=p.tag;r.localOrigin='policy'}
+    recordDownload(r,p,j,now)
     activity(s,r.name+' '+p.tag+' extrait sur le PC','check',now)
-    alert(s,p.id,'Extraction simulée terminée',now)
+    alert(s,p.id,'Extraction simulée terminée',now,'transfer',undefined,{bytes:j.total,format:format(j.file||p.file)})
   }
 }
 // Date locale unique, y compris au retour à l'heure d'hiver. Un changement de jour
@@ -194,30 +193,54 @@ function enqueueDownloads(s,target,value,device,now,repeat){
     if(repeat)need(s.jobs.some(j=>j.release===target&&matchAsset(j,a)&&j.state==='done'),'Copie indisponible',409)
     return {id:id(),device,kind:'download',target,asset,file:a.file,repeat,expires:now+21600000}
   })
+  const order73=sequence(found.r)
+  for(const c of commands)Object.assign(c,{order73,batchSize73:commands.length})
   s.commands.push(...commands)
   if(!s.live){consume(s,now);progress(s,now)}
   else if(!s.pc&&device!=='pc')alert(s,target,'Commande en attente du PC',now,'pending',device,{command:commands[0].id})
   return repeat?'Nouvelle copie demandée':s.pc?'Téléchargement demandé':'Commande en attente du PC'
 }
-// Un réglage mobile ne vaut jamais autorisation Windows. Invalider les
-// approbations précédentes, y compris si l’utilisateur revient au type initial.
-export function revokePlan(s,r){
-  if(r.installState){
-    const {backups,bytes}=r.installState
-    r.installState={state:'changed',reason:'rules',approvedMethod:null,backups,bytes}
+// Une séquence par demande, commune à tous ses fichiers. Le dernier choix
+// manuel doit survivre aux résultats tardifs, même dans la même milliseconde.
+export function sequence(r){
+  return r.transferOrder73=(r.transferOrder73||0)+1
+}
+export function recordDownload(r,p,j,at,live=true){
+  const rank=j.order73||0
+  if(rank<(r.lastTransfer73||0))return
+  // Les comptes rendus d'un lot peuvent arriver dans le désordre. Conserver
+  // la date la plus récente mais compter chaque fichier vérifié une seule fois.
+  const same=live&&rank&&rank===r.lastTransfer73&&r.downloadedRelease===j.release
+  if(at<(r.downloadedAt||0)&&!same)return
+  if(at===r.downloadedAt&&(!live||r.downloadedRelease!==j.release&&rank<=(r.lastTransfer73||0)))return
+  const tag=j.tag||p.tag
+  if(!same||at>=r.downloadedAt)Object.assign(r,{downloaded:tag,downloadedAt:at,downloadedRelease:j.release,extracted:!!j.extracted,
+    downloadedJob:j.id,downloadRecycled:!!j.recycled,dateSource:j.completedAt?'journal':'relay'})
+  if(!live||!rank)return
+  if(!same)delete r.completedAssets73
+  r.lastTransfer73=rank
+  if(!j.recycled&&!j.zipOnly&&(j.fileOnly||j.extracted)&&rank>(r.versionOrder73||0)){
+    // Un lot peut dépasser la fenêtre des 40 tâches récentes. Ne garder que
+    // les identifiants du lot courant, jusqu'à la dernière réussite.
+    if(j.batchSize73>1){
+      const assets=r.completedAssets73??=[]
+      if(!assets.includes(j.asset))assets.push(j.asset)
+      if(assets.length!==j.batchSize73)return
+      delete r.completedAssets73
+    }
+    r.local=tag
+    r.localOrigin='download'
+    r.versionOrder73=rank
   }
-  if(r.install72){
-    delete r.install72.method
-    delete r.install72.autoInstall
-  }
-  if(s.installRequests)s.installRequests=s.installRequests.filter(c=>c.target!==r.id)
+}
+export function cancelAutomatic(s,r){
   s.commands=s.commands.filter(c=>c.sent||c.auto72!==r.id)
 }
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
-    const allowed=['star','active','category','repoType','followBeta','installAfter','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
-    const preference=['pushMode','alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty','digestAt','color','start','end'].includes(field)&&target==='global'
+    const allowed=['star','active','category','repoType','followBeta','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
+    const preference=['pushMode','alerts','quiet','sync','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty','digestAt','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
     need(r,'Élément introuvable',404)
@@ -226,9 +249,8 @@ export function act(s,{kind,target,value},device,now){
       need(typeof next==='string'&&Object.hasOwn(repoTypes,next))
       if(typeOf(r)===next&&r.repoTypeManual)return
       need((r.repoType??null)===before||!r.repoType&&before==='unknown','Type déjà modifié, synchronise la fiche.',409)
-      need(r.installState?.state!=='installing','Une installation est en cours.',409)
       if(typeOf(r)!==next){
-        revokePlan(s,r)
+        cancelAutomatic(s,r)
         if(next==='watch')s.commands=s.commands.filter(c=>c.sent||!['download','open'].includes(c.kind)||
           !r.releases.some(p=>p.id===c.target))
       }
@@ -245,14 +267,18 @@ export function act(s,{kind,target,value},device,now){
     if(field==='active')return act(s,{kind:'follow',target,value:next},device,now)
     if(field==='silentHours')need(next===null||hours(next))
     else if(field==='local'){
-      need(next===null||typeof next==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}$/.test(next))
+      need(next===null||typeof next==='string'&&next===next.trim()&&
+        (/^[\p{L}\d][\p{L}\p{M}\d ._+-]{0,89}$/u.test(next)||r.releases.some(p=>p.tag===next))&&
+        !/github_pat_|gh[pousr]_/i.test(next),'Version incorrecte.')
       r.localOrigin='manual'
+      r.versionOrder73=r.transferOrder73||0
+      delete r.completedAssets73
     }else if(field==='category')need(typeof next==='string'&&/^[\p{L}\p{M}\d _+.-]{0,40}$/u.test(next))
     else if(field==='ignore'){
       need(next===null||r.releases.some(p=>p.tag===next))
       const p=r.releases.find(p=>p.tag===(next||r.ignore))
       if(p)return act(s,{kind:'ignore',target:p.id},device,now)
-    }else need(typeof next==='boolean'||(['installAfter','zipOnly'].includes(field)&&next===null))
+    }else need(typeof next==='boolean'||(field==='zipOnly'&&next===null))
     r[field]=next
     return
   }
@@ -312,7 +338,6 @@ export function act(s,{kind,target,value},device,now){
       if(s.live&&value&&!r.active)need(s.repos.filter(x=>x.active).length<20,'Limite de 20 dépôts actifs')
       r.active=value
       if(!value){
-        if(s.installRequests)s.installRequests=s.installRequests.filter(c=>c.target!==r.id)
         const ids=r.releases.map(p=>p.id)
         s.commands=s.commands.filter(c=>!ids.includes(c.target))
         s.reminders=s.reminders.filter(v=>!ids.includes(v.release))
@@ -360,14 +385,14 @@ export function act(s,{kind,target,value},device,now){
     return 'Rappel programmé dans 24 heures'
   }
   if(kind==='pref'){
-    const valid=['alerts','quiet','sync','cache','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty'].includes(target)?typeof value==='boolean':
+    const valid=['alerts','quiet','sync','cache','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty'].includes(target)?typeof value==='boolean':
       target==='pushMode'?['detailed','compact','private'].includes(value):
       target==='color'?['menthe','bleu','lilas'].includes(value):
       ['start','end','digestAt'].includes(target)&&typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)
     need(valid)
     need(!['start','end'].includes(target)||value!==s.prefs[target==='start'?'end':'start'],'Choisis deux heures différentes')
     s.prefs[target]=value
-    if(target==='keepZip'&&s.prefs.install72)delete s.prefs.install72.deleteZip
+    if(target==='keepZip'&&s.prefs.downloads73)delete s.prefs.downloads73.deleteZip
     if(['digest','digestAt','alerts'].includes(target))delete s.digestDue
     if(target==='digest'&&!value)s.notices=s.notices.filter(n=>n.type!=='digest'||!n.deferred)
     if(target==='alerts'&&!value)s.notices=[]

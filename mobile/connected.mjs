@@ -1,9 +1,9 @@
 import {allowedName,filesFor,isArchive,format} from './public/assets.js'
 import {presentation} from './notifications71.mjs'
-import {downloaded,desktop,seed,files} from './desktop.mjs'
+import {downloaded,desktop,seed} from './desktop.mjs'
 import {preview} from './public/versions.js'
-import {classify73,installAction,installationReport,newSource73,resumeSmart,reconcile,requests,mobileRequests,scheduleDownload,refreshProject,retention,retentionPoll,restrictions73} from './install72.mjs'
-import {installOptions,approvedCopy,citedAsset,limit73,modeLimit73} from './public/install72.js'
+import {migrateDownloads,downloadAction,reconcile,scheduleDownload,refreshProject,retention,retentionPoll} from './downloads73.mjs'
+import {downloadOptions} from './public/downloads73.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
@@ -76,7 +76,7 @@ export async function transmit(sub,env,notification,send=fetch){
   const {release,unread,type,display,notice}=notification
   const data=JSON.stringify(notification.recovery?
     {v:71,type:'reconnect',proof:notification.recovery}:
-    {v:71,release,unread,type,display,event:notice,installation:notification.installation})
+    {v:71,release,unread,type,display,event:notice})
   need(new TextEncoder().encode(data).length<=3000,'Alerte trop longue')
   const payload=await buildPushPayload({data,options:{ttl:notification.recovery?120:3600}},
     subscription,{subject:env.VAPID_SUBJECT,publicKey:env.VAPID_PUBLIC,privateKey:env.VAPID_PRIVATE})
@@ -105,10 +105,10 @@ function addSource(s,repo){
   return r
 }
 // La liste du PC initialise le profil. Ensuite les modifications mobiles font autorité.
-// Une version installée provient uniquement d’une observation locale explicite.
-function syncSources(s,items,now){
+// Les anciennes pulsations Windows n’écrasent jamais une déclaration de version.
+function syncSources(s,items,now,suspended){
   need(Array.isArray(items)&&items.length<=20)
-  for(const r of s.repos)r.approved=false
+  for(const r of s.repos)if(!suspended.has(r.id))r.approved=false
   for(const item of items){
     need(plain(item)&&typeof item.repo==='string'&&namePattern.test(item.repo))
     let r=s.repos.find(r=>key(r)===item.repo.toLowerCase())
@@ -117,8 +117,6 @@ function syncSources(s,items,now){
       r.star=item.star===true
     }
     r.approved=true
-    if(item.smartTrusted73===true)r.smartTrusted73=true
-    else delete r.smartTrusted73
     if(item.downloadOnly===true)r.downloadOnly=true
     else delete r.downloadOnly
     // Amorçage en lecture seule par le PC associé, uniquement pour une liste encore vide.
@@ -130,7 +128,6 @@ function syncSources(s,items,now){
       mergeFeed(s,r,entries,now)
       if(r.releases.length&&!s.last)s.monitor='Import initial du PC'
     }
-    if(!r.localOrigin&&Object.hasOwn(item,'local'))r.local=short(item.local,90)?item.local:null
     if(Array.isArray(item.translations))for(const t of item.translations.slice(0,100)){
       const p=r.releases.find(v=>v.id===t.id)
       if(!p||p.summaryRevision>=3||p.aiStatus||!Array.isArray(t.notes))continue
@@ -167,8 +164,6 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
     notes:[],size:first?first.size/1048576:0,file:first?.name||null,asset:first?.id||null}
   if(archives.length>1){
     p.archives=archives.map(a=>({file:a.name,asset:a.id,size:a.size/1048576}))
-    const cited=citedAsset(p.archives,original)
-    if(cited)p.citedAsset=cited
   }
   if(ambiguousAssets)p.ambiguousAssets=true
   p.fingerprint=hash(JSON.stringify((data.assets||[]).map(a=>[a.id,a.name,a.size,a.digest||null]).sort()))
@@ -179,7 +174,6 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
       old.tag!==tag?'Version renommée':changed?'Fichiers mis à jour':''
     const revision=old.tag!==p.tag||(old.detail?old.detail!==hash(p.original):old.original!==p.original)
     if(!p.archives)delete old.archives
-    if(!p.citedAsset)delete old.citedAsset
     if(!ambiguousAssets)delete old.ambiguousAssets
     Object.assign(old,{...p,read:old.read,notes:revision?[]:old.notes,withdrawn:false})
     if(!revision&&old.detail)old.original=''
@@ -265,7 +259,6 @@ export function mergeFeed(s,r,items,now,db){
   if(items.length)r.releases=r.releases.filter((p,i)=>current.has(p.id)||pinned.has(p.id)||i<100)
   r.tag=r.releases.find(p=>!p.withdrawn)?.tag||null
   refreshProject(s,r,items)
-  resumeSmart(s,r,now)
   // Lors d’un amorçage PC les autres autorisations sont encore en cours de lecture.
   if(!first){
     reconcile(s,now)
@@ -342,7 +335,6 @@ function recycle(s,x,j){
     (j&&s.repos.find(r=>!r.downloadedJob&&r.downloadedRelease===j.release&&r.downloadedAt===(j.completedAt||j.at)))
   if(!r)return
   r.downloadRecycled=true
-  if(s.installRequests?.length)s.installRequests=s.installRequests.filter(c=>c.kind!=='install'||c.target!==r.id)
 }
 function report(s,x,now){
   const j=s.jobs.find(j=>j.id===x.id)
@@ -368,10 +360,16 @@ function report(s,x,now){
       return
     }
   }
+  // Une reprise du PC peut renouveler le numéro de séquence sans modifier
+  // le résultat. Cette répétition ne recrée ni version ni confirmation.
+  if(j.state==='done'&&x.state==='done'&&j.verified&&x.verified===true&&x.bytes===j.total&&
+      x.extracted===j.extracted&&x.count===j.count){
+    j.seq=x.seq
+    return
+  }
   need(!['done','cancelled'].includes(j.state))
   need(Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=j.total&&Number.isFinite(x.speed)&&x.speed>=0)
-  const retained=j.zipOnly||j.fileOnly||x.retained===true&&['RAR','7Z'].includes(format(j.file))||
-    j.modeLimit73==='manual'&&x.extracted===false
+  const retained=j.zipOnly||j.fileOnly||x.retained===true&&['RAR','7Z'].includes(format(j.file))
   if(x.state==='done')need(x.verified===true&&x.bytes===j.total&&
     (retained?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
   if(x.state==='done'&&retained&&!j.fileOnly)j.zipOnly=true
@@ -393,12 +391,7 @@ function report(s,x,now){
     if(x.recycled===true)return recycle(s,x,j)
     const label=retained?format(j.file)+' vérifié':'Téléchargement et extraction terminés'
     activity(s,label+' · '+find(s,j.release,false).r.name,'check',now)
-    const r=find(s,j.release,false).r
-    const policy=installOptions(s,r)
-    const automatic=j.autoInstall72&&limit73(policy.modeLimit73,j.modeLimit73)==='auto'&&
-      (j.smart73?policy.smartInstall:approvedCopy(s,r)&&policy.autoInstall)
-    if(!automatic||!policy.finalOnly||!policy.notify||j.zipOnly)
-      alert(s,j.release,label,now,retained?'zip':'transfer',undefined,{bytes:j.total,format:format(j.file)})
+    alert(s,j.release,label,now,retained?'zip':'transfer',undefined,{bytes:j.total,format:format(j.file)})
   }
 }
 function selection(p,c){
@@ -409,17 +402,34 @@ function selection(p,c){
 }
 function exchange(db,b,now){
   const {s}=db
+  const discovery=b.discovery73===true
+  if(discovery)need(b.trust71===true&&b.downloads73===true&&Array.isArray(b.sources)&&
+    !b.ack&&!b.reports?.length&&!b.retentionAck?.length)
+  if(b.pendingTrust73!==undefined)need(b.trust71===true&&b.downloads73===true&&
+    Array.isArray(b.pendingTrust73)&&b.pendingTrust73.length<=20&&
+    b.pendingTrust73.every(name=>typeof name==='string'&&namePattern.test(name)))
+  // Au démarrage, l’agent reconstruit les autorisations temporaires depuis
+  // l’identité GitHub publique. Ne pas perdre les demandes arrivées hors ligne.
+  // Une panne de GitHub ne suspend ensuite que les sources concernées.
+  const suspended=new Set(db.pendingTrust73)
+  if(b.sources)suspended.clear()
+  if(discovery||b.pendingTrust73?.length){
+    const waiting=new Set(b.pendingTrust73?.map(name=>name.toLowerCase()))
+    for(const r of s.repos)if(r.active&&r.approved&&r.downloadOnly&&
+        (discovery||waiting.has(key(r))))suspended.add(r.id)
+  }
+  if(suspended.size)db.pendingTrust73=[...suspended]
+  else delete db.pendingTrust73
   s.seen=now;s.pc=true
   if(b.sources){
-    syncSources(s,b.sources,now)
+    syncSources(s,b.sources,now,suspended)
     enforceTrust(db)
-    for(const r of s.repos)resumeSmart(s,r,now)
     s.machine=short(b.machine,48)?b.machine:'PC Windows'
     s.version=short(b.version,32)?b.version:null
     s.synced=now
   }
   reconcile(s,now)
-  const compatible=c=>(!c.auto72||b.install72===true)&&(!c.smart73||b.smart73===true)
+  const compatible=c=>!c.auto72||b.downloads73===true
   if(b.ack){
     const index=s.commands.findIndex(c=>c.id===b.ack&&c.sent&&compatible(c))
     if(index>=0){
@@ -428,7 +438,7 @@ function exchange(db,b,now){
         const {p}=find(s,c.target,false)
         const a=c.dispatchedFile||selection(p,c)
         s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,fileOnly:!isArchive(a.file),zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
-          speed:0,percent:0,at:now,order:now,autoInstall72:c.autoInstall72,smart73:c.smart73,modeLimit73:c.modeLimit73})
+          speed:0,percent:0,at:now,order:now,tag:c.tag||p.tag,order73:c.order73,batchSize73:c.batchSize73})
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
       else if(c.kind==='open'||c.kind==='folder')activity(s,'Ouverture demandée sur le PC','pc',now)
@@ -448,8 +458,13 @@ function exchange(db,b,now){
     return false
   })
   if(s.transfers71?.length>500)s.transfers71=s.transfers71.sort((a,b)=>b.at-a.at).slice(0,500)
+  const blocked=new Set()
+  if(suspended.size){
+    for(const r of s.repos)if(suspended.has(r.id))for(const p of r.releases)blocked.add(p.id)
+    for(const job of s.jobs)if(blocked.has(job.release))blocked.add(job.id)
+  }
   let c
-  while((c=s.commands.find(compatible))){
+  while(!discovery&&(c=s.commands.find(item=>compatible(item)&&!blocked.has(item.target)))){
     if(can(s,c.kind,c.target,c.repeat,c.asset))break
     s.commands.splice(s.commands.indexOf(c),1)
     activity(s,'Commande devenue indisponible','warning',now)
@@ -460,28 +475,24 @@ function exchange(db,b,now){
     const source=find(s,job?.release||c.target,false)
     if(source){
       const {r,p}=source
-      const policy=installOptions(s,r)
-      policy.modeLimit73=limit73(policy.modeLimit73,c.modeLimit73)
-      policy.autoInstall=policy.autoInstall&&approvedCopy(s,r)&&(!preview(p)||policy.allowBeta)
-      policy.smartInstall=!!c.smart73&&policy.smartInstall
-      if(policy.smartInstall)Object.assign(policy,{autoDownload:true,autoInstall:true,preserveConfig:true,backup:true,deferGame:true})
-      if(policy.modeLimit73!=='auto')policy.autoInstall=false
-      if(policy.modeLimit73==='manual')policy.deleteZip=false
+      const policy=downloadOptions(s,r)
       if(c.kind==='download'&&!c.sent){
         const {file,asset,size}=selection(p,c)
         c.dispatchedFile={file,asset,size}
-        c.zipOnly=isArchive(file)&&(policy.modeLimit73==='manual'||!!(r.zipOnly??s.prefs.zipOnly))
-        c.keepZip=b.install72===true?!policy.deleteZip:!!s.prefs.keepZip
-        if(b.install72===true)c.autoInstall72=!!c.auto72&&policy.autoInstall
+        c.tag=p.tag
+        c.zipOnly=isArchive(file)&&!!(r.zipOnly??s.prefs.zipOnly)
+        c.keepZip=!policy.deleteZip
       }
       c.sent=true
       const a=c.kind==='download'?c.dispatchedFile||selection(p,c):p
-      command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
+      command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:c.tag||p.tag,
         release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,
-        keepZip:!!c.keepZip||policy.modeLimit73==='manual',zipOnly:!!c.zipOnly||policy.modeLimit73==='manual'&&isArchive(a.file)}
-      if(b.install72===true&&c.kind==='download')Object.assign(command,{auto72:!!c.auto72,
-        browserExtension72:!!r.browserExtension72||r.repoType==='extension',
-        openFolder:policy.openFolder,keepOld:policy.keepOld,install72:policy})
+        keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
+      if(b.downloads73===true&&c.kind==='download'){
+        Object.assign(command,{auto72:!!c.auto72,browserExtension72:!!r.browserExtension72||r.repoType==='extension',
+          openFolder:policy.openFolder,keepOld:policy.keepOld,downloads73:policy})
+        if((r.downloads73?.keepOld??s.prefs.downloads73?.keepOld)===true)command.keepOldExplicit=true
+      }
     }
   }
   return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
@@ -491,13 +502,13 @@ function enforceTrust(db){
   // Une révocation doit s'appliquer avant la prochaine commande, même si le PC
   // n'a pas encore mis à jour son instantané local des appareils.
   for(const r of db.s.repos){
-    if(!(r.downloadOnly||r.smartTrusted73)||db.devices.some(d=>d.id===db.provenance?.[r.id]))continue
+    if(!r.downloadOnly||db.desktopOrigins73?.[r.id]===true||db.devices.some(d=>d.id===db.provenance?.[r.id]))continue
     r.approved=false
-    if(db.s.pending73)delete db.s.pending73[r.id]
     db.s.commands=db.s.commands.filter(c=>c.kind!=='download'||!r.releases.some(v=>v.id===c.target))
   }
 }
 export function advance(db,now){
+  migrateDownloads(db)
   const {s}=db
   for(const r of s.repos){
     if(!r.repoType)refreshProject(s,r)
@@ -562,7 +573,7 @@ export function route(db,{path,body:b,session,auth},env,now){
     if(['adopt','evidence','restore','finish'].includes(b.op))return comparison(db,b,now,addSource)
     if(b.op==='desktop-seed'){
       if(b.legacy)need(b.revision===hash(JSON.stringify(desktop(translationView(db,now,!!env.AI)))),'Catalogue modifié',409)
-      return seed(db,b.items,now,b.declare,b.legacy)
+      return seed(db,b.items,now,b.legacy)
     }
     if(b.op==='desktop-history')return {historyPage:true}
     if(b.op==='desktop-import-history'){
@@ -570,10 +581,6 @@ export function route(db,{path,body:b,session,auth},env,now){
       return {importEvents:true}
     }
     if(b.op==='desktop-notes')return note(s,b.target)
-    if(b.op==='install-state')return installationReport(db,b,now)
-    if(b.op==='classify73')return classify73(s,b,now)
-    if(b.op==='advice73')return {advice73:true}
-    if(b.op==='desktop-files')return files(s,b,now)
     if(b.op==='desktop'){
       const view=desktop(translationView(db,now,!!env.AI))
       const revision=hash(JSON.stringify(view))
@@ -581,7 +588,8 @@ export function route(db,{path,body:b,session,auth},env,now){
     }
     if(b.op==='desktop-action'){
       if(['translationSettings','translationRequest'].includes(b.kind))return translationAction(db,b,now,!!env.AI)
-      if(['install-pref','install-request','asset-policy'].includes(b.kind))return {message:installAction(s,b,'pc',now)}
+      if(['download-pref','asset-policy'].includes(b.kind))return {message:downloadAction(s,b,now)}
+      if(b.kind==='retention')return {message:retention(s,b.target,b.value,'pc',now)}
       if(b.kind==='check')return requestCheck(db,now)
       need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
       if(b.kind==='add')need(s.repos.filter(r=>r.active).length<20)
@@ -589,7 +597,6 @@ export function route(db,{path,body:b,session,auth},env,now){
       if(b.kind==='add'){
         s.repos[0].approved=false
         ;(db.desktopOrigins73??={})[s.repos[0].id]=true
-        newSource73(s,s.repos[0])
       }
       return {message}
     }
@@ -641,29 +648,22 @@ export function route(db,{path,body:b,session,auth},env,now){
     need(b.op==='poll')
     const reply=exchange(db,b,now)
     enforceTrust(db)
-    if(b.install72===true){
-      reply.installRequests=requests(s)
+    if(b.downloads73===true&&!b.discovery73){
+      // Démarrage du transfert seulement après confirmation de l'inscription
+      // du PC dans la file. Une réponse perdue peut être redemandée sans doublon.
+      if(b.accepted===true&&b.ack&&s.jobs.some(j=>j.id===b.ack))reply.ackDownload73=b.ack
       const keep=retentionPoll(s,b)
       if(keep.length)reply.retention72=keep
-      if(b.smart73===true){
-        reply.modeLimit73=modeLimit73(s)
-        reply.restrictions73=restrictions73(s)
-      }
     }
     // Seule l'API du PC expose les identifiants de confiance, sans cookie ni jeton.
-    if(b.trust71){
-      // Les ajouts et révocations sont visibles dès le prochain battement.
-      if(b.smart73===true)reply.smartInstall=s.prefs.install72?.smartInstall===true
-      reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id),
-        reply.smartInstall,reply.modeLimit73,reply.restrictions73]))
-    }
+    if(b.trust71)reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id)]))
     if(reply.sources&&b.trust71){
       reply.paired=db.devices.map(d=>hash(d.id))
       for(const row of reply.sources){
         const source=s.repos.find(v=>key(v)===row.repo)
         const owner=db.provenance?.[source.id]
         if(owner&&db.devices.some(d=>d.id===owner))row.addedBy=hash(owner)
-        if(b.smart73===true&&!owner&&db.desktopOrigins73?.[source.id]===true)row.addedOnPC=true
+        if(b.downloads73===true&&!owner&&db.desktopOrigins73?.[source.id]===true)row.addedOnPC=true
       }
     }
     return reply
@@ -706,8 +706,8 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/history')return {historyPage:true}
   if(path==='/api/notes')return note(s,b.target)
   if(path==='/api/state'){
-    const {commands,notices,installRequests,retention72,pending73,...rest}=translationView(db,now,!!env.AI)
-    return {...rest,retention72:retention72?.map(({target,value})=>({target,value})),installRequests:mobileRequests(s),lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,dispatchedFile,fingerprint,...c})=>c),
+    const {commands,notices,retention72,...rest}=translationView(db,now,!!env.AI)
+    return {...rest,retention72:retention72?.map(({target,value})=>({target,value})),lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,dispatchedFile,fingerprint,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
       delivery:dev.delivery,demo:false,associationUntil:dev.until,labClock:env.LAB71==='isolated'?now:undefined,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
@@ -728,9 +728,8 @@ export function route(db,{path,body:b,session,auth},env,now){
     case 'translationRequest':return translationAction(db,b,now,!!env.AI)
     case 'retention':return {message:retention(s,target,value,dev.id,now)}
     case 'asset-policy':
-    case 'install-pref':
-    case 'install-request':
-      return {message:installAction(s,b,dev.id,now)}
+    case 'download-pref':
+      return {message:downloadAction(s,b,now)}
     case 'logout':
     case 'revoke':{
       const key=kind==='logout'?dev.id:target
@@ -770,7 +769,6 @@ export function route(db,{path,body:b,session,auth},env,now){
       const message=act(s,b,dev.id,now)
       s.repos[0].approved=false
       ;(db.provenance??={})[s.repos[0].id]=dev.id
-      newSource73(s,s.repos[0])
       return {message}
     }
     case 'lab-series':{
@@ -861,8 +859,7 @@ export async function dispatchPush(db,env,now,send=fetch){
     const notice=db.s.notices.find(n=>n.id===item.notice)||item
     const display=presentation(db.s,notice)
     try{status=await transmit(dev.subscription,env,{release:item.release,unread:count(db.s),
-      type:item.type,high:item.high,notice:item.notice,display,
-      installation:item.type==='installation'?notice.source:undefined},send)}catch{}
+      type:item.type,high:item.high,notice:item.notice,display},send)}catch{}
   }
   if(dev)dev.delivery={at:now,type:item.type,status:status>=200&&status<300?'accepted':
     [404,410].includes(status)?'expired':item.tries>=3?'failed':'retry'}

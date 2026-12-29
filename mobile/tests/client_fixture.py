@@ -70,7 +70,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), File) as server, tempfile.TemporaryDi
         if agent.jobs and next(iter(agent.jobs.values()))["state"] == "done":
             agent.poll()
             job = next(iter(agent.jobs.values()))
-            assert (agent.folder(job) / "docs" / "sample.dat").stat().st_size == 2097152
+            assert (agent.folder(job) / "paquet" / "docs" / "sample.dat").stat().st_size == 2097152
             assert not list(Path(work).rglob("*.zip"))
             assert agent.accept(job["command"])
             assert len(agent.jobs) == 1

@@ -19,15 +19,14 @@ class Cleanup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home=Path(tmp.name)
         self.agent=windows.Agent(self.home/"profil",None,[dict(repo="demo/orbite")],can_open=True)
-        self.agent.install_capable72=True
         self.addCleanup(self.agent.db.close)
         self.now=2*clean.DELAY
         self.row={"repo":"demo/orbite","id":"r","active":True,"repoType":"mod"}
-        self.snap=dict(repos=[self.row],installRequests=[],commands=[])
+        self.snap=dict(repos=[self.row],prefs={"downloads73":{"cleanupHours":48}},commands=[])
         self.client=SimpleNamespace(agent=self.agent,load=lambda:self.snap)
-        self.s=SimpleNamespace(client=self.client,home=self.agent.root/"installs72",data={"root":str(self.home/"jeu")},local={"r":{}},
-                               demo=False,lock=self.agent.lock)
-        self.s.manager=lambda loc,recover:SimpleNamespace(verify=lambda repo:{"verified":True})
+        self.client.preview=False
+        self.s=clean.Retention(self.client)
+        self.s.local["r"]={}
         self.bin=self.home/"corbeille-de-test"
         def move(path):
             self.assertEqual(path.parent.resolve(),(self.agent.root/"files").resolve())
@@ -41,7 +40,7 @@ class Cleanup(unittest.TestCase):
     def create(self,name="test.asi",age=clean.DELAY,archive=False):
         ident=str(uuid.uuid4())
         cmd=dict(repo="demo/orbite",file=name,tag="v1",release="gh-1",asset=1,total=3)
-        j=dict(id=ident,layout=2,copy=1,naming=71,command=cmd,state="queued",seq=0)
+        j=dict(id=ident,tracked73=True,layout=2,copy=1,naming=71,command=cmd,state="queued",seq=0)
         base=self.agent.folder(j)
         base.mkdir(parents=True,exist_ok=True)
         target=base/("test.dll" if archive else name)
@@ -50,12 +49,11 @@ class Cleanup(unittest.TestCase):
         with self.agent.db:self.agent.db.execute("INSERT INTO operations VALUES(?,1,?)",(ident,json.dumps(j)))
         proof={"proof":windows.archive.fingerprint(base)} if archive else {"fileHash":self.agent.file_hash(target)}
         self.agent.update(j,state="done",verified=True,completedAt=self.now-age,extracted=archive,**proof)
-        clean.receipt(self.s,self.row,[j],"v1")
         return j,base
 
     def run_sweep(self):return clean.sweep(self.s,self.snap,self.now)
 
-    def test_exact_deadline_and_receipt(self):
+    def test_exact_deadline_and_immutable_history(self):
         job,folder=self.create(age=clean.DELAY-1)
         self.assertEqual(self.run_sweep(),0)
         self.now+=1
@@ -82,8 +80,6 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(self.trash.call_count,1)
 
     def test_same_version_downloaded_after_recycling_has_its_own_controls(self):
-        from local72 import LocalActions
-        self.s.cleanup_list=lambda snapshot:LocalActions.cleanup_list(self.s,snapshot)
         first,path=self.create()
         second,_=self.create("reglages.ini")
         self.assertEqual(self.run_sweep(),1)
@@ -134,37 +130,30 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(job.get("recycling72"))
         self.trash.assert_not_called()
 
-    def test_installation_rechecked_before_trash_without_recovery(self):
-        import modengine72
+    def test_only_new_transfers_and_explicit_opt_in(self):
         job,folder=self.create()
-        root=Path(self.s.data["root"])
-        root.mkdir()
-        manager=modengine72.Manager(root,self.s.home/"sauvegardes",game_open=lambda:False)
-        def readonly(loc,*,recover):
-            self.assertFalse(recover)
-            return manager
-        self.s.manager=readonly
+        self.snap["prefs"].clear()
         self.assertFalse(self.run_sweep())
-        plan=manager.plan(self.row["repo"],"v1",folder/"test.asi",[dict(source="test.asi",destination="bin/plugins")])
-        manager.install(plan,approved=plan["signature"])
-        target=root/"bin/plugins/test.asi"
-        target.write_bytes(b"mod")
+        self.snap["prefs"]={"downloads73":{"cleanupHours":48}}
+        job.pop("tracked73")
         self.assertFalse(self.run_sweep())
-        self.assertEqual(target.read_bytes(),b"mod")
-        self.assertTrue(folder.is_dir())
+        self.assertTrue(folder.exists())
         self.trash.assert_not_called()
-        target.write_bytes(b"abc")
-        original=clean.mark
-        def reserve(agent,jobs,stage):
-            original(agent,jobs,stage)
-            if stage=="pending":target.write_bytes(b"mod")
-        with patch.object(clean,"mark",side_effect=reserve):
+
+    def test_second_retention_request_during_hashing_protects_folder(self):
+        job,folder=self.create()
+        original=clean.intact
+        def request(agent,base,group):
+            ok=original(agent,base,group)
+            agent.retention_ack={"old"}
+            agent.retention_requests=[dict(id="new",target=job["id"],value="keep")]
+            return ok
+        with patch.object(clean,"intact",side_effect=request) as check:
             self.assertFalse(self.run_sweep())
-        self.trash.assert_not_called()
+            check.assert_called_once()
+        self.assertTrue(folder.is_dir())
         self.assertFalse(job.get("recycling72"))
-        self.assertEqual(target.read_bytes(),b"mod")
-        target.write_bytes(b"abc")
-        self.assertEqual(self.run_sweep(),1)
+        self.trash.assert_not_called()
 
     def test_new_transfer_during_final_check_protects_folder(self):
         job,folder=self.create()
@@ -201,20 +190,16 @@ class Cleanup(unittest.TestCase):
         self.agent.settings["cleanup48"]=False
         self.assertFalse(self.run_sweep())
         self.agent.settings.clear()
-        self.snap["installRequests"]=[{"target":"r"}]
-        self.assertFalse(self.run_sweep())
-        self.snap["installRequests"]=[]
         self.snap["commands"]=[{"target":job["id"]}]
         self.assertFalse(self.run_sweep())
         self.snap["commands"]=[]
-        for stage in clean.WAITING:
-            self.row["installState"]=dict(state=stage,tag="v1")
-            self.assertFalse(self.run_sweep())
-        self.row["installState"]=dict(state="verified",tag="v1")
-        self.s.local["r"]["deferred"]={"tag":"v1"}
+        self.row.update(local="v1",downloaded="v1",localOrigin="download")
+        self.row["repoTypeConflict"]=True
         self.assertFalse(self.run_sweep())
-        self.s.local["r"].pop("deferred")
+        self.row.pop("repoTypeConflict")
         self.assertEqual(self.run_sweep(),1)
+        self.assertEqual((self.row["local"],self.row["downloaded"]),("v1","v1"))
+        self.assertTrue(job["recycled"])
 
     def test_no_permanent_fallback(self):
         job,folder=self.create()
@@ -230,10 +215,10 @@ class Cleanup(unittest.TestCase):
         self.agent.settings["installations"]={"demo/orbite":str(self.home/"installation")}
         self.assertFalse(self.run_sweep())
         self.agent.settings.clear()
-        self.s.data["root"]=str(folder/"jeu")
+        self.agent.protected_paths73=[str(folder/"jeu")]
         self.assertFalse(self.run_sweep())
         self.s.data.clear()
-        self.s.data["game"]=str(folder/"programme.exe")
+        self.agent.protected_paths73=[str(folder/"programme.exe")]
         self.assertFalse(self.run_sweep())
         self.trash.assert_not_called()
 
@@ -257,7 +242,7 @@ class Cleanup(unittest.TestCase):
 
     def test_external_reference_without_local_receipt_is_not_disposable(self):
         j,folder=self.create()
-        self.s.local["r"].clear()
+        self.agent.settings["references71"]={"demo/orbite":[["v1",str(folder)]]}
         (self.home/"application.txt").write_text(str(folder))
         self.assertEqual(self.run_sweep(),0)
         self.trash.assert_not_called()
@@ -268,22 +253,19 @@ class Cleanup(unittest.TestCase):
             self.row["repoType"]=kind
             self.assertFalse(self.run_sweep())
         self.row["repoType"]="mod"
-        self.s.local["external"]={"protectedPaths":[str(folder)]}
+        self.agent.protected_paths73=[str(folder)]
         self.assertFalse(self.run_sweep())
         self.trash.assert_not_called()
 
     def test_browser_extension_never_becomes_temporary_after_type_change(self):
-        from local72 import LocalActions
         job,folder=self.create()
         self.row["repoType"]="extension"
         self.agent.settings["cleanup48"]=False
         self.assertFalse(self.run_sweep())
-        self.assertNotIn("temporary72",self.s.local["r"])
+        self.assertTrue(self.s.local["r"]["browserExtension72"])
         self.row["repoType"]="mod"
         self.agent.settings["cleanup48"]=True
-        clean.receipt(self.s,self.row,[job],"v1")
         self.assertFalse(self.run_sweep())
-        self.s.cleanup_list=lambda snapshot:LocalActions.cleanup_list(self.s,snapshot)
         clean.synchronize(self.s,self.snap)
         self.assertEqual(job["cleanupAt"],0)
         self.assertIsNone(self.s.cleanup_list(self.snap)[0]["deadline"])
@@ -296,8 +278,7 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(self.run_sweep())
         self.row.pop("browserExtension72")
         self.row["id"]="nouveau"
-        self.s.local["nouveau"]={"temporary72":{job["id"]:dict(version="v1",identity=job["output72"],
-                                                            root=self.s.data["root"])}}
+        self.s.local["nouveau"]={}
         self.assertFalse(self.run_sweep())
         self.assertTrue(folder.exists())
         self.trash.assert_not_called()
@@ -327,11 +308,11 @@ class Cleanup(unittest.TestCase):
 
     def test_individual_delay_and_pin(self):
         j,folder=self.create(age=86400000)
-        self.snap["prefs"]={"install72":{"cleanupHours":168}}
+        self.snap["prefs"]={"downloads73":{"cleanupHours":168}}
         self.assertFalse(self.run_sweep())
-        self.row["install72"]={"cleanupHours":0}
+        self.row["downloads73"]={"cleanupHours":0}
         self.assertFalse(self.run_sweep())
-        self.row["install72"]["cleanupHours"]=24
+        self.row["downloads73"]["cleanupHours"]=24
         clean.control(self.s,"pin",j["id"])
         self.assertFalse(self.run_sweep())
         clean.control(self.s,"unpin",j["id"])
@@ -343,8 +324,6 @@ class Cleanup(unittest.TestCase):
         self.assertIn("recycledAt72",j)
 
     def test_mobile_delay_idempotent_after_reconnect_then_keep(self):
-        from local72 import LocalActions
-        self.s.cleanup_list=lambda snapshot:LocalActions.cleanup_list(self.s,snapshot)
         j,folder=self.create(age=1000)
         k,_=self.create(name="second.dll",age=1000)
         clean.synchronize(self.s,self.snap)

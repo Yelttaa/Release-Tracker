@@ -1,5 +1,5 @@
-const cache='tracker-shell-unified-73-modes-v2'
-const assets=['/','/style.css','/app.js','/build.js','/art.js','/assets.js','/ui.js','/versions.js','/install72.js','/install-view.js','/translation-view.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
+const cache='tracker-shell-unified-73-downloads-v1'
+const assets=['/','/style.css','/app.js','/build.js','/art.js','/assets.js','/ui.js','/versions.js','/downloads73.js','/downloads-view.js','/translation-view.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
   await shell.addAll(assets.map(path=>new Request(new URL(path,self.location.origin),{cache:'reload'})))
@@ -51,8 +51,8 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   const release=valid(data?.release)?data.release:null
   const badge=Number.isSafeInteger(data?.unread)&&data.unread>=0?data.unread:null
   const expiry=/^expiry-(30|7|1|0)$/.exec(data?.type||'')
-  const type=expiry?'expiry':['digest','test','health','down','up','withdrawn','failure','zip','transfer','reminder','pending','extracted','installation'].includes(data?.type)?data.type:'release'
-  const installation=type==='installation'&&valid(data?.installation)?data.installation:null
+  const type=expiry?'expiry':['digest','test','health','down','up','withdrawn','failure','zip','transfer','reminder','pending','extracted'].includes(data?.type)?data.type:'release'
+
   const summary=/^\d+ publication\(s\) en 24 h · \d+ non lue\(s\)$/.test(data?.summary)?data.summary:'Ton récapitulatif est disponible.'
   const body={digest:summary,expiry:expiry?.[1]==='0'?'Accès GitHub expiré. Consulte les réglages.':'Renouvellement GitHub · J−'+expiry?.[1]+'. Consulte les réglages.',
     test:'Touche pour ouvrir la fiche de la publication.',health:'Changement de disponibilité du suivi.',withdrawn:'Une publication a été retirée.',failure:'Transfert interrompu. Consulte les transferts pour réessayer.',zip:'Fichier téléchargé et vérifié sur le PC.',transfer:'Téléchargement et extraction terminés sur le PC.',
@@ -65,7 +65,7 @@ self.addEventListener('push',event=>event.waitUntil((async()=>{
   const key=valid(data?.event)?data.event:(release||'inbox')
   await self.registration.showNotification(title,{
     body:rich?display.body:(body||'Une nouvelle alerte est disponible.'),icon:'/192.png',
-    tag:type+'-'+(['zip','transfer','failure','pending','installation'].includes(type)?key:(release||key)),renotify:false,data:{release,installation,expiry:!!expiry}
+    tag:type+'-'+(['zip','transfer','failure','pending'].includes(type)?key:(release||key)),renotify:false,data:{release,expiry:!!expiry}
   })
   if(badge!==null)try{await self.navigator.setAppBadge?.(badge)}catch{}
 })()))
@@ -73,14 +73,13 @@ self.addEventListener('notificationclick',event=>{
   event.notification.close()
   event.waitUntil((async()=>{
     const id=event.notification.data?.release
-    const installation=event.notification.data?.installation
-    const target=new URL(event.notification.data?.home?'/#home':event.notification.data?.expiry?'/#settings':valid(installation)?'/#i/'+installation:valid(id)?'/#p/'+id:'/#bell',self.location.origin)
+
+    const target=new URL(event.notification.data?.home?'/#home':event.notification.data?.expiry?'/#settings':valid(id)?'/#p/'+id:'/#bell',self.location.origin)
     const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true})
     const app=windows.find(c=>new URL(c.url).origin===target.origin&&new URL(c.url).pathname==='/')
     if(!app)return self.clients.openWindow(target.href)
     if(event.notification.data?.home)return app.focus()
-    if(valid(installation))app.postMessage({installation})
-    else if(valid(id))app.postMessage({release:id})
+    if(valid(id))app.postMessage({release:id})
     else await app.navigate(target.href)
     return app.focus()
   })())

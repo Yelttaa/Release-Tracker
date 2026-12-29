@@ -76,24 +76,69 @@ class WindowsTests(unittest.TestCase):
             self.agent.run_job(job)
         return job
 
+    def test_failed_sql_commit_never_reports_success(self):
+        self.agent.accept(self.cmd)
+        job=self.agent.jobs[self.cmd["id"]]
+        self.agent.dirty.clear()
+        before=dict(job)
+        self.agent.db.execute("CREATE TRIGGER refuse BEFORE UPDATE ON operations BEGIN SELECT RAISE(ABORT,'test'); END")
+        with self.assertRaises(windows.sqlite3.Error):
+            self.agent.update(job,state="done",verified=True,completedAt=1)
+        self.assertEqual(job,before)
+        self.assertFalse(self.agent.dirty)
+
+    def test_archive_failure_still_opens_successful_download(self):
+        self.agent.can_open=True
+        self.agent.settings["keep_versions"]=False
+        with patch.object(self.agent,"archive_previous",side_effect=OSError) as move, patch("windows.os.startfile",create=True) as launch:
+            job=self.start()
+            move.assert_called_once()
+            launch.assert_called_once_with(str(self.agent.folder(job)))
+            self.assertEqual(job["state"],"done")
+
     def test_zip_only_checked_and_reopened(self):
         self.cmd.update(zipOnly=True)
         self.agent.can_open=True
         with patch("windows.os.startfile",create=True) as launch:
             j=self.start()
             directory=self.agent.folder(j)
-            launch.assert_called_once_with(str(directory.parent))
-        self.assertFalse(directory.exists())
+            launch.assert_called_once_with(str(directory))
+        self.assertTrue(directory.is_dir())
         self.assertFalse(j["removed"] or j["extracted"])
         self.assertEqual(j["state"],"done")
         self.assertTrue(j["verified"])
-        path=directory.parent / "atlas - v1.zip"
+        path=directory / "download.zip"
         self.assertEqual(path.read_bytes(),self.api.data)
         new=self.create()
         new.can_open=True
         self.assertEqual(new.checked_destination(new.jobs[j["id"]]),str(path.parent))
         path.write_bytes(b"remplacement")
         with self.assertRaises(ValueError):new.checked_destination(j)
+
+    def test_completion_wakes_relay_only_after_commit(self):
+        import unified71
+        from threading import Event
+        wake=Event()
+        client=unified71.Client(self.agent,wake)
+        self.assertFalse(wake.is_set())
+        job=self.start()
+        self.assertTrue(wake.is_set())
+        self.assertEqual(self.create().jobs[job["id"]]["state"],"done")
+        self.assertFalse(client.pending)
+
+    def test_remote_request_cannot_write_into_game_or_change_local_preferences(self):
+        self.cmd.update(install72={"autoInstall":True},installAfter=True,
+                        downloads73={"deleteZip":True},openFolder=True)
+        self.agent.settings["archive71"]={"demo/atlas":{"open":False,"keepZip":True}}
+        self.agent.can_open=True
+        with patch("windows.os.startfile",create=True) as launch:
+            job=self.start()
+        self.assertNotIn("install72",job["command"])
+        self.assertNotIn("installAfter",job["command"])
+        self.assertTrue((self.agent.folder(job)/"paquet/data.txt").is_file())
+        self.assertFalse(job["removed"])
+        launch.assert_not_called()
+        self.assertTrue((self.root/"files/atlas - v1.zip").is_file())
 
     def test_zip_only_block_unsafe(self):
         self.cmd.update(zipOnly=True)
@@ -129,12 +174,46 @@ class WindowsTests(unittest.TestCase):
         self.start()
         self.assertTrue((path/"ajout.txt").exists())
 
+    def test_never_relocate_legacy_or_protected_outputs(self):
+        self.agent.settings["keep_versions"]=False
+        first=self.start()
+        path=self.agent.folder(first)
+        self.agent.update(first,completedAt=1)
+        candidate=dict(first,command=dict(self.cmd,tag="v2"),completedAt=10)
+        first.pop("tracked73")
+        self.agent.archive_previous(candidate)
+        self.assertTrue(path.is_dir())
+        first["tracked73"]=True
+        self.agent.protected_paths73=[str(path)]
+        self.agent.archive_previous(candidate)
+        self.assertTrue(path.is_dir())
+        self.agent.protected_paths73=[]
+        self.cmd=dict(self.cmd,release="gh-2",tag="v2",id=str(uuid.uuid4()),keepOldExplicit=True)
+        self.assertEqual(self.start()["state"],"done")
+        self.assertTrue(path.is_dir())
+
+    def test_after_success_archiving_error_cannot_undo_the_result(self):
+        self.agent.settings["keep_versions"]=False
+        with patch.object(self.agent,"archive_previous",side_effect=OSError("indisponible")):
+            job=self.start()
+        self.assertTrue(job["verified"])
+        self.assertEqual(job["state"],"done")
+
+    def test_private_open_lock_supersedes_remote_and_local_overrides(self):
+        self.agent.can_open=True
+        self.agent.settings.update(open_folder=False,archive71={"demo/atlas":{"open":True}})
+        self.cmd.update(openFolder=True)
+        with patch("windows.os.startfile",create=True) as launch:
+            self.assertEqual(self.start()["state"],"done")
+        launch.assert_not_called()
+
     def test_disconnect_resume_verified_boundary(self):
         self.api.failure = "break"
         job = self.start()
         self.assertEqual(self.api.requests, [0, 19])
         self.assertEqual(job["state"], "done")
         self.assertTrue(job["removed"] and self.agent.valid_folder(job))
+        self.assertTrue((self.agent.folder(job)/"paquet/data.txt").is_file())
         self.assertEqual(list(self.root.rglob("*.zip")), [])
 
     def test_missing_digest_no_partial_merge(self):

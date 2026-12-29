@@ -4,7 +4,7 @@ import {mkdir} from 'node:fs/promises'
 import {once} from 'node:events'
 import assert from 'node:assert/strict'
 import {appVersion} from '../public/build.js'
-import manifest from '../release72.json' with {type:'json'}
+import manifest from '../release73.json' with {type:'json'}
 
 assert.match(appVersion,/^\d+\.\d+\.\d+$/)
 assert.equal(appVersion.split('.').reduce((value,n)=>value*100+Number(n),0),manifest.build)
@@ -93,5 +93,5 @@ try{
 // Scénarios autonomes, chacun avec son propre relais de démonstration local.
 await import('./mobile-layout.mjs')
 await import('./mobile-scenarios.mjs')
-await import('./install-ui72.mjs')
+await import('./downloads-ui73.mjs')
 await import('./translation-ui72.mjs')

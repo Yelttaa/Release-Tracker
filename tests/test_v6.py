@@ -206,37 +206,13 @@ class DashboardTests(unittest.TestCase):
             app.Receiver(self.topic,True).receive(event,self.fail)
             self.assertEqual(len(app.preferences["inbox"]),1)
 
-    def test_portable_copy(self):
-        with tempfile.TemporaryDirectory() as d,\
-             patch.object(app.os,"startfile",create=True) as launch:
-            source=Path(d)/"original"
-            source.mkdir()
-            (source/"version.txt").write_text("1.0")
-            (source/"personal.txt").write_text("local")
-            path=Path(d)/"release.zip"
-            with app.zipfile.ZipFile(path,"w") as archive:
-                archive.writestr("version.txt","2.0")
-                archive.writestr("new.txt","new")
-            args=(source,path,"v2",app.file_hash(path))
-            conflicts=app.prepare_update(*args)
-            self.assertEqual(conflicts,{"version.txt"})
-            with self.assertRaises(ValueError):app.prepare_update(*args,approved=set())
-            backup,stage=app.prepare_update(*args,approved=conflicts)
-            self.assertEqual(app.local_version(stage),"2.0")
-            self.assertEqual(app.local_version(source),"1.0")
-            self.assertFalse((source/"new.txt").exists())
-            self.assertEqual((stage/"personal.txt").read_text(),"local")
-            restored=app.restore_snapshot(backup)
-            self.assertEqual(app.local_version(restored),"1.0")
-            self.assertEqual((restored/"personal.txt").read_text(),"local")
-            launch.assert_not_called()
-
     def test_unsafe_archives(self):
         for name in ("../escape","C:/test","/absolute","CON.txt","file:extra","dir\\..\\file","version.TXT"):
             with self.subTest(name=name),app.zipfile.ZipFile(io.BytesIO(),"w") as archive:
                 archive.writestr("version.txt","2")
                 archive.writestr(name,"data")
-                with self.assertRaises(ValueError):app.plan_archive(archive,"v2")
+                import archives65 as az
+                with self.assertRaises(az.Unsafe):az.plan(archive)
 
     def test_versions(self):
         self.assertEqual(app.compare_versions("1.10","v1.9"),"Version locale plus récente")

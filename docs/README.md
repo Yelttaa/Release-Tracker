@@ -2,13 +2,9 @@
 
 Pour préparer un poste de développement, suivre le [guide du dépôt](../README.md). Pour configurer un nouveau relais, consulter le [guide de déploiement](DEPLOIEMENT.md). Sur une installation existante, conserver l’origine HTTPS, les identités et la base. La [procédure Windows](UNIFIED.md) décrit la récupération et le retour arrière.
 
-## Branche de développement 7.2
-
-Consulter le [guide des installations](INSTALLATIONS.md) pour la copie contrôlée, la gestion des configurations, les tests et la transition. Le [parcours de validation 7.2](INSTALLATIONS-V72.md) décrit les types de dépôts, l’inventaire, les choix de fichiers et les limites de l’analyse des guides. Le manifeste `mobile/release72.json` couvre les modules de développement, dont l’inventaire, la gestion des extensions et les opérations locales. Le manifeste 7.1 reste réservé aux lanceurs existants.
-
 ## Contrats de distribution
 
-**Windows.** Le lanceur existant recherche la dernière révision signée modifiant `mobile/release71.json`. Il vérifie une liste fermée de 21 chemins et le contenu de chaque fichier. Ces chemins comprennent neuf modules Python et le verrou des dépendances Qt à la racine, ainsi que onze fichiers sous `mobile/`. Le canal historique cherche aussi directement `Receiver.py`. Un déplacement vers `desktop/` demanderait d’abord une transition des lanceurs. Un simple module de redirection ne suffirait pas puisque le téléchargeur n’installe que les fichiers du manifeste.
+**Windows.** Le client 7.3 utilise `mobile/release73.json`. Le moteur de copie et les modules d’inventaire ont été retirés. Les lanceurs antérieurs vérifient des listes de fichiers différentes. Conserver leurs manifestes à l’identique et suivre le [guide de transition](TRANSITION-73.md). Les outils de développement et les profils ne sont pas distribués.
 
 **PWA et relais.** Le site est servi depuis `mobile/public/`. Wrangler assemble le Worker depuis `mobile/worker.mjs`. Les jeux de données fictifs, le serveur local et le simulateur Web Push sont dans `mobile/demos/`. La commande de compilation utilise `mobile/tools/build-version.mjs` pour synchroniser la version affichée. Les tests contrôlent le contenu de la publication statique et les sources réellement incluses dans le Worker compilé.
 

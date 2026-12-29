@@ -1048,7 +1048,7 @@ class Window(QMainWindow):
             if self.page==2:return model.identified(rt,row)
             return {"Tous":True,"Suivis":active,"Favoris":star and active,"Retirés":not active,
                     "En erreur":active and m.get("failed"),"Préversions":m.get("beta"),
-                    "Inconnus":not (m.get("local") or m.get("downloaded"))}[self.mode]
+                    "Inconnus":not m.get("local")}[self.mode]
         def version(v):
             return tuple((1,int(s)) if s.isdigit() else (0,s.lower()) for s in re.split(r"([0-9]{1,9})",v or ""))
         def order(row):
@@ -1065,7 +1065,7 @@ class Window(QMainWindow):
         t.horizontalHeader().setSortIndicator(self.order[0],Qt.DescendingOrder if self.order[1] else Qt.AscendingOrder)
         for i,row in enumerate(self.visible):
             name,star,active,m=row
-            fill(t,i,["","",m.get("local") or m.get("downloaded") or "—",m.get("tag","—"),rt.date_text(rt.publication(m)),
+            fill(t,i,["","",m.get("local") or "—",m.get("tag","—"),rt.date_text(rt.publication(m)),
                       rt.date_text(m.get("checked"),"%d/%m %H:%M"),""])
             b=button("",lambda r=row:self.edit([r],"star2"),"star","quiet")
             b.setIcon(icon("star",COLORS["orange"] if star else DIM,star))
@@ -1116,8 +1116,6 @@ class Window(QMainWindow):
             ("box","Gestion des fichiers" if getattr(self,"unified",False) else "Extraction des ZIP",lambda:self.archive_settings(row)),
             ("folder","Dossier des téléchargements",lambda:self.folder(row,False)),
             ("bell","Notifications",lambda:self.rules(row)),
-            ("device","Associer un dossier installé",lambda:self.folder(row,True)),
-            ("box","Installation et sauvegardes",lambda:self.install(row)),
             ("pause","Suspendre le suivi" if active else "Réactiver le suivi",lambda:self.edit([row],"remove1" if active else "restore1")),
             ("close","Retirer du suivi" if active else "Rétablir",lambda:self.edit([row],"remove1" if active else "restore1"))]:
             if key=="down" and getattr(self,"unified",False) and not self.download_options(row):continue
@@ -1304,7 +1302,6 @@ class Window(QMainWindow):
             ignored=m.get("rule",{}).get("ignore")==m["tag"]
             h.addWidget(button("Ne plus ignorer" if ignored else "Ignorer cette version",lambda:command("undo2" if ignored else "ignore2")))
             h.addWidget(button("Rappel dans 24 h",lambda:command("remind2"),"clock"))
-        h.addWidget(button("Installer…",lambda:(dlg.accept(),self.install(row)),"box"))
         selected=[]
         dl=button("Télécharger",lambda:(dlg.accept(),self.queue_rows([selected[0]])),"down","main")
         dl.setEnabled(False)
@@ -1424,10 +1421,7 @@ class Window(QMainWindow):
         if getattr(self,"file_preview",self.demo):return self.say("Les dossiers personnels restent inaccessibles dans l’aperçu.")
         path=QFileDialog.getExistingDirectory(self,"Associer un dossier")
         if not path:return
-        if installation:
-            try:self.rt.check_directory(Path(path))
-            except (OSError,ValueError):return self.say("Dossier incompatible ou protégé.")
-        self.cfg.setdefault("installations" if installation else "folders",{})[row[0].lower()]=path
+        self.cfg.setdefault("folders",{})[row[0].lower()]=path
         self.save()
         self.refresh()
 
@@ -1454,7 +1448,7 @@ class Window(QMainWindow):
         for i,title in enumerate(["File d’attente","Historique","Fichiers disponibles" if getattr(self,"unified",False) else "ZIP disponibles"]):
             h.addWidget(button(title,lambda idx=i:self.tab(idx),None,"active" if self.transfer_tab==i else "quiet"))
         h.addStretch()
-        if hasattr(self,"mods"):h.addWidget(self.toolbar_button(880,"Conservation",self.mods.retention,"time"))
+        if hasattr(self,"retention"):h.addWidget(self.toolbar_button(880,"Conservation",self.retention,"time"))
         h.addWidget(self.toolbar_button(580,"Tout télécharger",self.archive_batch,"down","main"))
         self.canvas.addWidget(bar)
         self.job_area=None
@@ -1864,118 +1858,6 @@ class Window(QMainWindow):
         v.addStretch()
 
     def backups(self):
-        bar,h=line(True)
-        self.source=combo([r[0] for r in self.rows],"")
-        h.addWidget(self.source,1)
-        def selected():
-            return next(r for r in self.rows if r[0]==self.source.currentText())
-        attach=button("Associer",lambda:self.folder(selected(),True),"folder")
-        install=button("Préparer une mise à jour",lambda:self.install(selected()),"box","main")
-        attach.setEnabled(bool(self.rows))
-        install.setEnabled(bool(self.rows))
-        h.addWidget(attach)
-        h.addWidget(install)
-        self.canvas.addWidget(bar)
-        body,v=line(False,14,(2,2,10,8))
-        self.canvas.addWidget(scroll(body),1)
-        info=Card()
-        panel_header(info,"Installation facultative")
-        note=text("Les fichiers sont comparés avant validation. Une sauvegarde et une copie séparée sont créées. L’installation d’origine reste intacte, même en cas d’échec.",13,DIM)
-        note.setWordWrap(True)
-        info.col.addWidget(note)
-        v.addWidget(info)
-        records=self.cfg.get("snapshots",[])
-        if getattr(self,"file_preview",self.demo) and not records:
-            records=[[r[0],r[3].get("local","—"),int(time.time())-86400*(i+1),"",""]
-                     for i,r in enumerate(self.rows[:2])]
-        previous=self.cfg.get("backups",{})
-        records=records+[[key,"—",0,path,""] for key,path in previous.items() if not any(r[3]==path for r in records)]
-        v.addWidget(text("Sauvegardes locales",16,INK,True))
-        if not records:v.addWidget(text("Aucune sauvegarde enregistrée.",13,DIM))
-        for record in reversed(records):
-            name,version,stamp,path,stage=record
-            card=Card()
-            bar,h=line(True)
-            h.addWidget(self.avatar(name))
-            box,b=line(False,3)
-            b.addWidget(text(self.alias(name)+"   ·   "+(version or "—"),14,INK,True,elide=True))
-            b.addWidget(text(self.rt.date_text(stamp,"%d/%m/%Y à %H:%M"),12,DIM))
-            h.addWidget(box,1)
-            h.addWidget(button("Dossier",lambda p=path:self.destination(p),"folder"))
-            h.addWidget(button("Restaurer une copie",lambda rec=record:self.restore(rec),"time"))
-            card.col.addWidget(bar)
-            v.addWidget(card)
+        v=self.canvas
+        v.addWidget(text("Les sauvegardes de données restent disponibles dans le client unifié.",13,DIM))
         v.addStretch()
-
-    def install(self,row):
-        name,_,_,m=row
-        key=name.lower()
-        tag=m.get("tag")
-        source=self.cfg.get("installations",{}).get(key)
-        if getattr(self,"file_preview",self.demo):return self.plan(row,None,[["version.json","Conflit"],["ressources/notice.txt","Identique"],["guide.txt","Nouveau"]])
-        if not source:return self.folder(row,True)
-        def usable(entry):
-            return len(entry)>=4 and (entry[2] or (len(entry)>8 and entry[7] and entry[8]))
-        choices=[u for u,n in model.archive_options(self.rt,row) if usable(self.past.get(u,[]))]
-        if not choices:return self.say("Télécharge d’abord une archive vérifiée de cette version.")
-        url=choices[0]
-        if len(choices)>1:
-            labels=[unquote(u.rsplit("/",1)[1]) for u in choices]
-            choice,ok=choose_item(self,"Installation","Archive vérifiée",labels,0,False)
-            if not ok:return
-            url=choices[labels.index(choice)]
-        entry=self.past[url]
-        args=(Path(source),Path(entry[2] or entry[7]),tag,entry[3],None if entry[2] else entry[8])
-        self.say("Comparaison des fichiers en cours…")
-        self.submit("plan",lambda:az.use_verified(self.rt,self.rt.preview_files,*args),lambda files:self.plan(row,args,files))
-
-    def plan(self,row,args,files):
-        dlg,v=self.dialog("Avant installation",670)
-        dlg.resize(670,510)
-        helptext=text("Les conflits concernent uniquement la nouvelle copie. Aucun fichier de l’installation actuelle ne sera remplacé.",13,DIM)
-        helptext.setWordWrap(True)
-        v.addWidget(helptext)
-        tree=table(["Fichier","Comparaison"])
-        tree.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
-        tree.setColumnWidth(1,140)
-        for i,pair in enumerate(files):
-            fill(tree,i,pair)
-            tree.item(i,1).setForeground(QColor(COLORS["orange"] if pair[1]=="Conflit" else self.accent))
-        v.addWidget(tree)
-        consent=QCheckBox("Je valide la sauvegarde et la création d’une copie séparée.")
-        v.addWidget(consent)
-        apply=button("Créer les copies" if not getattr(self,"file_preview",self.demo) else "Simuler la préparation",dlg.accept,"box","main")
-        apply.setEnabled(False)
-        consent.toggled.connect(apply.setEnabled)
-        v.addWidget(apply)
-        if not dlg.exec():return
-        if getattr(self,"file_preview",self.demo):return self.say("Simulation terminée • aucun accès au disque")
-        name,_,_,meta=row
-        def ready(result):
-            backup,stage=result
-            self.cfg.setdefault("snapshots",[]).append([name,meta.get("local") or "Inconnue",int(time.time()),str(backup),str(stage)])
-            self.save()
-            self.navigate(6)
-            if QMessageBox.question(self,"Nouvelle copie prête",
-                    f"{stage}\nAssocier ce nouveau dossier à Release Tracker ?",
-                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
-                self.associate_copy(name,stage,meta["tag"])
-        approved={n for n,action in files if action!="Nouveau"}
-        self.say("Sauvegarde et préparation de la copie…")
-        self.submit("installation",lambda:az.use_verified(self.rt,self.rt.prepare_update,*args,approved=approved),ready)
-
-    def associate_copy(self,name,directory,version):
-        self.cfg.setdefault("installations",{})[name.lower()]=str(directory)
-        self.cfg.setdefault("installed",{})[name.lower()]=[str(directory),version]
-        self.save()
-        self.refresh()
-
-    def restore(self,record):
-        if getattr(self,"file_preview",self.demo):return self.say("Restauration simulée • aucune modification du disque.")
-        name,version,_,backup,_=record
-        if QMessageBox.question(self,"Restauration","Créer une nouvelle copie de cette sauvegarde et lui associer le suivi ?",
-                                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
-        def done(target):
-            self.associate_copy(name,target,version)
-            self.destination(target)
-        self.submit("restore",lambda:self.rt.restore_snapshot(Path(backup)),done)

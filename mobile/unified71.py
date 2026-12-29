@@ -1,4 +1,4 @@
-"""Client Windows V7.2. Une boucle de commandes, une icône et une fenêtre différée."""
+"""Client Windows V7.3. Une boucle de commandes, une icône et une fenêtre différée."""
 import ctypes
 import json
 import queue
@@ -42,10 +42,15 @@ class Client:
 
     def __init__(self,agent,wake):
         self.agent,self.wake=agent,wake
+        # Réveiller la boucle dès qu'un résultat a été enregistré sur le disque.
+        agent.transfer_wake=wake
         self.api=agent.api
         self.path=agent.root/"pending71.dpapi"
         self.lock=threading.RLock()
-        self.pending=read_private(self.path,[])
+        # Les anciens brouillons restent dans la sauvegarde, sans rejouer leurs actions.
+        self.pending=[p for p in read_private(self.path,[]) if p.get("kind")=="change"
+                      and p.get("value",{}).get("field") not in
+                      ("installAfter","autoInstall","install72","installState","smartInstall")]
         self.settings=getattr(agent,"settings",None)
         if self.settings is None:self.settings=read_private(agent.root/"settings71.dpapi",{})
         self.conflict=None
@@ -54,14 +59,18 @@ class Client:
         self.recheck=threading.Event()
         self.recheck.set()
         self.review_lock=threading.Lock()
-        self.baseline72=[i for i,j in getattr(agent,"jobs",{}).items() if j.get("state")=="done"
-                         and not j.get("command",{}).get("auto72")]
-        agent.install_capable72=True
         self.cleanup_at=0
+        self._retention=None
 
-    def mod_action(self,op,repo_id="",**params):
-        from modservice72 import action
-        return action(self,op,repo_id,**params)
+    def retention_service(self):
+        with self.lock:
+            if self._retention is None:
+                from cleanup72 import Retention
+                self._retention=Retention(self)
+            return self._retention
+
+    def retention(self,op,jid=None):
+        return self.retention_service().call(op,jid)
 
     def remember(self):
         save_private(self.agent.root/"settings71.dpapi",self.settings)
@@ -115,38 +124,9 @@ class Client:
             self.store(changes)
             self.flush()
 
-    def verify(self,r,detach=False):
-        import installation71 as audit
-        name=r["repo"].lower()
-        with self.review_lock:
-            if detach:tag,result=None,"dissocié"
-            else:
-                path=self.settings.get("installations",{}).get(name)
-                windows.require(path)
-                try:
-                    folder=audit.directory(path,self.agent.root)
-                    refs=audit.sources(self.agent,self.settings,name)
-                    tag,result=audit.identify(folder,refs)
-                except (ValueError,OSError):
-                    tag,result=None,"indisponible"
-            # La clé de comparaison protège aussi les changements intervenus pendant la lecture du disque.
-            if tag!=r.get("verifiedTag"):
-                self.api.send(op="desktop-files",target=r["id"],before=r.get("local"),
-                              previous=r.get("verifiedAt"),tag=tag)
-            return tag,result
-
     def review(self):
-        from modservice72 import service
-        installs=service(self)
-        installs.review()
         import cleanup72
-        cleanup72.review(installs)
-        if not self.settings.get("installations"):return
-        snapshot=self.load()
-        for r in snapshot["repos"]:
-            if installs.local.get(r["id"],{}).get("allowed"):continue
-            if r.get("active") and r.get("approved") and self.settings["installations"].get(r["repo"].lower()):
-                self.verify(r)
+        cleanup72.review(self.retention_service())
 
     def authorize(self,name):
         name=windows.validate_repo(name.lower())
@@ -190,7 +170,7 @@ def work(agent,stop,wake,client):
             if client.pending and not client.conflict:
                 with client.lock:client.flush()
             pause=agent.poll()
-            if (getattr(agent,"discover73",False) or getattr(agent,"install_requests",None) or getattr(agent,"retention_requests",None)
+            if (getattr(agent,"retention_requests",None)
                     or time.time()*1000>=getattr(client,"cleanup_at",float("inf"))):client.recheck.set()
             with agent.lock:
                 completed=sum(j["state"]=="done" for j in agent.jobs.values())

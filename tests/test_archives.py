@@ -191,17 +191,12 @@ class Archives(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         self.client.return_value.open.assert_not_called()
 
-    def test_assisted_update_after_zip_removal(self):
+    def test_modified_extracted_folder_invalidates_proof(self):
         record=self.transfer()
-        original=self.root/"installed"
-        original.mkdir()
-        (original/"version.txt").write_text("0.8")
-        args=(original,Path(record[7]),"v1",record[3],record[8])
-        plan=az.use_verified(rt,rt.preview_files,*args)
-        self.assertIn(["version.txt","Conflit"],plan)
-        (Path(record[7])/"version.txt").write_text("modified")
-        with self.assertRaises(az.Unsafe):az.use_verified(rt,rt.preview_files,*args)
-        self.assertEqual((original/"version.txt").read_text(),"0.8")
+        folder=Path(record[7])
+        self.assertEqual(az.fingerprint(folder),record[8])
+        (folder/"version.txt").write_text("modified")
+        self.assertNotEqual(az.fingerprint(folder),record[8])
 
     def test_previous_versions_protected(self):
         rt.preferences["keep_versions"]=False

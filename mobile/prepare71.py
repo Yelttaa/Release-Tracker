@@ -23,36 +23,12 @@ def local_file(p):
     return p.read_bytes()
 
 
-def installed_version(directory,known,tags):
-    # Seul le répertoire explicitement associé est admis. Aucun parcours récursif des jeux.
-    try:
-        path=windows.archive.safe_path(Path(directory))
-        if not path.is_dir():return None
-        values=set()
-        for name in legacy.VERSION_FILES:
-            f=path/name
-            if f.is_file() and not windows.archive.linked(f) and f.stat().st_size<=65536:
-                version=legacy.manifest_version(name,f.read_bytes())
-                if version:values.add(version)
-        if known and known[0]==directory and known[1]:values.add(known[1])
-        if len(values)!=1:return None
-        value=values.pop()
-        if not TAG.fullmatch(value):return None
-        if known and known[0]==directory and known[1]==value:return value
-        # Un numéro de dépendance sans correspondance documentée ne suffit pas.
-        matches=[t for t in tags if t.removeprefix('v')==value.removeprefix('v')]
-        return matches[0] if len(matches)==1 else None
-    except (ValueError,OSError,TypeError,IndexError):
-        return None
-
-
 def recover(catalogue,profile,jobs):
     prefs=profile.get("preferences",{})
     history=list(profile.get("completed",{}).items())+prefs.get("transfers",[])
     results={}
     for source in catalogue:
         name=windows.validate_repo(source["repo"].lower())
-        tags={p["tag"] for p in source.get("summaries",[])}
         options=[]
         earliest={}
         for url,item in history:
@@ -61,13 +37,12 @@ def recover(catalogue,profile,jobs):
             if repo.lower()!=name or not TAG.fullmatch(tag):continue
             if item[1].startswith(("Extraction terminée","Déjà extrait","Terminé")) and item[3] and item[4]>0:
                 options.append((int(item[0]*1000),tag,bool(item[8] and item[9]),"windows"))
-                tags.add(tag)
         for job in jobs:
             c=job["command"]
             if c["repo"]!=name or job["state"]!="done":continue
-            if job.get("verified") and c.get("zipOnly") and job.get("archiveHash") and job.get("bytes")==c.get("total") and TAG.fullmatch(c["tag"]):
+            if (job.get("verified") and job.get("bytes")==c.get("total") and TAG.fullmatch(c["tag"])
+                    and (job.get("fileHash") or (c.get("zipOnly") or job.get("retained")) and job.get("archiveHash"))):
                 options.append((job.get("completedAt") or 0,c["tag"],False,"mobile"))
-                tags.add(c["tag"])
                 continue
             if not (job.get("verified") and job.get("extracted") and job.get("count") and
                     job.get("proof") and job.get("bytes")==c.get("total") and TAG.fullmatch(c["tag"])):continue
@@ -76,7 +51,6 @@ def recover(catalogue,profile,jobs):
                 # Les commandes V7 ont un délai de six heures. Un transfert ne peut
                 # pas précéder sa demande. Ne pas en déduire une heure de fin.
                 earliest[c["tag"]]=max(earliest.get(c["tag"],0),c["expires"]-21600000)
-            tags.add(c["tag"])
         versions={x[1] for x in options}
         # Sans horodatage V7 historique, ne pas inventer l'ordre de versions concurrentes.
         latest=max(options) if options and (len(versions)==1 or all(x[0] for x in options)) else None
@@ -86,8 +60,10 @@ def recover(catalogue,profile,jobs):
             if earliest.get(tag,0)>max(x[0] for x in options):
                 latest=next(x for x in options if x[1]==tag and not x[0])
         if latest and any(x[0]==latest[0] and x[1]!=latest[1] for x in options):latest=None
-        directory=prefs.get("installations",{}).get(name)
-        installed=installed_version(directory,prefs.get("installed",{}).get(name),tags) if directory else None
+        # Une reprise importe les déclarations, sans parcourir le dossier du jeu.
+        known=prefs.get("installed",{}).get(name)
+        installed=(known[1] if isinstance(known,(list,tuple)) and len(known)==2
+                   and isinstance(known[1],str) and TAG.fullmatch(known[1]) else None)
         results[name]=dict(downloaded=latest[1] if latest else None,at=latest[0] if latest else None,
             dateSource=("extraction" if latest and latest[3]=="mobile" and any(
                 j["command"]["repo"]==name and j["command"]["tag"]==latest[1] and

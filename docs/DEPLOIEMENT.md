@@ -73,7 +73,7 @@ Renseigner uniquement le fichier local ignoré `.local/pc/sources.json`. Les val
 ]
 ```
 
-Le champ `local` est une indication manuelle facultative. Aucune lecture des installations personnelles. La liste limite l’ouverture et le téléchargement sur le PC. L’ajout d’un dépôt public depuis le mobile active sa surveillance côté relais. Il faut aussi autoriser cette source côté PC et relancer ce client pour ses commandes. Les favoris et le suivi modifiés dans la PWA prennent ensuite le pas sur les valeurs initiales et sont copiés dans la table SQLite locale `sources`. Utiliser uniquement le profil de recette.
+Le champ `local` contient la déclaration du catalogue, corrigible sur les deux appareils. Aucune lecture des installations personnelles. La liste limite l’ouverture et le téléchargement sur le PC. L’ajout d’un dépôt public depuis le mobile active sa surveillance côté relais. Il faut aussi autoriser cette source côté PC et relancer ce client pour ses commandes. Les favoris et le suivi modifiés dans la PWA prennent ensuite le pas sur les valeurs initiales et sont copiés dans la table SQLite locale `sources`. Utiliser uniquement le profil de recette.
 
 ```powershell
 python -B windows.py run --open

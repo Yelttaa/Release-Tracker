@@ -128,6 +128,9 @@ test('Agent Python et relais HTTP • vrai ZIP, pause, reprise, extraction et re
   assert.ok(job().verified&&job().removed&&job().extracted)
   assert.equal(job().count,2)
   assert.equal(labtest.state().jobs.length,1)
+  assert.equal(labtest.state().repos[0].local,'v101')
+  assert.equal(labtest.state().repos[0].downloaded,'v101')
+  assert.equal(labtest.state().notices.filter(n=>n.type==='transfer').length,1)
   if(process.env.RT_RENDER==='1')await renderReport(running,labtest.state())
 })
 
@@ -370,7 +373,7 @@ test('Un accusé réémis après une coupure ne répète ni le transfert ni sa c
   assert.throws(()=>t.act('download',c.release),e=>e.status===409)
 })
 
-test('Le ZIP n’est renseigné qu’après validation de l’extraction et reste distinct du logiciel installé', async()=>{
+test('Le ZIP et la déclaration sont renseignés ensemble après validation de l’extraction', async()=>{
   const t=lab()
   t.pc({sources:[{repo:'demo/atlas'}]})
   t.release()
@@ -382,12 +385,13 @@ test('Le ZIP n’est renseigné qu’après validation de l’extraction et rest
   const done={...x,state:'done',seq:2,count:1,extracted:true}
   t.pc({reports:[done]})
   const r=t.state().repos[0]
-  assert.equal(r.local,null)
+  assert.equal(r.local,'v101')
+  assert.equal(r.localOrigin,'download')
   assert.equal(r.downloaded,'v101')
   const {repoList,sheet}=await import('../public/pages.js')
   const {hasUpdate}=await import('../public/ui.js')
   const view=repoList(t.state(),'all','')
-  assert.match(view,/Téléchargée · v101/)
+  assert.match(view,/v101/)
   assert.doesNotMatch(view,/Non détectée/)
   assert.match(sheet(t.state(),'repoInfo',r.id,false)[1],/Téléchargée sur PC/)
   assert.equal(hasUpdate(r),false)
@@ -395,7 +399,7 @@ test('Le ZIP n’est renseigné qu’après validation de l’extraction et rest
   assert.equal(hasUpdate(t.state().repos[0]),true)
   t.pc({sources:[{repo:'demo/atlas',local:'101'}]})
   const current=t.state().repos[0]
-  assert.equal(current.local,'101')
+  assert.equal(current.local,'v101')
   assert.equal(current.downloaded,'v101')
   assert.match(sheet(t.state(),'repoInfo',r.id,false)[1],/Installée/)
   assert.equal(hasUpdate({...current,tag:'v101',releases:current.releases.slice(1)}),false)

@@ -6,7 +6,6 @@ import re
 import secrets
 import sys
 import time
-import threading
 import uuid
 import zipfile
 import subprocess
@@ -16,7 +15,7 @@ from urllib.error import HTTPError
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 import windows
-from unified71 import Client,read_private,save_private
+from unified71 import read_private,save_private
 
 lab=windows.HERE/".local"/"lab71"
 require=windows.require
@@ -109,8 +108,6 @@ def test():
         api.send(op="desktop-action",kind="change",target=rid,value=dict(field="star",before=not item["star"],next=item["star"]))
         require(repo()["star"]==item["star"])
         print("Association à usage unique et favori dans les deux sens validés.")
-        pref=mobile("state")["prefs"].get("installAfter")
-        action("change","global",dict(field="installAfter",before=pref,next=True))
         entry=item["releases"][0]
         if not any(j["release"]==entry["id"] and j["state"]=="done" for j in win["jobs"]):
             if not win["commands"]:action("download",entry["id"])
@@ -126,26 +123,11 @@ def test():
             j=next(j for j in pc.jobs.values() if j["state"]=="done")
             require(j["verified"] and j["removed"] and j["count"]==2 and pc.valid_folder(j))
             require(pc.folder(j).name=="orbite - v1.2.0")
-            if current.get("verifiedTag") is None:require(current["localOrigin"]=="policy")
-            print("Commande unique, deux fichiers texte extraits, ZIP supprimé et déclaration synchronisée.")
-            import tempfile
-            with tempfile.TemporaryDirectory(prefix="rt71-install-check-") as work:
-                directory=Path(work)
-                with zipfile.ZipFile(io.BytesIO(payload())) as archive:
-                    for name in archive.namelist():
-                        require(name in ("exemple/notice.txt","exemple/sub/data.txt"))
-                        out=directory/name.removeprefix("exemple/")
-                        out.parent.mkdir(exist_ok=True)
-                        if not out.exists():
-                            with out.open("xb") as f:f.write(archive.read(name))
-                client=Client(pc,threading.Event())
-                client.settings["installations"]={"demo/orbite":str(directory)}
-                ref=next(r for r in client.load()["repos"] if r["id"]==rid)
-                require(client.verify(ref)[0]=="v1.2.0")
-                require(repo()["verifiedTag"]=="v1.2.0")
-                raw=json.dumps(mobile("state"))
-                require(str(directory) not in raw and j["proof"] not in raw and "extractedPath" not in raw)
-                print("Version vérifiée sur le PC, confirmée par le relais et relue depuis la session mobile.")
+            require(current["localOrigin"]=="download")
+            require((pc.folder(j)/"exemple/sub/data.txt").is_file())
+            raw=json.dumps(mobile("state"))
+            require(str(pc.folder(j)) not in raw and j["proof"] not in raw and "extractedPath" not in raw)
+            print("Fichiers vérifiés, arborescence préservée, déclaration synchronisée et dossier privé.")
             other=next(r for r in mobile("state")["repos"] if r["slug"]=="prisme")
             key=other["id"]
             action("change",key,dict(field="zipOnly",before=other.get("zipOnly"),next=True))
@@ -163,7 +145,7 @@ def test():
                     if any(x["release"]==entry["id"] and x.get("zipOnly") and x["state"]=="done" for x in s["jobs"]):break
                 done=next(x for x in pc.jobs.values() if x["command"]["release"]==entry["id"] and x["command"].get("zipOnly"))
                 folder=pc.folder(done)
-                require(not folder.exists() and (folder.parent/(folder.name+".zip")).read_bytes()==payload())
+                require((folder/done["command"]["file"]).read_bytes()==payload())
                 require(done["verified"] and not done["extracted"] and not done["removed"])
                 snap=api.send(op="desktop")
                 current=next(r for r in s["repos"] if r["id"]==key)

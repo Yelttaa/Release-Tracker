@@ -13,6 +13,9 @@ export function lookup(state,patch){
 export function replay(state,list){
   for(const p of list){
     const row=lookup(state,p)
-    if(row)row[p.value.field]=p.value.next
+    if(row){
+      row[p.value.field]=p.value.next
+      if(p.value.field==='local')row.localOrigin='manual'
+    }
   }
 }

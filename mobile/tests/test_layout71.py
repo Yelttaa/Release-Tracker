@@ -28,8 +28,8 @@ class Layout(unittest.TestCase):
         name = "Projet-" + "abcdefgh"*11
         release = dict(id="test-r", tag=tag, at=1_700_000_000_000, file="exemple.asi", size=2)
         repo = dict(id="test", name=name, repo="exemple/"+name, active=True, star=True,
-                    summary=dict(tag=tag, stable=tag, update=True, status="Mise à jour disponible",
-                                 installation="Déclarée"), releases=[release], local="v1")
+                    summary=dict(tag=tag, stable=tag, update=True, status="Mise à jour disponible"),
+                    releases=[release], local="v1")
         win.received(dict(last=0, prefs={}, repos=[repo], jobs=[], counts={}))
         self.settle()
 
@@ -118,7 +118,8 @@ class Layout(unittest.TestCase):
         from inspect_ui71 import review_all
         win = self.win
         win.navigate(1)
-        for launch in (lambda: win.detail(win.rows[0]), lambda: review_all(win)):
+        for launch in (lambda: win.detail(win.rows[0]), lambda: review_all(win),
+                       win.download_preferences, lambda: win.download_preferences(win.rows[0][3]["source"])):
             launch()
             self.settle()
             dialog = self.app.activeModalWidget()

@@ -206,27 +206,6 @@ class Transfers(unittest.TestCase):
 
 
 class Integration(unittest.TestCase):
-    def test_version_manifest_and_diff(self):
-        with tempfile.TemporaryDirectory() as d:
-            base=Path(d)/"local"
-            base.mkdir()
-            (base/"manifest.json").write_text('{"version":"1.0"}')
-            (base/"keep.txt").write_text("unchanged")
-            self.assertEqual(rt.local_version(base),"1.0")
-            path=Path(d)/"example.zip"
-            with rt.zipfile.ZipFile(path,"w") as archive:
-                archive.writestr("manifest.json",'{"version":"2.0"}')
-                archive.writestr("keep.txt","unchanged")
-                archive.writestr("added.txt","new")
-            args=base,path,"v2",rt.file_hash(path)
-            self.assertEqual(dict(rt.preview_files(*args)),{
-                "keep.txt":"Identique","manifest.json":"Conflit","added.txt":"Nouveau"})
-            conflicts=rt.prepare_update(*args)
-            with patch.object(rt.shutil,"disk_usage",return_value=Mock(free=0)):
-                with self.assertRaises(OSError):rt.prepare_update(*args,approved=conflicts)
-            self.assertEqual(rt.local_version(base),"1.0")
-            self.assertEqual(len(list(Path(d).iterdir())),2)
-
     def test_package(self):
         data=rt.local_bundle()
         with rt.zipfile.ZipFile(io.BytesIO(data)) as archive:

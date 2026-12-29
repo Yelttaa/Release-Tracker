@@ -57,7 +57,6 @@ test('Réindexation sans alerte, liste blanche, pas de sources automatiques ni d
 test('Sélection en lot atomique, doublons par fichier, PC hors ligne, reprise, preuves et synchronisation',()=>{
   const t=devices()
   assets(t)
-  t.db.s.prefs.installAfter=true
   t.advance(100000)
   assert.throws(()=>t.mobile('download','gh-21',[31,1001]))
   assert.throws(()=>t.mobile('download','gh-21',[31,31]))
@@ -84,7 +83,8 @@ test('Sélection en lot atomique, doublons par fichier, PC hors ligne, reprise, 
   assert.equal(t.state().notices.filter(n=>n.type==='zip').length,3)
   for(const data of [t.state(),t.pc('desktop')]){
     assert.equal(data.repos[0].downloaded,'v3')
-    assert.ok(!data.repos[0].local)
+    assert.equal(data.repos[0].local,'v3')
+    assert.equal(data.repos[0].localOrigin,'download')
     assert.equal(data.jobs.filter(j=>j.fileOnly&&j.verified&&!j.extracted).length,3)
   }
   t.mobile('again','gh-21',31)

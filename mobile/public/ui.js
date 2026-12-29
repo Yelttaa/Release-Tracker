@@ -2,8 +2,17 @@ import {appVersion} from './build.js'
 import {icon,avatar,silk} from './art.js'
 export const escape=v=>String(v??'').replace(/[<>&"']/g,s=>'&#'+s.charCodeAt(0)+';')
 export const btn=(action,body,cls='',label='',id='')=>`<button type="button" class="${cls}" data-action="${action}" data-id="${escape(id)}"${label?' aria-label="'+escape(label)+'"':''}>${body}</button>`
-export const clock=t=>new Date(t).toLocaleTimeString('fr-FR',{timeZone:'Europe/Paris',hour:'2-digit',minute:'2-digit'})
-export const short=t=>new Date(t).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris',day:'numeric',month:'short'})
+// Évite de reconstruire les mêmes formateurs pour chaque publication.
+const paris=options=>{
+  const format=new Intl.DateTimeFormat('fr-FR',{timeZone:'Europe/Paris',...options})
+  return at=>{
+    const date=new Date(at)
+    return Number.isFinite(date.getTime())?format.format(date):'—'
+  }
+}
+export const clock=paris({hour:'2-digit',minute:'2-digit'})
+export const short=paris({day:'numeric',month:'short'})
+export const dayLabel=paris({weekday:'long',day:'numeric',month:'long',year:'numeric'})
 export function ago(at) {
   const m=Math.floor((Date.now()-at)/60000)
   return m<1?'À l’instant':m<60?'Il y a '+m+' min':m<1440?'Il y a '+Math.floor(m/60)+' h':short(at)
@@ -13,7 +22,11 @@ import {versions,counts,timeline} from './versions.js'
 export const reference=r=>r.local||r.downloaded
 export const hasUpdate=r=>versions(r).update
 export const releases=s=>s.repos.filter(r=>r.active).flatMap(r=>r.releases.map(p=>({p,r}))).sort((a,b)=>b.p.at-a.p.at)
-export const unread=s=>releases(s).filter(({p})=>!p.read&&!p.dismissed).length
+export function unread(s){
+  let count=0
+  for(const r of s.repos)if(r.active)for(const p of r.releases)if(!p.read&&!p.dismissed)count++
+  return count
+}
 export const group=(title,body,more='')=>`<section><div class="section-title"><h2>${title}</h2>${more}</div>${body}</section>`
 export const panel=body=>'<div class="panel">'+body+'</div>'
 export const small=(action,text,id='')=>btn(action,text+icon('right',14),'text','',id)
@@ -51,7 +64,8 @@ export function home(s,offline){
   </article>${delayed&&!offline?'<p class="monitor" role="status">'+icon('clock',16)+'<span>'+escape(s.monitor)+'. Nouvelle tentative automatique.</span></p>':''}${!s.pc&&s.seen?'<p class="muted last-seen">Dernière connexion le '+short(s.seen)+' à '+clock(s.seen)+'</p>':''}`
   const stats='<div class="summary71">'+[['Installées',totals.installed],['En attente',totals.pending],['Téléchargées',totals.downloads],['Favoris',totals.stars],['Transferts',totals.active],['En erreur',totals.failed]].map(([label,count])=>'<div><b>'+count+'</b>'+label+'</div>').join('')+'</div>'+
     btn('resync',icon('refresh',15)+'<span id="sync-label">'+(offline?'Hors ligne · Réessayer':'Synchroniser')+'</span>','text sync71')
-  return head+hero+stats+group('Dernières publications',releases(s).some(v=>!v.p.withdrawn)?panel(releases(s).filter(v=>!v.p.withdrawn).slice(0,3).map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
+  const latest=releases(s).filter(v=>!v.p.withdrawn).slice(0,3)
+  return head+hero+stats+group('Dernières publications',latest.length?panel(latest.map(v=>releaseRow(v)).join('')):empty('Aucune publication reçue'),small('go','Voir tout','bell'))+
     group('Activité récente',activity(s,3),small('history','Voir tout'))+
     '<p class="foot">V'+appVersion+' Unified · '+(s.demo?'Données de démonstration':'Relais privé')+'</p>'
 }

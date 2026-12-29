@@ -18,13 +18,16 @@ import runtime65
 require=windows.require
 safe=windows.archive.safe_path
 VERSION=70300
-MANIFEST="mobile/release72.json"
+MANIFEST="mobile/release73.json"
 LEGACY_FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
     "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",
     "summary7.py","transfer7.py","updater71.py","controls71.py","public/192.png")))
-FILES=(*LEGACY_FILES, "mobile/modengine72.py", "mobile/modguide72.py",
+FILES_720=(*LEGACY_FILES, "mobile/modengine72.py", "mobile/modguide72.py",
        "mobile/modservice72.py", "mobile/modui72.py","mobile/cleanup72.py","mobile/local72.py",
        "mobile/inventory72.py","mobile/extensions72.py","mobile/operations72.py","mobile/translation72.py")
+# Le nouveau canal ne distribue aucun module du moteur de copie.
+FILES=(*(p for p in LEGACY_FILES if p!="mobile/installation71.py"),
+       "mobile/cleanup72.py","mobile/suivi73.py","mobile/translation72.py")
 mutex=threading.Lock()
 
 
@@ -71,7 +74,7 @@ LEGACY_715="5425ef22bf1903259a40f56b7e681a40be9fe3fa7ee52863509b53d42ecaab04"
 
 def package(home,item,*,fallback=False):
     if fallback and item.get("build") in (70105,70200):
-        paths,expected=(LEGACY_FILES,LEGACY_715) if item["build"]==70105 else (FILES,LEGACY_720)
+        paths,expected=(LEGACY_FILES,LEGACY_715) if item["build"]==70105 else (FILES_720,LEGACY_720)
         require(type(item["build"]) is int and set(item["files"])==set(paths))
         signed=json.dumps(sorted(item["files"].items()),separators=(",",":")).encode()
         require(digest(signed)==expected)
@@ -115,7 +118,7 @@ def prepare(home,read=rt.read_url,*,transition=False):
     if transition:
         # L'outil de préparation installe la même révision que son lanceur
         # neuf, après contrôle du commit distant et de la copie de secours.
-        require(set(state)=={"active"} and state["active"]["build"]==70105 and item["build"]==VERSION)
+        require(set(state)=={"active"} and state["active"]["build"] in (70105,70200) and item["build"]==VERSION)
         package(home,state["active"],fallback=True)
     highest=max([0 if transition else VERSION,state.get("blocked",0)]+[v["build"] for v in (state.get("active"),state.get("pending")) if v])
     if item["build"]<=highest:return "Aucune version plus récente."

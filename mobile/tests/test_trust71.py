@@ -46,6 +46,18 @@ class Trust(unittest.TestCase):
             agent.accept(dict(id=str(windows.uuid.uuid4()),repo=self.row["repo"],kind="open",expires=10**14))
         self.api.resolve.assert_not_called()
 
+    def test_idle_sync_does_not_rewrite_the_catalogue(self):
+        rows=[dict(self.row,repo=f"demo/p{i}") for i in range(18)]
+        db=self.agent.db
+        self.agent.refresh_profile(rows)
+        writes=db.total_changes
+        self.agent.refresh_profile(rows)
+        self.assertEqual(db.total_changes,writes)
+        rows[1]["star"]=True
+        self.agent.refresh_profile(rows)
+        self.assertEqual(db.total_changes,writes+1)
+        self.assertEqual(db.execute("SELECT star FROM sources WHERE name='demo/p1'").fetchone(),(1,))
+
     def test_public_id_rejects_mismatch_and_disabled(self):
         api=windows.Transport("https://example.invalid","")
         row=dict(id=42,full_name="Demo/Azur",html_url="https://github.com/Demo/Azur",private=False,
@@ -69,3 +81,34 @@ class Trust(unittest.TestCase):
         self.assertFalse(self.agent.automatic)
         self.row["repo"]="https://example.invalid/"
         with self.assertRaises(ValueError):self.agent.reconcile_sources(self.data)
+
+    def test_startup_reconstructs_trust_before_serving_offline_requests(self):
+        agent=self.agent
+        agent.settings["trusted71"]=self.mark
+        self.api.send.return_value=self.data
+        self.api.public_id.side_effect=[OSError("indisponible"),5]
+        self.assertEqual(agent.poll(),.25)
+        first=self.api.send.call_args.kwargs
+        self.assertTrue(first["discovery73"])
+        self.assertEqual(first["reports"],[])
+        self.assertFalse(agent.automatic)
+        self.assertEqual(agent.poll(),.25)
+        self.assertEqual(self.api.send.call_args.kwargs["pendingTrust73"],["demo/azur"])
+        agent.poll()
+        last=self.api.send.call_args.kwargs
+        self.assertNotIn("discovery73",last)
+        self.assertNotIn("pendingTrust73",last)
+        self.assertTrue(any(r.get("downloadOnly") and r["repo"]=="demo/azur" for r in last["sources"]))
+
+    def test_command_must_still_be_valid_when_acknowledged(self):
+        ident=str(windows.uuid.uuid4())
+        cmd=dict(kind="download",id=ident,asset=1,repo="demo/atlas",release="gh-1",
+                 file="module.asi",total=3,tag="v1",expires=10**14)
+        self.api.send.side_effect=[self.data,dict(self.data,command=cmd),{}]
+        self.agent.poll()
+        self.agent.poll()
+        self.assertFalse(self.agent.workers)
+        self.assertEqual(self.agent.jobs[ident]["state"],"queued")
+        self.agent.poll()
+        self.assertEqual(self.agent.jobs[ident]["state"],"cancelled")
+        self.api.resolve.assert_not_called()

@@ -9,7 +9,6 @@ import zipfile
 import windows
 from prepare71 import TAG,legacy,local_file
 from unified71 import read_private,save_private
-from installation71 import legacy_sources
 
 require=windows.require
 safe=windows.archive.safe_path
@@ -42,6 +41,24 @@ def restore_copy(source,destination):
             require(not base.exists())
             stage.rename(base)
     return len(files)
+
+
+def legacy_sources(profile):
+    """Retenir exclusivement les dossiers d’extraction du journal V6."""
+    result={}
+    entries=list(profile.get("completed",{}).items())+profile.get("preferences",{}).get("transfers",[])
+    for url,item in entries:
+        try:
+            if len(item)<10 or not item[7] or not item[8] or not item[9]:continue
+            if not legacy.valid_link(url,True) or not item[1].startswith(("Extraction terminée","Déjà extrait","Terminé")):continue
+            name,tag=windows.archive.identify(url)
+            if not TAG.fullmatch(tag) or not re.fullmatch("[0-9a-f]{64}",item[8]):continue
+            row=[tag,item[7],item[8],item[9]]
+            rows=result.setdefault(name.lower(),[])
+            if row not in rows:rows.append(row)
+        except (ValueError,TypeError,IndexError):
+            continue
+    return result
 
 
 def desktop_settings(profile,base):

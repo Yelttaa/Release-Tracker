@@ -1,6 +1,6 @@
 # Traduction et résumés en 7.2
 
-Le relais peut préparer la lecture en français pendant que le PC est éteint. L’original reste la référence. Une traduction ou un résumé s’affiche dans l’interface et peut alimenter l’aperçu d’une notification. La décision d’installation sur Windows se fonde sur les [instructions originales et les fichiers vérifiés](INSTALLATIONS-V72.md).
+Le relais peut préparer la lecture en français pendant que le PC est éteint. L’original reste la référence. Une traduction ou un résumé s’affiche dans l’interface et peut alimenter l’aperçu d’une notification. Le texte original reste consultable pour les instructions de l’auteur. Les notes ne déclenchent aucune action sur les fichiers.
 
 ## Choisir une présentation
 

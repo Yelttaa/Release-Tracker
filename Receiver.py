@@ -1,5 +1,5 @@
 """Release Tracker Windows. Lancement du clone en aperçu hors ligne par défaut."""
-import os, sys, re, hmac, time, threading, json, subprocess, shutil, ctypes as c
+import os, sys, re, hmac, time, threading, json, subprocess, ctypes as c
 from collections import deque
 from pathlib import Path
 from urllib.request import build_opener, HTTPRedirectHandler
@@ -855,33 +855,6 @@ def diagnostics(rows,stamp,now):
     return checks
 
 
-def manifest_version(name,raw):
-    try:
-        value=raw.decode("utf-8-sig").strip()
-        if name.endswith(".json"):
-            record=json.loads(value)
-            value=record.get("version") if isinstance(record,dict) else None
-        return value if isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9._+-]{1,100}",value) else ""
-    except (ValueError,TypeError):
-        return ""
-
-
-VERSION_FILES=("version.txt","version.json","manifest.json","package.json")
-
-
-def local_version(directory):
-    for name in VERSION_FILES:
-        path=directory/name
-        try:
-            if path.is_symlink() or not path.is_file() or path.stat().st_size>65536:continue
-            result=manifest_version(name,path.read_bytes())
-            if result:return result
-        except OSError:continue
-    return ""
-
-
-
-
 def compare_versions(local,remote):
     if not local or not remote:return "Version inconnue"
     def parts(value):
@@ -899,117 +872,6 @@ def check_directory(path):
         raise ValueError()
     if path.drive.startswith("\\\\"):raise ValueError()
     if root.resolve().is_relative_to(path) or path.is_relative_to(root.resolve()):raise ValueError()
-
-
-def checked_files(directory):
-    check_directory(directory)
-    total=0
-    def fail(error):raise error
-    for parent,dirs,files in os.walk(directory,onerror=fail):
-        for name in dirs+files:
-            path=Path(parent)/name
-            if path.is_symlink() or getattr(path.lstat(),"st_file_attributes",0)&1024:raise ValueError()
-        for name in files:
-            path=Path(parent)/name
-            total+=path.stat().st_size
-            if total>4*cap:raise ValueError()
-            yield path.relative_to(directory)
-
-
-def plan_archive(archive,tag):
-    files={}
-    if len(archive.infolist())>10000 or sum(i.file_size for i in archive.infolist())>cap:
-        raise ValueError()
-    for info in archive.infolist():
-        parts=info.filename.removesuffix("/").split("/")
-        if (info.flag_bits&1 or (info.external_attr>>16)&0o170000==0o120000 or
-                any(not re.fullmatch(r"[\w .()+-]{1,120}",p) or p.endswith((" ",".")) or
-                    re.fullmatch(r"(?i)(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]) *(\..*)?",p) for p in parts)):
-            raise ValueError()
-        if info.is_dir():continue
-        rel=Path(*parts)
-        key=str(rel).casefold()
-        if key in files:raise ValueError()
-        files[key]=(rel,info)
-    versions=[name for name in VERSION_FILES if name in files]
-    if not versions:raise ValueError()
-    version=files[versions[0]][1]
-    if version.file_size>65536 or compare_versions(manifest_version(versions[0],archive.read(version)),tag)!="À jour":
-        raise ValueError()
-    return files
-
-
-def copy_snapshot(directory,output):
-    for rel in checked_files(directory):
-        target=output/rel
-        target.parent.mkdir(parents=True,exist_ok=True)
-        with (directory/rel).open("rb") as src,target.open("xb") as dest:
-            shutil.copyfileobj(src,dest)
-
-
-def preview_files(directory,path,tag,digest):
-    if not digest or path.is_symlink() or file_hash(path)!=digest:raise ValueError()
-    originals={str(p).casefold():p for p in checked_files(directory)}
-    preview=[]
-    with zipfile.ZipFile(path) as archive:
-        for key,(relative,info) in plan_archive(archive,tag).items():
-            action="Nouveau"
-            if key in originals:
-                target=directory/originals[key]
-                action="Conflit"
-                if target.stat().st_size==info.file_size:
-                    hashed=hashlib.sha256()
-                    with archive.open(info) as stream:
-                        for block in iter(lambda:stream.read(262144),b""):hashed.update(block)
-                    if "sha256:"+hashed.hexdigest()==file_hash(target):action="Identique"
-            preview.append([str(originals.get(key,relative)),action])
-    return preview
-
-
-def require_space(directory,amount):
-    if shutil.disk_usage(directory).free<amount+64*1024**2:raise OSError("Espace disque insuffisant")
-
-
-def prepare_update(directory,path,tag,digest,approved=None):
-    """Prepare a separate portable copy. Never write into the selected installation."""
-    check_directory(directory)
-    if not digest or path.is_symlink() or file_hash(path)!=digest:raise ValueError()
-    with zipfile.ZipFile(path) as archive:
-        files=plan_archive(archive,tag)
-        originals=list(checked_files(directory))
-        conflicts={str(p) for p in originals if str(p).casefold() in files}
-        if approved is None:return conflicts
-        if approved!=conflicts or file_hash(path)!=digest:raise ValueError()
-        require_space(directory.parent,2*sum((directory/p).stat().st_size for p in originals)+sum(i.file_size for _,i in files.values()))
-        container=Path(tempfile.mkdtemp(prefix="RT-",dir=directory.parent))
-        backup,stage=container/"Sauvegarde",container/"Préparation incomplète"
-        backup.mkdir()
-        copy_snapshot(directory,backup)
-        stage.mkdir()
-        for rel in checked_files(backup):
-            if str(rel) in conflicts:continue
-            target=stage/rel
-            target.parent.mkdir(parents=True,exist_ok=True)
-            with (backup/rel).open("rb") as src,target.open("xb") as dest:
-                shutil.copyfileobj(src,dest)
-        for rel,info in files.values():
-            target=stage/rel
-            target.parent.mkdir(parents=True,exist_ok=True)
-            with archive.open(info) as src,target.open("xb") as dest:
-                shutil.copyfileobj(src,dest)
-            if os.name=="nt":
-                Path(str(target)+":Zone.Identifier").write_text("[ZoneTransfer]\nZoneId=3\n")
-        ready=container/"Nouvelle version"
-        stage.rename(ready)
-        return backup,ready
-
-
-def restore_snapshot(backup):
-    check_directory(backup)
-    require_space(backup.parent,sum((backup/p).stat().st_size for p in checked_files(backup)))
-    target=Path(tempfile.mkdtemp(prefix="Restauration-",dir=backup.parent))
-    copy_snapshot(backup,target)
-    return target
 
 
 def demo_data(now):

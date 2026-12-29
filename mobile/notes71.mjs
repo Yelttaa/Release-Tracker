@@ -70,21 +70,25 @@ function sorted(db,now,map=indexOf(db.s)){
 }
 export function translationView(db,now,configured=true){
   const m=meter(db,now)
-  const map=indexOf(db.s),q=sorted(db,now,map)
+  // Le contrôle courant n’a pas besoin d’indexer les publications si la file est vide.
+  const q=db.translationQueue?.length?sorted(db,now):[]
   const positions=new Map(q.map((x,i)=>[x.id,{position:i+1,row:x}]))
   let errors=0
-  const repos=db.s.repos.map(r=>({...r,releases:r.releases.map(p=>{
-    const current=positions.get(p.id),t=current?.row
-    const working=t?.lease>now&&t.lease===db.aiBusy
-    const ready=p.aiStatus==='ready'||p.translated&&!p.aiStatus
-    const disabled=!configured||r.translate===false||options(db.s,r).mode==='original'
-    const state=working?'working':t&&(m.quota||t.quota&&t.due>now)?'quota':t?.tries?'retry':t?'queued':
-      p.aiStatus==='failed'?'failed':ready?'ready':p.aiStatus==='partial'?'partial':'unavailable'
-    if(r.active&&!p.withdrawn&&['failed','retry'].includes(state))errors++
-    // Même statut sur les deux appareils, sans modifier le drapeau brut de GitHub.
-    return {...p,beta:preview(p),aiKind:t?.kind||p.aiKind||(legacyFull(p)?'full':'original'),aiState:disabled&&!ready?'unavailable':state,
-      aiAfter:!working&&t&&m.quota?tomorrow(m):!working&&t?.due>now?t.due:undefined,aiPosition:state==='queued'?current.position:undefined}
-  })}))
+  const repos=db.s.repos.map(r=>{
+    const disabled=!configured||options(db.s,r).mode==='original'
+    const releases=r.releases.map(p=>{
+      const current=positions.get(p.id),t=current?.row
+      const working=t?.lease>now&&t.lease===db.aiBusy
+      const ready=p.aiStatus==='ready'||p.translated&&!p.aiStatus
+      const state=working?'working':t&&(m.quota||t.quota&&t.due>now)?'quota':t?.tries?'retry':t?'queued':
+        p.aiStatus==='failed'?'failed':ready?'ready':p.aiStatus==='partial'?'partial':'unavailable'
+      if(r.active&&!p.withdrawn&&['failed','retry'].includes(state))errors++
+      // Même statut sur les deux appareils, sans modifier le drapeau brut de GitHub.
+      return {...p,beta:preview(p),aiKind:t?.kind||p.aiKind||(legacyFull(p)?'full':'original'),aiState:disabled&&!ready?'unavailable':state,
+        aiAfter:!working&&t&&m.quota?tomorrow(m):!working&&t?.due>now?t.due:undefined,aiPosition:state==='queued'?current.position:undefined}
+    })
+    return {...r,releases}
+  })
   return {...db.s,repos,translationPrefs:{...defaults,...db.s.translationPrefs},
     translationStats:{translated:m.translated,summaries:m.summaries,waiting:q.length,errors,retries:m.retries,
       calls:m.calls,averageMs:m.timed?Math.round(m.elapsed/m.timed):undefined,lastSuccess:db.lastTranslation,

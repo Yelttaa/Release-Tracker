@@ -5,7 +5,7 @@ import {need,find,digest,alert} from './domain.mjs'
 import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation} from './notes71.mjs'
 import {delivered} from './parallel.mjs'
 import {recordCheck,updateAccess} from './token-watch.mjs'
-import {reserveAdvice,resolveAdvice} from './advisor73.mjs'
+import {migrateDownloads} from './downloads73.mjs'
 
 const intervals=1800000
 const headers={'User-Agent':'Release-Tracker-Mobile'}
@@ -36,6 +36,7 @@ export class PrivateRelay extends DurableObject{
     const rows=this.sql.exec('SELECT body FROM profile WHERE id=1 OR id>=3 ORDER BY id').toArray()
     const prior=rows.map(row=>row.body).join('')
     const db=prior?JSON.parse(prior):initial(now)
+    migrateDownloads(db)
     const previous=db.history71?db.s.activity[0]:null
     // V7 Mobile peut déjà avoir repris les téléchargements. Seul history71
     // indique que le format Unified est en place.
@@ -306,8 +307,6 @@ export class PrivateRelay extends DurableObject{
             'Recette isolée · catalogue fictif uniquement',403)
         }
         const answer=route(db,data,this.env,now)
-        if(data.path==='/api/pc'&&data.body.op==='advice73'&&answer.advice73===true)
-          return reserveAdvice(db,now,data.body.value,typeof this.env.AI?.run==='function')
         if(data.path==='/api/pc'&&data.body.op==='status')answer.sqliteBytes=this.sql.databaseSize
         if(answer.historyPage)return historyPage(this.sql,data.body.cursor)
         if(answer.importEvents){
@@ -342,7 +341,6 @@ export class PrivateRelay extends DurableObject{
         }
         return answer
       })
-      if(data.path==='/api/pc'&&data.body.op==='advice73')return answer(await resolveAdvice(this,result),req)
       if(data.path==='/api/reconnect'){
         // Toujours la même réponse, même sans abonnement correspondant.
         // Ne pas sérialiser le défi, les clés ou l'adresse de l'abonnement.

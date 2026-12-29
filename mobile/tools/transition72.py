@@ -21,7 +21,7 @@ def stage(previous, destination, read=u.rt.read_url):
     u.require(not destination.is_relative_to(previous))
     state=u.read_config(previous)
     old=state.get("active")
-    u.require(old and old.get("build")==70105 and not state.get("pending") and not state.get("testing"))
+    u.require(old and old.get("build") in (70105,70200) and not state.get("pending") and not state.get("testing"))
     u.require(state.get("blocked",0)<u.VERSION)
     original=u.package(previous,old,fallback=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
@@ -40,8 +40,8 @@ def stage(previous, destination, read=u.rt.read_url):
             target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(build/name,target)
             u.require(u.digest(target.read_bytes())==item["files"][name])
-        (stage/"release72.json").write_text(json.dumps(item),encoding="utf-8")
-        # Le profil reste absent. L'activation et l'arrêt du client 7.1
+        (stage/Path(u.MANIFEST).name).write_text(json.dumps(item),encoding="utf-8")
+        # Le profil reste absent. L'activation et l'arrêt du client précédent
         # sont deux opérations ultérieures nécessitant un accord distinct.
         u.require(u.read_config(previous)==state and not destination.exists())
         stage.rename(destination)

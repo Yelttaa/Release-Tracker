@@ -1,11 +1,11 @@
 import {appVersion} from './build.js'
 import {translationBlock,translationForm,diagnostics} from './translation-view.js'
-import {installLink,installSheet,installationQueue,typeField,assetEditor,customDelay,delayLabel,modePicker73} from './install-view.js'
-import {managed,repoTypes,typeOf,selectedAssets,installOptions,smartSelection} from './install72.js'
-import {availableFiles,format} from './assets.js'
+import {downloadSheet,typeField,assetEditor} from './downloads-view.js'
+import {repoTypes,typeOf,selectedAssets,downloadOptions,cleanupAllowed} from './downloads73.js'
+import {availableFiles,format,isArchive} from './assets.js'
 import {versions,compare,counts,installation,statistics} from './versions.js'
 import {icon,avatar} from './art.js'
-import {escape as e,btn,clock,short,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
+import {escape as e,btn,clock,short,dayLabel,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
 
 const field=(label,value)=>`<div class="row"><span class="grow">${label}</span><strong>${e(value||'—')}</strong></div>`
 const action=(kind,id,mark,name,cls='secondary')=>btn(kind,icon(mark,19)+name,cls,'',id)
@@ -18,11 +18,11 @@ const amount=n=>n>0&&n<1/1024?Math.max(1,Math.round(n*1048576))+' o':
 const date=t=>short(t)+' à '+clock(t)
 const jobLabel=j=>j.recycled?'Dossier mis à la corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
 const fileLabel=a=>'<span class="asset-kind">'+e(format(a.file))+'</span><span class="grow">'+e(a.file)+'</span><span class="asset-size">'+amount(a.size)+'</span>'
-function filePicker(options,r,p,smart){
+function filePicker(options,r,p){
   if(!options.length)return ''
   if(options.length===1)return '<div class="file">'+fileLabel(options[0])+'</div>'
   let first=true
-  const chosen=r.assetPolicy?selectedAssets(r,p):smart?smartSelection(r,p):null
+  const chosen=r.assetPolicy?selectedAssets(r,p):null
   return '<fieldset class="assets"><legend>Choisir les fichiers</legend>'+options.map(a=>{
     const state=a.pending?'En attente du PC':a.job?jobLabel(a.job):''
     const select=!state&&(chosen?chosen.some(v=>v.asset===a.asset):first)
@@ -37,7 +37,7 @@ const active=j=>!['done','cancelled','error'].includes(j.state)
 const states={error:'Échec',queued:'En attente',running:'Téléchargement',checking:'Vérification',extracting:'Extraction en cours',paused:'En pause',done:'Extraction terminée',cancelled:'Annulé'}
 function versionLine(r){
   if(!r.active)return 'Suivi suspendu'
-  const value=r.local?(r.verifiedTag===r.local?'Vérifiée · ':'Déclarée · ')+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non détectée'
+  const value=r.local?'Installée · '+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non renseignée'
   return value+(hasUpdate(r)?' → <b>'+e(versions(r).tag)+'</b>':!r.local&&!r.downloaded&&r.tag?' · '+e(r.tag):'')
 }
 export function repoList(s,filter,query,type=''){
@@ -59,12 +59,13 @@ export function repos(s,f,q,type=''){
     '<div id="results">'+repoList(s,f,q,type)+'</div>'
 }
 export function alerts(s,f,q='',source=''){
+  const search=q.trim().toLowerCase()
   const list=releases(s).filter(({p,r})=>!p.dismissed&&(!source||source===r.id)&&
     (f==='all'||(f==='new'?!p.read:p.beta))&&
-    [r.name,p.tag,p.original||'',...p.notes.flat()].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+    (!search||[r.name,p.tag,p.original||'',...(p.notes||[]).flat()].join(' ').toLowerCase().includes(search)))
   const days=new Map()
   for(const entry of list){
-    const day=new Date(entry.p.at).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris',weekday:'long',day:'numeric',month:'long',year:'numeric'})
+    const day=dayLabel(entry.p.at)
     if(!days.has(day))days.set(day,[])
     days.get(day).push(entry)
   }
@@ -83,7 +84,7 @@ export function cleanupLabel(at){
   return 'Nettoyage prévu dans '+(mins>=60?Math.floor(mins/60)+' h ':'')+(mins%60)+' min'
 }
 function retention(s,r,j){
-  if(j.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||typeOf(r)!=='mod'||r.browserExtension72)return ''
+  if(j.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||!cleanupAllowed(r))return ''
   if(!j.cleanupAt)return '<p class="sub">Dossier conservé sur le PC</p>'
   const pending=s.retention72?.find(c=>c.target===j.id)
   return '<p class="sub" data-cleanup="'+j.cleanupAt+'">'+cleanupLabel(j.cleanupAt)+'</p>'+
@@ -132,7 +133,7 @@ export function transfers(s,offline){
     '<p class="muted">'+(offline?'Hors ligne · Progression non actualisée':s.pc?(s.demo?'PC simulé en ligne':'PC connecté'):'PC hors ligne · Commandes conservées 6 h')+'</p>'+
     (pending?group('Commandes',panel(pending)):'')+
     group('File d’attente',ongoing.length?ongoing.map((j,i)=>jobCard(s,j,offline,i+1)).join(''):empty('Aucun transfert en cours','download')+btn('go','Explorer les publications','primary wide','','bell'))+
-    installationQueue(s)+(done.length?group('Historique',done.map(j=>jobCard(s,j,offline)).join('')):'')
+    (done.length?group('Historique',done.map(j=>jobCard(s,j,offline)).join('')):'')
 }
 export function settings(s){
   const p=s.prefs
@@ -148,12 +149,7 @@ export function settings(s){
     group('Récapitulatif quotidien',panel(on('digest','Recevoir le bilan','bell')+
       (p.digest?time('digestAt','Heure · Paris')+on('digestStars','Favoris uniquement','star')+on('digestEmpty','Même sans nouveauté','clock'):'')))+
     group('Téléchargements',panel(on('zipOnly','Conserver les archives sans extraction','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+
-      (p.install72?.smartInstall?field('Après extraction','Vérification requise'):on('installAfter','Marquer comme installée après extraction','check'))+on('keepZip','Conserver le ZIP après extraction','box'))+
-      '<p class="muted installHelp">Nettoyage des dossiers temporaires sur PC · '+delayLabel(installOptions(s).cleanupHours)+'. Les installations en attente et les extensions sont exclues.</p>')+
-    group('Installations',panel(toggle('Installation intelligente des mods','smartInstall',
-      p.install72?.smartInstall===true,'global','box')+modePicker73(s)+
-      action('installation','global','settings','Réglages d’installation','row'))+
-      (p.install72?.smartInstall?'':'<p class="muted installHelp">Pour les prochaines versions des mods reconnus. La copie nécessite le contrôle du plan et la fermeture du jeu.</p>'))+
+      action('downloadSettings','global','settings','Options et nettoyage','row')))+
     group('Lecture',panel(action('translationSettings','global','repo','Traduction et résumés','row')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+
@@ -183,13 +179,14 @@ function publication(s,key,offline,translationView){
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
     ${options.length===1&&archive?.recycled?'<p class="muted space">Dossier mis à la corbeille sur le PC.</p>':
-      r.extracted!==false&&!r.downloadRecycled&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
+      r.downloadedRelease===p.id&&!r.downloadRecycled?'<p class="muted space">'+
+        (r.extracted&&isArchive(archive?.file||p.file)?'Version téléchargée et extraite sur le PC':'Version téléchargée sur le PC')+'</p>':''}
     ${translationBlock(s,r,p,offline,translationView)}
-    ${!p.withdrawn&&!watch?filePicker(options,r,p,installOptions(s,r).smartInstall):''}
+    ${!p.withdrawn&&!watch?filePicker(options,r,p):''}
     ${!p.withdrawn&&!p.missing&&!p.labOnly&&!p.ambiguousAssets&&!watch&&(options.length>1||options.length&&r.assetPolicy)?action('roles',p.id,'settings','Rôle des fichiers','row'):''}
-    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length||options.length>1&&installOptions(s,r).smartInstall&&!smartSelection(r,p).length)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
+    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length||options.length>1&&downloadOptions(s,r).autoDownload&&!r.assetPolicy)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
-    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
+    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(options.length?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
     ${!p.withdrawn&&!watch&&options.length===1&&!waiting&&archive?.state==='done'&&!archive.recycled?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
     ${!watch&&p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
     <a class="row" href="${urlFor(r,p)}" rel="noopener noreferrer" target="_blank">${icon('link',18)} Publication GitHub</a>
@@ -202,8 +199,7 @@ export function sheet(s,type,key,offline,translationView){
       const {r,p}=releases(s).find(v=>v.p.id===key)||{}
       return ['Rôle des fichiers',p&&typeOf(r)!=='watch'?assetEditor(r,p):empty('Publication indisponible')]
     }
-    case 'delay':return ['Durée personnalisée',customDelay(s,key)]
-    case 'installation':return installSheet(s,key,offline)
+    case 'downloadSettings':return downloadSheet(s,key)
     case 'translationSettings':return ['Traduction et résumés',translationForm(s,key)]
     case 'detail':return ['Publication',publication(s,key,offline,translationView)]
     case 'jobInfo':{
@@ -216,7 +212,7 @@ export function sheet(s,type,key,offline,translationView){
         field('Intégrité',j.verified?'Vérifiée':'Non confirmée')+
         (j.fileOnly?'':field('Extraction',j.zipOnly?'Archive seule':j.extracted?'Terminée':j.extraction?Math.floor(j.extraction)+' %':'—')+
         field('Suppression de l’archive',j.removed?'Confirmée':'Non confirmée')))+
-        (r.active?installLink(s,r,true)+action('detail',p.id,'box','Voir la publication','row'):'')]
+        (r.active?action('detail',p.id,'box','Voir la publication','row'):'')]
     }
     case 'connection':return ['Connexion du PC',panel(
       field('Appareil',s.demo?'PC Windows simulé':s.machine)+field('État',pcLabel(s,offline))+
@@ -237,7 +233,7 @@ export function sheet(s,type,key,offline,translationView){
       if(!r)return
       const version=type==='editVersion'
       return [version?'Version installée':'Catégorie','<form data-form="'+type+'" data-id="'+e(key)+'">'+
-        '<label>'+(version?'Version exacte · vide pour effacer':'Catégorie commune')+'<input autocomplete="off" name="value" maxlength="'+(version?90:40)+'" value="'+e(version?r.local:r.category)+'"></label>'+
+        '<label>'+(version?'Version personnalisée · vide pour effacer':'Catégorie commune')+'<input autocomplete="off" autocapitalize="off" spellcheck="false" name="value" maxlength="'+(version?90:40)+'" value="'+e(version?r.local:r.category)+'"></label>'+
         '<button class="primary wide space">Enregistrer</button></form>'+
         (version?group('Choisir une publication',panel(r.releases.map(p=>action('installed',p.id,'check',e(p.tag),'row')).join(''))):'')]
     }
@@ -246,28 +242,25 @@ export function sheet(s,type,key,offline,translationView){
       if(!r)return ['Dépôt',empty('Dépôt indisponible')]
       const v=versions(r)
       const watch=typeOf(r)==='watch'
-      const policy=r.installAfter==null?'Global · '+(s.prefs.installAfter?'oui':'non'):r.installAfter?'Oui':'Non'
-      const badges=p=>[[compare(r.local,p.tag)===0,r.verifiedTag===r.local?'Vérifiée':'Déclarée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
+      const badges=p=>[[compare(r.local,p.tag)===0,'Installée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
         .filter(([yes])=>yes).map(([,label])=>'<span>'+label+'</span>').join('')
       return ['Dépôt','<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(r.owner)+'</span></span></div>'+
-        panel(typeField(r)+field('État',v.status)+(watch?'':field('Installée',r.local)+field('Installation',installation(r))+
-          (r.verifiedTag&&r.verifiedTag!==r.local?field('Fichiers identifiés',r.verifiedTag):'')+
-          (r.verifiedAt?field(r.verifiedTag?'Vérifiée le':'Contrôle sans preuve',date(r.verifiedAt)):'')+
-          field('Téléchargée sur PC',r.downloaded))+
-          field('Dernière stable',v.stable)+field('Dernière préversion',v.beta)+field(r.dateSource==='extraction'?'Dernière extraction':r.dateSource==='relay'?'Confirmation du transfert':'Dernier téléchargement',r.downloadedAt?date(r.downloadedAt):'—'))+
-        (watch?'':(r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):
-          !r.local?action('editVersion',r.id,'check','Marquer comme installée','primary wide space'):'')+
-        action('editVersion',r.id,'box',r.local?'Modifier la version installée':'Choisir une version','row')+
-        (r.active?panel(installLink(s,r,true)):''))+
+        panel(field('État',v.status)+field('Installée',r.local)+field('Téléchargée sur PC',r.downloaded)+
+          field('Disponible sur GitHub',v.tag||v.beta)+
+          (v.stable&&v.beta?field(v.tag===v.beta?'Dernière stable':'Dernière préversion',v.tag===v.beta?v.stable:v.beta):'')+
+          (r.downloadedAt?field('Dernier téléchargement',date(r.downloadedAt)):''))+
+        (r.local?'<p class="muted hint">'+installation(r)+' · Suivi dans Release Tracker uniquement.</p>':'')+
+        (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):'')+
+        action('editVersion',r.id,'box',r.local?'Modifier la version installée':r.downloaded?'Choisir une autre version':'Marquer comme installée','row')+
         (r.active&&r.releases.length?group('Versions',panel(r.releases.map(p=>releaseRow({r,p})+'<div class="tags71">'+badges(p)+'</div>').join(''))):'')+
-        group('Suivi',panel(toggle('Favori','star',r.star,r.id,'star')+
+        group('Suivi',panel(typeField(r)+toggle('Favori','star',r.star,r.id,'star')+
           action('editCategory',r.id,'repo','Catégorie · '+e(r.category||'Aucune'),'row')+
           toggle('Suivre les préversions','followBeta',!!r.followBeta,r.id,'activity')+
           toggle('Alertes de publication','sourceMute',!r.mute,r.id,'bell')+
           (watch?'':toggle('Confirmer les transferts','sourceAlert',(r.transferAlert??s.prefs.confirmTransfer)!==false,r.id,'check'))+
           (r.active?action('translationSettings',r.id,'repo','Traduction et résumés','row'):'')+
           (watch?'':action('sourceZip',r.id,'download','Archive seule · '+(r.zipOnly==null?'Global · '+(s.prefs.zipOnly?'oui':'non'):r.zipOnly?'Oui':'Non'),'row')+
-          (s.prefs.install72?.smartInstall||managed(r)||r.browserExtension72||typeOf(r)!=='mod'?field('Après extraction','Vérification requise'):action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))))+
+          (r.active?action('downloadSettings',r.id,'settings','Options et nettoyage','row'):''))))+
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']

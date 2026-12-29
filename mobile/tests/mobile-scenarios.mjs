@@ -21,6 +21,7 @@ async function open(origin){
   const page=await browser.newPage(config)
   page.setDefaultTimeout(5000)
   page.on('pageerror',e=>errors.push(e.name))
+  await page.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort())
   await page.route('**/api/avatar/**',route=>route.abort())
   await page.goto(origin)
   return page
@@ -92,6 +93,27 @@ try{
   assert.match(await page.locator('dialog').innerText(),/ASI/)
   assert.doesNotMatch(await page.locator('dialog').innerText(),/Extraction|Suppression de l.archive/)
   await close()
+  await page.locator('.job').filter({hasText:'ASI vérifié'}).first().waitFor({timeout:15000})
+  const snapshot=await (await page.request.get(origin+'/api/desktop',{headers})).json()
+  const direct=snapshot.jobs.find(j=>j.id===asi.id)
+  assert.ok(direct.fileOnly&&direct.verified&&!direct.extracted)
+  const updated=snapshot.repos.find(r=>r.id===repo.id)
+  assert.equal(updated.downloaded,p.tag)
+  // Le premier fichier direct vérifié ne suffit pas pour déclarer le lot.
+  assert.equal(updated.local,repo.local)
+  let final=snapshot
+  const until=Date.now()+95000
+  while(Date.now()<until){
+    const transfers=final.jobs.filter(j=>j.release===p.id)
+    if(transfers.length===extensions.length&&transfers.every(j=>j.state==='done'&&j.verified&&(j.fileOnly||j.extracted)))break
+    assert.equal(final.repos.find(r=>r.id===repo.id).local,repo.local)
+    await page.waitForTimeout(1000)
+    final=await (await page.request.get(origin+'/api/desktop',{headers})).json()
+  }
+  assert.equal(final.jobs.filter(j=>j.release===p.id&&j.state==='done'&&j.verified&&(j.fileOnly||j.extracted)).length,extensions.length)
+  const complete=final.repos.find(r=>r.id===repo.id)
+  assert.equal(complete.local,p.tag)
+  assert.equal(complete.localOrigin,'download')
   await page.reload()
   await page.locator('.job').first().waitFor()
   assert.equal(await page.locator('.job').count(),extensions.length+1)

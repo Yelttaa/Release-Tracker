@@ -1,61 +1,52 @@
-"""Contrôles du service complet sur des fichiers temporaires et un relais isolé."""
+"""Écritures chiffrées et protections conservées à la transition."""
 from pathlib import Path
-import json
+import tempfile
+import sys
 import unittest
 from unittest.mock import patch
-import test_modservice72 as helpers
+import threading
+from types import SimpleNamespace
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import unified71
+import windows
 
 
-class Operations(unittest.TestCase):
+class Persistence(unittest.TestCase):
     def setUp(self):
-        c=self.case=helpers.Service()
-        self.addCleanup(c.doCleanups)
-        c.setUp()
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        if sys.platform!="win32":
+            p=patch.object(windows,"protect",side_effect=lambda b,*a:b)
+            self.addCleanup(p.stop)
+            p.start()
 
-    def test_scanner_requires_consent_and_handles_moved_download(self):
-        c=self.case
-        c.file.parent.mkdir(parents=True,exist_ok=True)
-        job=next(iter(c.agent.jobs.values()))
-        (c.agent.folder(job)/"module.asi").rename(c.file)
-        report=c.action("scan",full=True)
-        self.assertTrue(report["matches"][c.row["repo"]]["adoptable"])
-        self.assertEqual(c.file.read_text(),"v1")
-        self.assertFalse(c.service.local["demo"].get("approval"))
-        self.assertEqual(c.action("adopt",ids=["demo"])["count"],1)
-        self.assertTrue(c.action("verify","demo")["verified"])
-
-    def test_changing_type_revokes_future_approval(self):
-        c=self.case
-        c.approve()
-        c.row["repoType"]="windows"
-        c.service.review()
-        self.assertNotIn("approval",c.service.local["demo"])
-        with self.assertRaises(ValueError):c.action("install","demo")
-        self.assertFalse(c.file.exists())
-
-    def test_migration_of_extension_keeps_original(self):
-        c=self.case
-        c.row["repoType"]="extension"
-        old=c.root.parent/"origin"
-        old.mkdir()
-        def manifest(v,perms):
-            return json.dumps(dict(name="Orbite",manifest_version=3,version=str(v),permissions=perms))
-        (old/"manifest.json").write_text(manifest(1,[]))
-        c.version(2,tree={"manifest.json":manifest(2,["storage"])})
-        dest=c.root.parent/"permanent"
-        c.action("external-root","demo",path=dest)
-        plan=c.action("external-preview","demo",previous=str(old))
-        self.assertIn("storage",plan["addedPermissions"])
-        self.assertEqual(Path(plan["migrateFrom"]),old)
-        self.assertFalse(dest.exists())
-        c.action("external-apply","demo",signature=plan["signature"],previous=str(old))
-        self.assertEqual((old/"manifest.json").read_text(),manifest(1,[]))
-        self.assertTrue((dest/"manifest.json").is_file())
-        self.assertIn(str(old),c.service.local["demo"]["protectedPaths"])
+    def test_old_commands_inert_and_protections_preserved(self):
+        old=self.root/"installs72/policy.dpapi"
+        old.parent.mkdir()
+        target=str(self.root/"permanent")
+        unified71.save_private(old,{"root":target,"repos":{"a":{"deferred":{"tag":"v1"},
+            "browserExtension72":True,"approval":True}},"reports":[{"kind":"install"}]})
+        before=old.read_bytes()
+        valid=dict(kind="change",target="r",value=dict(field="star",before=False,next=True))
+        unified71.save_private(self.root/"pending71.dpapi",[
+            dict(kind="install",target="r"),dict(kind="change",value=dict(field="installAfter")),valid])
+        api=SimpleNamespace(send=lambda **body:self.fail("Une commande obsolète a été envoyée"))
+        agent=windows.Agent(self.root,api,[])
+        self.addCleanup(agent.db.close)
+        client=unified71.Client(agent,threading.Event())
+        self.assertEqual(client.pending,[valid])
+        keeper=client.retention_service()
+        self.assertEqual(keeper.data["protectedPaths"],[target])
+        self.assertEqual(keeper.local,{"a":{"browserExtension72":True}})
+        self.assertFalse(hasattr(client,"mod_action"))
+        for op in ("install","verify","analyze","reinstall","confirm-test73"):
+            with self.assertRaises(ValueError):agent.accept(dict(id=str(windows.uuid.uuid4()),kind=op))
+            with self.assertRaises(ValueError):client.retention(op)
+        self.assertEqual(old.read_bytes(),before)
 
     def test_short_windows_file_lock(self):
-        target=self.case.root/"prefs.dpapi"
+        target=self.root/"prefs.dpapi"
         error=PermissionError()
         error.winerror=5
         replace=Path.replace

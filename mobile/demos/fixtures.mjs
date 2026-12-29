@@ -43,10 +43,6 @@ export function initial(now) {
         original:original[i],file:size ? slug+'-'+tag+'.zip' : null,notes:changes[i]||[],read:i>2},
         ...(before?[{id:'h'+i,tag:before,at:now-(age+9200)*60000,read:true,notes:[],beta:before.includes('beta')}]:[])]}
   })
-  repos[0].installState={state:'update',tag:repos[0].tag,method:'plugins',approvedMethod:'plugins',confidence:'high',reason:'guide',backups:1,bytes:4718592}
-  repos[1].installState={state:'manual',tag:repos[1].tag,method:'script',reason:'script',confidence:'high'}
-  repos[2].installState={state:'ready',tag:repos[2].tag,method:'mods',approvedMethod:'mods',reason:'archive',confidence:'medium'}
-  repos[3].installState={state:'conflict',tag:repos[3].tag,method:'mods',reason:'modified',conflicts:2}
   const variants=['chrome','firefox','edge'].map((browser,i)=>({asset:i+505,file:'rivage-'+browser+'.zip',size:22.8}))
   Object.assign(repos[5].releases[0],variants[0],{archives:variants})
   return {repos, pc:true, last:now-5*60000, next:now+25*60000,

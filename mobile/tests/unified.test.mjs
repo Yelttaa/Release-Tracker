@@ -78,9 +78,9 @@ test('Ajout mobile, retrait Windows, favoris, préférences, lecture et compteur
   assert.equal(t.pc('desktop').repos[1].star,true)
   t.win('change',t.id,{field:'star',before:true,next:false})
   t.win('change','gh-7',{field:'read',before:true,next:false})
-  t.win('change','global',{field:'installAfter',before:null,next:true})
+  t.win('change','global',{field:'confirmTransfer',before:null,next:true})
   assert.equal(t.state().repos[1].releases[0].read,false)
-  assert.equal(t.state().prefs.installAfter,true)
+  assert.equal(t.state().prefs.confirmTransfer,true)
   assert.deepEqual(t.pc('desktop').counts,counts(t.state()))
 })
 test('Un conflit préserve la modification distante. Une répétition identique reste sans effet',()=>{
@@ -112,9 +112,8 @@ test('Téléchargement depuis Windows et nouvelle copie depuis le téléphone, s
   const c=t.pc('poll').command
   assert.equal(c.kind,'download')
   t.pc('poll',{ack:c.id,accepted:true,reports:[{id:c.id,state:'done',seq:1,count:2,verified:true,extracted:true,bytes:10,speed:0}]})
-  assert.equal(t.state().repos[0].local,null)
+  assert.equal(t.state().repos[0].local,'v2.0.0')
   assert.equal(t.pc('desktop').repos[0].downloaded,'v2.0.0')
-  t.mobile('change',t.id,{field:'installAfter',before:null,next:true})
   t.mobile('again','gh-7')
   assert.throws(()=>t.mobile('again','gh-7'))
   t.advance(1000)
@@ -171,46 +170,18 @@ test('Un tag certain sans date reste disponible sans heure inventée',()=>{
   }
 })
 
-test('Le PC peut prouver une version et retirer sa preuve sans effacer une déclaration concurrente',()=>{
-  const t=devices()
-  const call=(tag,before,previous)=>t.pc('desktop-files',{target:t.id,tag,before,previous})
-  assert.throws(()=>t.mobile('desktop-files',t.id,'v2.0.0'))
-  assert.throws(()=>t.mobile('change',t.id,{field:'verifiedTag',before:null,next:'v2.0.0'}))
-  assert.throws(()=>call('../data',null,null))
-  call('v2.0.0',null,null)
-  const r=t.pc('desktop').repos[0]
-  assert.equal(r.local,'v2.0.0')
-  assert.equal(r.summary.installation,'Vérifiée par fichiers')
-  t.mobile('change',t.id,{field:'local',before:'v2.0.0',next:'v1.0'})
-  assert.throws(()=>call(null,'v2.0.0',r.verifiedAt),/modifié/)
-  call(null,'v1.0',r.verifiedAt)
+test('Déclaration manuelle • ancienne version ou valeur personnalisée, synchronisation et effacement',()=>{
+  const t=devices(),target=t.id
+  t.pc('desktop-seed',{items:[{id:target,downloaded:'v1.0',at:10,extracted:true}]})
+  assert.equal(t.state().repos[0].local,null)
+  for(const next of ['../test',' 1','a'.repeat(91),123,false,''])assert.throws(()=>t.mobile('change',target,{field:'local',before:null,next}))
+  t.mobile('change',target,{field:'local',before:null,next:'Édition spéciale 3.2'})
+  assert.equal(t.pc('desktop').repos[0].local,'Édition spéciale 3.2')
+  t.win('change',target,{field:'local',before:'Édition spéciale 3.2',next:'v1.0'})
   assert.equal(t.state().repos[0].local,'v1.0')
-  assert.equal(t.pc('desktop').repos[0].summary.installation,'Déclarée')
-})
-
-test('Un écart de fichiers retire une version issue uniquement d’une comparaison',()=>{
-  const t=devices()
-  t.pc('desktop-files',{target:t.id,tag:'v2.0.0',before:null,previous:null})
-  const r=t.pc('desktop').repos[0]
-  t.pc('desktop-files',{target:t.id,tag:null,before:r.local,previous:r.verifiedAt})
-  assert.equal(t.state().repos[0].local,null)
-  assert.equal(t.pc('desktop').counts.installed,0)
-})
-
-test('La préférence du profil ne déclare que les prochaines extractions et reste modifiable',()=>{
-  const t=devices(),items=[{id:t.id,downloaded:'v1.0',at:10,extracted:true}]
-  t.pc('desktop-seed',{items,declare:true})
-  assert.equal(t.state().prefs.installAfter,true)
-  assert.equal(t.state().repos[0].local,null)
-  t.win('download','gh-7')
-  const c=t.pc('poll').command
-  t.pc('poll',{ack:c.id,accepted:true,reports:[{id:c.id,state:'done',seq:1,count:2,verified:true,extracted:true,bytes:10,speed:0}]})
-  const r=t.pc('desktop').repos[0]
-  assert.equal(r.summary.installation,'Déclarée après extraction')
-  assert.equal(r.verifiedTag,undefined)
-  t.mobile('change','global',{field:'installAfter',before:true,next:false})
-  t.pc('desktop-seed',{items,declare:true})
-  assert.equal(t.state().prefs.installAfter,false)
+  t.mobile('change',target,{field:'local',before:'v1.0',next:null})
+  assert.equal(t.pc('desktop').repos[0].local,null)
+  assert.equal(t.pc('desktop').repos[0].downloaded,'v1.0')
 })
 
 test('Préférences par dépôt pour les alertes et la traduction partagées par les deux écrans',()=>{
@@ -228,7 +199,6 @@ test('Préférences par dépôt pour les alertes et la traduction partagées par
 
 test('ZIP seul vérifié, réglage figé à la prise en charge et aucun marquage automatique',()=>{
   const t=devices()
-  t.win('change','global',{field:'installAfter',before:null,next:true})
   t.mobile('change',t.id,{field:'zipOnly',before:null,next:true})
   t.mobile('download','gh-7')
   const c=t.pc('poll').command

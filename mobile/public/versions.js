@@ -23,8 +23,7 @@ export function compare(a,b){
 }
 export const preview=p=>!!p.beta||!!parse(p.tag)?.[1].length
 export function installation(r){
-  if(r.local&&r.verifiedTag===r.local)return 'Vérifiée par fichiers'
-  if(r.localOrigin==='policy'&&r.local)return 'Déclarée après extraction'
+  if(r.localOrigin==='download'&&r.local)return 'Déclarée après téléchargement'
   if(r.local)return 'Déclarée'
   return 'Non renseignée'
 }

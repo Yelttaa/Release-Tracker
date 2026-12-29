@@ -27,26 +27,6 @@ ORDER = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 END = {"error", "cancelled", "done"}
 
 
-def mode_limit73(*values):
-    """Un transfert en cours ne gagne jamais de droits après sa mise en file."""
-    if not all(x in ("auto","assisted","manual") for x in values) or "manual" in values:return "manual"
-    return "assisted" if "assisted" in values else "auto"
-
-
-def restrict73(command,result,*,extracting=False):
-    prefs=command.get("install72") or {}
-    if not command.get("auto72") or prefs.get("smartInstall") is not True:return False
-    before=prefs.get("modeLimit73","auto")
-    limit=mode_limit73(before,result.get("modeLimit73","auto"),
-                       (result.get("restrictions73") or {}).get(command.get("id"),"auto"))
-    if limit=="auto":return False
-    retain=limit=="manual" and not extracting and asset_format(command["file"]) in ARCHIVES
-    if before==limit and prefs.get("autoInstall") is False and (not retain or command.get("zipOnly")):return False
-    prefs.update(modeLimit73=limit,autoInstall=False)
-    if retain:command.update(zipOnly=True,keepZip=True)
-    return True
-
-
 def require(ok):
     if not ok:
         raise ValueError("Donnée non autorisée")
@@ -178,7 +158,8 @@ class Agent:
         self.api, self.delete, self.can_open = api, delete, can_open
         self.paired=[]
         self.automatic={}
-        self.trusted_smart=set()
+        self.discovered73=False
+        self.pending_trust=set()
         self.revision71=None
         self.approved = {validate_repo(r["repo"].lower()):dict(r) for r in approved}
         self.db = sqlite3.connect(archive.safe_path(root / "jobs.sqlite"), check_same_thread=False)
@@ -302,7 +283,11 @@ class Agent:
             require(self.valid_file(job))
             return str(self.folder(job))
         if job["command"].get("zipOnly") or job.get("retained"):
-            path = archive.safe_path(self.folder(job).parent / (self.title(job)+"."+fmt))
+            # Les archives historiques restent à leur ancienne adresse.
+            if job.get("archiveFolder73"):
+                path=archive.safe_path(self.folder(job)/job["command"]["file"])
+            else:
+                path=archive.safe_path(self.folder(job).parent / (self.title(job)+"."+fmt))
             require(path.is_file() and self.file_hash(path)==job.get("archiveHash"))
             return str(path.parent)
         require(job.get("extracted") and self.valid_folder(job))
@@ -314,36 +299,41 @@ class Agent:
 
     def update(self, job, **fields):
         with self.lock:
-            job.update(fields)
-            if fields.get("state")=="done" and getattr(self,"install_capable72",False):
+            updated=dict(job,**fields)
+            if fields.get("state")=="done" and updated.get("tracked73"):
                 from cleanup72 import remember
-                remember(self,job)
-            job["seq"] += 1
-            self.dirty.add(job["id"])
+                remember(self,updated)
+            updated["seq"] += 1
             with self.db:
-                self.db.execute("UPDATE operations SET job=? WHERE id=?", (json.dumps(job), job["id"]))
+                cursor=self.db.execute("UPDATE operations SET job=? WHERE id=?", (json.dumps(updated), job["id"]))
+                require(cursor.rowcount==1)
+            # Ne jamais annoncer une réussite dont l'écriture locale a échoué.
+            job.update(updated)
+            self.dirty.add(job["id"])
+            if fields.get("state") in END and getattr(self,"transfer_wake",None):
+                self.transfer_wake.set()
 
     def accept(self, c):
         ident, op = c["id"], c["kind"]
         require(ORDER.fullmatch(ident))
+        require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
         prior = self.db.execute("SELECT accepted FROM operations WHERE id=?", (ident,)).fetchone()
         if prior:
             return bool(prior[0])
         require(c["expires"] > time.time()*1000)
         if c["repo"] not in self.approved:
             pin=self.automatic.get(c["repo"])
-            require(pin and (pin[0]==self.settings.get("trusted71") or
-                             pin[0]=="pc" and c["repo"] in self.trusted_smart) and op!="open")
+            require(pin and pin[0] in (self.settings.get("trusted71"),"pc") and op!="open")
             if op=="download":c=dict(c,publicId=pin[1])
-        require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
         if op == "download":
+            c={k:v for k,v in c.items() if k not in ("install72","installAfter","autoInstall","smartInstall")}
             asset_format(c["file"])
             require(type(c["asset"]) is int and c["asset"]>0)
             require(type(c["total"]) is int and 0 < c["total"] <= 1073741824)
             require(not any(j["command"]["release"] == c["release"] and j["command"]["asset"]==c["asset"] and j["state"] != "cancelled"
                             and not (c.get("repeat") is True and j["state"]=="done")
                             for j in self.jobs.values()))
-            job = dict(id=ident, command=c, state="queued", bytes=0, seq=1, speed=0)
+            job = dict(id=ident, command=c, tracked73=True, state="queued", bytes=0, seq=1, speed=0)
             location=self.settings.get("selected71",{}).get(c["repo"])
             if location:job["location71"]=location
             self.assign_title(job)
@@ -394,7 +384,7 @@ class Agent:
             pass
         except Exception:
             with self.lock:
-                if j["state"] != "cancelled":
+                if j["state"] not in END:
                     self.update(j, state="error", speed=0, started=False)
 
     def publish_file(self,j,path,digest,tick):
@@ -432,8 +422,7 @@ class Agent:
         archive.free_space(folder.parent, c["total"])
         if c.get("publicId"):
             pin=self.automatic.get(c["repo"])
-            require(pin and (pin[0]==self.settings.get("trusted71") or
-                             pin[0]=="pc" and c["repo"] in self.trusted_smart) and pin[1]==c["publicId"])
+            require(pin and pin[0] in (self.settings.get("trusted71"),"pc") and pin[1]==c["publicId"])
             require(self.api.public_id(c["repo"])==pin[1])
         url, reference = self.api.resolve(c)
         if j.get("layout") == 2:
@@ -472,13 +461,13 @@ class Agent:
         digest = self.file_hash(path)
         require(streamed==[digest] and original[:2]==j["identity"] and original[2]==c["total"])
         require(not reference or "sha256:" + digest == reference)
-        if getattr(self,"install_capable72",False) and reference:
+        if reference:
             self.update(j,githubSha256=digest)
         policy=dict(self.settings.get("archive71",{}).get(c["repo"],{}))
-        if getattr(self,"install_capable72",False) and isinstance(c.get("install72"),dict):
-            if c.get("openFolder") is False:policy["open"]=False
-            if c.get("keepOld") is False:policy.setdefault("keepVersions",False)
-            if c.get("keepZip") or c["install72"].get("deleteZip") is False:policy["keepZip"]=True
+        if c.get("openFolder") is False:policy["open"]=False
+        if c.get("keepOldExplicit") is True:policy["keepVersions"]=True
+        elif c.get("keepOld") is False:policy.setdefault("keepVersions",False)
+        if c.get("keepZip") or (c.get("downloads73") or {}).get("deleteZip") is False:policy["keepZip"]=True
         if individual:
             self.publish_file(j,path,digest,tick)
             return self.open_result(j,policy)
@@ -497,13 +486,20 @@ class Agent:
             require(archive.stamp(path)==original and self.file_hash(path)==digest and archive.stamp(path)==original)
             with self.lock:
                 tick()
-                self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False,
+                folder.mkdir()
+                target=archive.safe_path(folder/c["file"])
+                require(not target.exists() and archive.stamp(path)==original)
+                if os.name=="nt":path.rename(target)
+                else:
+                    os.link(path,target)
+                    path.unlink()
+                require(archive.stamp(target)[:2]==original[:2] and self.file_hash(target)==digest)
+                self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False,archiveFolder73=True,
                             archiveHash=digest,retained=retained,completedAt=int(time.time()*1000))
             return self.open_result(j,policy)
 
-        # L'unique dossier d'une archive peut être la destination elle-même.
-        layout=bool(getattr(self,"install_capable72",False) and (c.get("install72") or {}).get("smartInstall") is True)
-        meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié",preserveLayout=layout)
+        # Les noms et les niveaux de l'archive sont nécessaires à la copie manuelle.
+        meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié",preserveLayout=True)
 
         def progress():
             tick()
@@ -526,7 +522,7 @@ class Agent:
                     meter["next"]=seen+1048576
                     self.update(j,unpacked=seen)
             proof,count=unpack_native(native,path,fmt,folder,tick,native_progress,confirm,
-                                      **({"preserve_layout":True} if layout else {}))
+                                      preserve_layout=True)
         require(archive.fingerprint(folder) == proof)
         removed = False
         if (self.delete and not policy.get("keepZip",c.get("keepZip")) and j.get("identity") == original[:2] and archive.stamp(path) == original
@@ -539,7 +535,8 @@ class Agent:
         self.update(j, state="done", count=count, extracted=True, removed=removed, archiveHash=digest, extraction=100, started=False,
                     completedAt=int(time.time()*1000), extractedPath=str(folder))
         if not policy.get("keepVersions",self.settings.get("keep_versions",True)):
-            self.archive_previous(j)
+            try:self.archive_previous(j)
+            except (OSError,ValueError,sqlite3.Error):pass
         self.open_result(j,policy)
 
     def throttle(self,size,tick):
@@ -557,33 +554,38 @@ class Agent:
     def archive_previous(self,current):
         # Déplacer uniquement les sorties intactes appartenant à ce profil, jamais un dossier associé.
         from Receiver import compare_versions
-        managed=getattr(self,"install_capable72",False)
-        if managed:
-            import cleanup72
-            if cleanup72.protected_transfer(self,current):return
+        import cleanup72
+        if cleanup72.protected_transfer(self,current):return
+        if not hasattr(self,"protected_paths73") and (self.root/"installs72/policy.dpapi").exists():return
         for j in list(self.jobs.copy().values()):
-            if (j is current or j.get("recycled") or j.get("recycling72") or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
+            if (j is current or not j.get("tracked73") or j.get("location71") or j.get("recycled") or j.get("recycling72")
+                    or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
                     or j.get("layout")!=2 or j["command"]["repo"]!=current["command"]["repo"]
                     or compare_versions(j["command"]["tag"],current["command"]["tag"])!="Mise à jour disponible"
                     or j.get("completedAt",0)>=current["completedAt"]):continue
             try:
                 src=self.folder(j)
-                if src.parent!=self.folder(current).parent or not self.valid_folder(j):continue
-                if managed and (cleanup72.protected_transfer(self,j) or cleanup72.extension_files(src)):continue
-                if any(Path(p).is_relative_to(src) or src.is_relative_to(Path(p)) for p in self.settings.get("installations",{}).values()):continue
+                if src.parent!=self.folder(current).parent or cleanup72.protected_path(self,src):continue
+                if cleanup72.identity(src)!=j.get("output72") or not self.valid_folder(j):continue
+                if j.get("pinned72") or cleanup72.protected_transfer(self,j) or cleanup72.extension_files(src):continue
                 dest=self.folder(dict(j,archived71=True))
+                if cleanup72.protected_path(self,dest):continue
                 dest.parent.mkdir(exist_ok=True)
                 archive.safe_path(dest)
                 with self.lock:
-                    if dest.exists() or j.get("archived71") or not src.is_dir():continue
+                    if (dest.exists() or j.get("archived71") or j.get("pinned72") or j.get("recycling72")
+                            or j.get("recycled") or cleanup72.identity(src)!=j["output72"]):continue
                     src.rename(dest)
-                    self.update(j,archived71=True,extractedPath=str(dest))
+                    try:self.update(j,archived71=True,extractedPath=str(dest))
+                    except (ValueError,sqlite3.Error):
+                        if not src.exists():dest.rename(src)
+                        raise
             except (ValueError,OSError,KeyError):
                 continue
 
     def open_result(self,j,policy):
         # Effet unique à la fin du transfert, jamais lors de la relecture du journal.
-        if self.can_open and policy.get("open",self.settings.get("open_folder",True)):
+        if self.can_open and self.settings.get("open_folder",True) and policy.get("open",True):
             try:
                 self.show_completed(j)
             except (OSError, ValueError, NotImplementedError, AttributeError):
@@ -594,39 +596,45 @@ class Agent:
         self.paired=[x for x in result.get("paired",[]) if isinstance(x,str) and re.fullmatch(r"[a-f0-9]{64}",x)]
         trusted=self.settings.get("trusted71")
         current={}
-        smart=bool(getattr(self,"install_capable72",False) and result.get("smartInstall") is True)
-        if trusted in self.paired or smart:
-            for r in result["sources"]:
-                name=validate_repo(r["repo"])
-                if not r["active"] or name in self.approved:continue
-                if trusted in self.paired and r.get("addedBy")==trusted:owner=trusted
-                elif smart and r.get("addedOnPC") is True and not r.get("addedBy"):owner="pc"
-                else:continue
-                try:
-                    pin=self.automatic.get(name)
-                    if pin and pin[0]==owner:current[name]=pin
-                    elif len(current)+len(self.approved)<20:current[name]=(owner,self.api.public_id(name))
-                except (ValueError,OSError,KeyError,TypeError):
-                    continue
-        promoted=set(current) if smart else set()
-        changed=current!=self.automatic or promoted!=self.trusted_smart
+        waiting=set()
+        for r in result["sources"]:
+            name=validate_repo(r["repo"])
+            if not r["active"] or name in self.approved:continue
+            if trusted in self.paired and r.get("addedBy")==trusted:owner=trusted
+            elif r.get("addedOnPC") is True and not r.get("addedBy"):owner="pc"
+            else:continue
+            try:
+                pin=self.automatic.get(name)
+                if pin and pin[0]==owner:current[name]=pin
+                elif len(current)+len(self.approved)<20:current[name]=(owner,self.api.public_id(name))
+            except OSError as error:
+                status=getattr(error,"code",None)
+                if status is None or status in (403,408,429) or status>=500:waiting.add(name)
+            except (ValueError,KeyError,TypeError):
+                continue
+        changed=current!=self.automatic or waiting!=self.pending_trust
+        self.pending_trust=waiting
         self.automatic=current
-        self.trusted_smart=promoted
         return changed
 
     def refresh_profile(self, sources):
-        import summary7
+        # Une transaction par synchronisation. Ne pas réécrire les favoris inchangés.
+        rows=[(validate_repo(r["repo"]),r["star"],r["active"]) for r in sources]
+        with self.lock:
+            previous=set(self.db.execute("SELECT name, star, active FROM sources"))
+            changes=[row for row in rows if row not in previous]
+            if changes:
+                with self.db:
+                    self.db.executemany("INSERT OR REPLACE INTO sources VALUES (?,?,?)",changes)
         self.translations = {}
-        for r in sources:
-            name = validate_repo(r["repo"])
-            with self.lock, self.db:
-                self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?)", (name, r["star"], r["active"]))
+        for r,(name,_,_) in zip(sources,rows):
             if (name not in self.approved and name not in self.automatic) or not r["active"]:
                 continue
             # Borner les résumés à chaque passage afin que le client continue de relever les commandes.
             if len(self.translations) >= 2:
-                continue
+                break
             for pub in r["pending"]:
+                import summary7
                 try:
                     entry = summary7.summarize(pub)
                 except (ValueError, OSError, RuntimeError, KeyError, TypeError):
@@ -637,22 +645,20 @@ class Agent:
 
     def poll(self):
         full = time.monotonic() >= self.sync_at
-        fields = {"trust71":True}
-        if getattr(self,"install_capable72",False):fields.update(install72=True,smart73=True)
+        fields = {"trust71":True,"downloads73":True}
+        if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
-            catalog={**{name:({"star":False,"downloadOnly":False,
-                               "smartTrusted73":self.automatic[name][0]!="pc"} if name in self.trusted_smart
-                              else {"star":False,"downloadOnly":True}) for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.0 Unified" if fields.get("install72") else "7.1.2 Unified", sources=[
+            catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.0 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
             # Le rapport reste publicable même si une future version ajoute des données locales.
             shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked","recycled","cleanupAt")
-            if fields.get("install72") and getattr(self,"retention_ack",None):
+            if getattr(self,"retention_ack",None):
                 fields["retentionAck"]=list(self.retention_ack)[:40]
-            reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]}
-                       for key in list(self.dirty)[:24]]
+            batch=sorted(self.dirty,key=lambda key:self.jobs[key]["state"] not in END)[:24]
+            reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]} for key in batch]
         if self.ack:
             fields.update(ack=self.ack[0], accepted=self.ack[1])
         # Bornes du relais. Ne pas bloquer les accusés de réception sur de longs textes.
@@ -664,24 +670,28 @@ class Agent:
                     source["translations"] = []
                 else:
                     remaining -= size
+        if full and not self.discovered73:
+            # Reconstituer les autorisations de l'appareil avant de distribuer les
+            # demandes restées sur le relais pendant l'arrêt de Windows.
+            result=self.api.send(op="poll",reports=[],discovery73=True,**fields)
+            self.reconcile_sources(result)
+            self.discovered73=True
+            return .25
         result = self.api.send(op="poll", reports=reports, **fields)
-        if fields.get("install72"):self.install_requests=result.get("installRequests",[])
         with self.lock:
-            if fields.get("install72"):
-                self.retention_ack=getattr(self,"retention_ack",set())-set(fields.get("retentionAck",()))
-                self.retention_requests=result.get("retention72",[])
+            self.retention_ack=getattr(self,"retention_ack",set())-set(fields.get("retentionAck",()))
+            self.retention_requests=result.get("retention72",[])
+            # Un accusé perdu peut être répété. Une demande révoquée ou
+            # expirée avant l'accord du relais ne doit pas démarrer.
+            if self.ack and self.ack[1]:
+                job=self.jobs.get(self.ack[0])
+                if job and job["state"]=="queued" and result.get("ackDownload73")!=job["id"]:
+                    self.update(job,state="cancelled")
             self.ack = None
             for report in reports:
                 if report["seq"] == self.jobs[report["id"]]["seq"]:
                     self.dirty.discard(report["id"])
             cmd = result.get("command")
-            if fields.get("install72"):
-                if cmd:restrict73(cmd,result)
-                for job in self.jobs.values():
-                    if job["state"] in END and job["id"] not in (result.get("restrictions73") or {}):continue
-                    if job["state"] not in ("error","cancelled") and restrict73(job["command"],result,
-                            extracting=job["state"] in ("done","extracting")):
-                        self.update(job)
             if cmd:
                 try:
                     accepted = self.accept(cmd)
@@ -695,16 +705,13 @@ class Agent:
             for j in self.jobs.values():
                 if len(self.workers)>=limit:break
                 if j["state"]!="queued" or j["id"] in self.workers:continue
+                if self.ack and j["id"]==self.ack[0]:continue
                 self.update(j,state="running",started=True)
                 task=threading.Thread(target=self.run_job,args=(j,),daemon=True)
                 self.workers[j["id"]]=task
                 task.start()
         if full:
             changed=self.reconcile_sources(result)
-            if result.get("smartInstall") is True and (changed or getattr(self,"promotion73",False)
-                    or result.get("reconcile")!=getattr(self,"revision71",None)):
-                self.discover73=True
-            self.promotion73=changed and result.get("smartInstall") is True
             self.revision71=result.get("reconcile")
             self.refresh_profile(result["sources"])
             self.sync_at = time.monotonic() + (5 if self.translations else 120)

@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {randomBytes,createHash} from 'node:crypto'
 import {initial} from './fixtures.mjs'
 import {desktop} from '../desktop.mjs'
-import {installAction,installationReport,mobileRequests,reconcile,retention} from '../install72.mjs'
+import {migrateDownloads,downloadAction,reconcile,retention} from '../downloads73.mjs'
 import {allowedName} from '../public/assets.js'
 import sample from './sample.json' with {type:'json'}
 import {act,activity,alert,find,id,tick,need,Problem} from '../domain.mjs'
@@ -81,6 +81,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
     try{
       const prev=get('SELECT body FROM snapshot WHERE id=1').body
       const s=JSON.parse(prev)
+      migrateDownloads({s})
       const now=clock()
       for(const row of s.repos)for(const p of row.releases){
         if(!Object.hasOwn(demoSummaries,p.id)||p.original!==demoTexts.get(p.id)||!p.notes?.length||p.detail)continue
@@ -107,20 +108,6 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
           s.retention72=[]
         }
       }
-      if(s.installRequests?.length){
-        reconcile(s,now,all('SELECT id FROM devices WHERE expires>?',now))
-        if(s.pc)for(const c of s.installRequests){
-          const r=s.repos.find(r=>r.id===c.target)
-          const elapsed=now-c.at
-          const install=c.kind==='install'
-          if(elapsed<1200)continue
-          const value=install?elapsed<6500?{state:'installing',tag:c.tag,progress:Math.min(99,Math.floor(elapsed/65))}:
-            {state:'verified',tag:c.tag,progress:100,backups:(r.installState?.backups||0)+1,reason:'verified'}:
-            c.kind==='verify'?r.local?{state:'verified',tag:r.local,reason:'files'}:{state:'none',reason:'missing'}:
-            {state:r.downloaded?'ready':'update',tag:r.downloaded||r.tag,method:r.installState?.method||'auto',confidence:'medium',reason:'guide'}
-          installationReport({s},{target:r.id,value,request:c.id},now)
-        }
-      }
       const value=fn(s,now)
       if(notify){
         for(const n of s.notices){
@@ -133,7 +120,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       }
       const next=JSON.stringify(s)
       if(prev!==next)run('UPDATE snapshot SET body=? WHERE id=1',next)
-      const moving=s.pc&&(s.installRequests?.length||s.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+      const moving=s.pc&&s.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state))
       const earliest=Math.min(s.next,...s.commands.map(c=>c.expires),...s.reminders.map(r=>r.due))
       const checkQuiet=s.notices.some(n=>n.deferred)?now+30000:Infinity
       db.exec('COMMIT')
@@ -189,7 +176,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       }
       if(route==='/api/state'){
         const devices=all('SELECT id FROM devices WHERE expires>?',now).map(d=>({id:d.id,self:d.id===dev.id}))
-        return {...s,retention72:s.retention72?.map(({target,value})=>({target,value})),installRequests:mobileRequests(s),devices,notices:s.notices.filter(n=>!n.deferred),demo:true}
+        return {...s,retention72:s.retention72?.map(({target,value})=>({target,value})),devices,notices:s.notices.filter(n=>!n.deferred),demo:true}
       }
       need(route==='/api/action','Route inconnue',404)
       need(Object.keys(input).every(k=>['kind','target','value','nonce','stamp'].includes(k)))
@@ -201,13 +188,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       if(kind==='pair')return {pin:issue(dev.id,now)}
       if(['translationSettings','translationRequest'].includes(kind))return demoTranslation(s,input)
       if(kind==='retention')return {message:retention(s,target,input.value,dev.id,now)}
-      if(['install-pref','install-request','asset-policy'].includes(kind))return {message:installAction(s,input,dev.id,now)}
-      if(kind==='install-state'){
-        // L’adaptateur Qt de démonstration emploie la session locale. Le vrai
-        // Worker refuse cette action mobile et exige l’identité distincte du PC.
-        need(!s.live)
-        return installationReport({s},input,now)
-      }
+      if(['download-pref','asset-policy'].includes(kind))return {message:downloadAction(s,input,now)}
       if(kind==='logout'||kind==='revoke'){
         const key=kind==='logout'?dev.id:target
         need(typeof key==='string'&&run('UPDATE devices SET session=NULL, expires=0 WHERE id=? AND expires>?',key,now).changes)

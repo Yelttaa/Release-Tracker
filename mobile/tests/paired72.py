@@ -71,33 +71,31 @@ def translations(repo,simple,summary,detail,update=None):
     win.received(client.load())
 
 
-def cleanup(expected,change=None):
-    win.mods.preferences(row(),row().get("installState"))
+def cleanup(expected,change=...):
+    dialog=win.download_preferences(row())
     QTest.qWait(100)
-    dialog=next(d for d in win.findChildren(QDialog) if d.isVisible() and
-                any("Nettoyage" in c.accessibleName() for c in d.findChildren(QComboBox)))
-    combo=next(c for c in dialog.findChildren(QComboBox) if "Nettoyage" in c.accessibleName())
+    fields={c.accessibleName():c for c in dialog.findChildren(QComboBox)}
+    combo=fields["Nettoyage des dossiers temporaires"]
+    folder=fields["Ouvrir le dossier après téléchargement"]
+    mode={None:None,48:False,0:True}
     assert combo.currentData()==expected
-    expected_mode={None:None,24:False,168:True,0:None}[expected]
-    for label in ("Ouvrir le dossier après téléchargement","Une seule confirmation finale"):
-        switch=next(c for c in dialog.findChildren(QComboBox) if c.accessibleName()==label)
-        assert switch.currentData() is expected_mode
-        if change is not None:
-            target=True if change==168 else None
-            switch.setCurrentIndex(next(i for i in range(switch.count()) if switch.itemData(i) is target))
-    if change is None:
+    assert folder.currentData() is mode[expected]
+    if change is ...:
         dialog.reject()
         return
-    combo.setCurrentIndex(combo.findData(change))
+    folder.setCurrentIndex(next(i for i in range(folder.count()) if folder.itemData(i) is mode[change]))
+    combo.setCurrentIndex(next(i for i in range(combo.count()) if combo.itemData(i)==change))
     assert combo.currentData()==change
     area=next(a for a in dialog.findChildren(QScrollArea) if a.isAncestorOf(combo))
     area.ensureWidgetVisible(combo,20,60)
     QTest.qWait(60)
-    if change==168:assert dialog.grab().save(".local/qt72-paired-installation.png")
+    if change==0:assert dialog.grab().save(".local/qt73-paired-downloads.png")
     next(b for b in dialog.findChildren(QPushButton) if b.text()=="Enregistrer").click()
     wait()
     win.received(client.load())
-    assert row()["install72"]["cleanupHours"]==change
+    overrides=row().get("downloads73") or {}
+    assert overrides.get("cleanupHours")==change
+    assert overrides.get("openFolder") is mode[change]
 
 
 with tempfile.TemporaryDirectory(prefix="rt72-paired-") as root:
@@ -125,13 +123,13 @@ with tempfile.TemporaryDirectory(prefix="rt72-paired-") as root:
             elif command=="edit":
                 translations(None,1200,3400,"long", (1500,3000,"balanced"))
                 translations(row(),1400,4300,"long",(1700,5300,"short"))
-                cleanup(24,168)
+                cleanup(48,0)
             elif command=="reset":
                 translations(row(),1700,5300,"short","inherit")
-                cleanup(168,0)
+                cleanup(0,None)
             elif command=="verify":
                 translations(row(),1500,3000,"balanced")
-                cleanup(0)
+                cleanup(None)
             else:
                 raise AssertionError("Étape de vérification inattendue.")
             print("ok-"+command,flush=True)

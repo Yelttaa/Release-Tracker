@@ -3,7 +3,6 @@ import datetime as dt
 import hashlib
 import re
 import time
-from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
 
@@ -68,12 +67,9 @@ def local_info(rt, rows):
     settings=rt.preferences
     for name,_,_,meta in rows:
         key=name.lower()
-        path=settings.get("installations",{}).get(key)
-        if path:
-            meta["local"]=rt.local_version(Path(path))
-            known=settings.get("installed",{}).get(key)
-            if not meta["local"] and known and known[0]==path and Path(path).is_dir():
-                meta["local"]=known[1]
+        known=settings.get("installed",{}).get(key)
+        if isinstance(known,(list,tuple)) and len(known)==2 and isinstance(known[1],str):
+            meta["local"]=known[1]
     return rows
 
 

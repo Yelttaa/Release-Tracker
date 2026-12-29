@@ -1,41 +1,30 @@
 // Projection privée du même catalogue pour les deux interfaces.
 // Une extraction vérifiée prouve le téléchargement, jamais l’installation.
-import {find,need,hours} from './domain.mjs'
+import {find,need,hours,recordDownload} from './domain.mjs'
 import {versions,counts,statistics,timeline,preview} from './public/versions.js'
-import {requests,smartAsset,restrictions73} from './install72.mjs'
-import {declareExtraction} from './public/install72.js'
 
-export function downloaded(s,j,automatic=false){
+export function downloaded(s,j,live=false){
   if(j.state!=='done'||!j.verified||(!j.zipOnly&&!j.fileOnly&&(!j.extracted||!j.count))||!j.total||j.bytes!==j.total)return
   const source=find(s,j.release,false)
   const at=j.completedAt||j.at
-  if(!source||!Number.isSafeInteger(at)||at<(source.r.downloadedAt||0))return
-  if(at===source.r.downloadedAt&&(!automatic||source.r.downloadedRelease!==j.release))return
-  Object.assign(source.r,{downloaded:source.p.tag,downloadedAt:at,downloadedRelease:j.release,extracted:!!j.extracted,
-    downloadedJob:j.id,downloadRecycled:!!j.recycled,
-    dateSource:j.completedAt?'journal':'relay'})
-  const r=source.r
-  if(automatic&&j.extracted&&!j.zipOnly&&!j.smart73&&declareExtraction(s,r)){
-    r.local=r.downloaded;r.localOrigin='policy'
-  }
+  if(source&&Number.isSafeInteger(at))recordDownload(source.r,source.p,j,at,live)
 }
 
 export function desktop(s){
-  // Seules les commandes au plafond réduit sont identifiées sur le client Windows.
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
-    restrictions73:restrictions73(s),
     translationPrefs:s.translationPrefs,translationStats:s.translationStats,
     activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
     recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.filter(p=>!p.withdrawn).map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
-    commands:s.commands.map(({target,kind,file})=>({target,kind,file})),installRequests:requests(s),
+    commands:s.commands.map(({target,kind,file})=>({target,kind,file})),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       repoType:r.repoType||'unknown',repoTypeManual:!!r.repoTypeManual,assetPolicy:r.assetPolicy,translationPrefs:r.translationPrefs,
-      repoTypeConflict:r.repoTypeConflict,lastInstalledAt:r.lastInstalledAt,smartAsset:smartAsset(s,r),smartIssue:r.smartIssue,
+      repoTypeConflict:r.repoTypeConflict,
       browserExtension72:!!r.browserExtension72||r.repoType==='extension',
-      install72:r.install72,installState:r.installState,downloadOnly:r.downloadOnly,extracted:r.extracted,downloadRecycled:r.downloadRecycled,
-      summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
-      local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
-      releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,prerelease:preview(p),missing:!!p.missing,labOnly:!!p.labOnly,
+      downloads73:r.downloads73,downloadOnly:r.downloadOnly,extracted:r.extracted,downloadRecycled:r.downloadRecycled,
+      summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,ignore:r.ignore,
+      local:r.local,localOrigin:r.localOrigin,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
+      // Le relais réel a déjà normalisé le drapeau dans translationView.
+      releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,prerelease:s.live?p.beta:preview(p),missing:!!p.missing,labOnly:!!p.labOnly,
         ambiguousAssets:p.ambiguousAssets,
         aiState:p.aiState,aiKind:p.aiKind,aiAfter:p.aiAfter,aiPosition:p.aiPosition,
         read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
@@ -47,7 +36,7 @@ export function desktop(s){
 }
 
 // Import ponctuel par le client Windows. Ne jamais écraser une saisie récente.
-export function seed(db,items,now,declare,legacy){
+export function seed(db,items,now,legacy){
   if(legacy){
     need(!db.trial||db.trial.finished||!db.trial.closed&&db.trial.end<=now,'Campagne en cours',409)
     const s=db.s
@@ -120,25 +109,5 @@ export function seed(db,items,now,declare,legacy){
     }
     r.migrated71=true
   }
-  if(declare===true&&items.length&&!db.profile71Initialized&&s.prefs.installAfter==null)s.prefs.installAfter=true
-  if(items.length)db.profile71Initialized=true
   return legacy?{ok:true,imported71:true}:{ok:true}
-}
-
-// Seul le client PC authentifié peut produire une vérification par fichiers.
-// Une déclaration concurrente est conservée, même en cas de divergence.
-export function files(s,b,now){
-  const r=s.repos.find(v=>v.id===b.target&&v.active&&v.approved)
-  need(r,'Dépôt non autorisé',403)
-  const tag=b.tag
-  need(tag===null||typeof tag==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}$/.test(tag))
-  need((r.local??null)===b.before&&(r.verifiedAt??null)===b.previous,'État modifié',409)
-  if(tag&&(!r.local||r.localOrigin==='files')){
-    r.local=tag;r.localOrigin='files'
-  }else if(!tag&&r.localOrigin==='files'){
-    r.local=null;r.localOrigin='cleared'
-  }
-  r.verifiedTag=tag
-  r.verifiedAt=now
-  return {ok:true}
 }

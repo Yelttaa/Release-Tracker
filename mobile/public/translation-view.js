@@ -18,7 +18,7 @@ export function translationForm(s,target){
   const r=target==='global'?undefined:s.repos.find(row=>row.id===target)
   if(target!=='global'&&!r)return '<p class="muted">Dépôt indisponible.</p>'
   const p=translationOptions(s,r)
-  const select=(key,label,choices)=>'<label class="row lockMode installOption method">'+label+
+  const select=(key,label,choices)=>'<label class="row lockMode preference full">'+label+
     '<select name="'+key+'">'+Object.entries(choices).map(([v,name])=>
       '<option value="'+v+'"'+(v===p[key]?' selected':'')+'>'+name+'</option>').join('')+'</select></label>'
   const threshold=(key,label,min,max)=>'<label class="row translationNumber"><span class="grow">'+label+'</span>'+
@@ -30,9 +30,9 @@ export function translationForm(s,target){
     panel(select('mode','Mode de lecture',modes)+select('detail','Détail du résumé',levels))+
     group('Mode automatique',panel(threshold('simpleAt','Simplifier à partir de',200,10000)+
       threshold('summaryAt','Résumer au-delà de',500,50000))+
-      '<p class="muted installHelp">Seuils en caractères. Les textes courts sont traduits intégralement.</p>')+
+      '<p class="muted hint">Seuils en caractères. Les textes courts sont traduits intégralement.</p>')+
     group('Traitement',panel(Object.entries(flags).map(toggle).join(''))+
-      '<p class="muted installHelp">Le texte source reste consultable en ligne. Seules les données autorisées sont conservées dans le cache local.</p>')+
+      '<p class="muted hint">Le texte source reste consultable en ligne. Seules les données autorisées sont conservées dans le cache local.</p>')+
     '<button class="primary wide space">Enregistrer</button>'+
     (r&&(r.translationPrefs||r.translate===false)?btn('inheritTranslation','Revenir aux réglages globaux','row','',target):'')+'</form>'
 }
@@ -64,7 +64,7 @@ export function diagnostics(s){
     measured('neurons','Consommation estimée',' neurones')+measured('neuronBudget','Enveloppe interne',' neurones')+
     measured('remaining','Budget interne restant',' appels')+
     measured('limit','Plafond interne',' appels')+dated('resetAt','Réinitialisation')
-  return group(head,(rows?panel(rows):'')+'<p class="muted installHelp">'+
+  return group(head,(rows?panel(rows):'')+'<p class="muted hint">'+
     (s.demo?'Démonstration locale sans appel à Workers AI.':
       'Mesures du relais et estimations de Release Tracker. Les quotas officiels sont consultables dans Cloudflare. Heures de Paris.')+'</p>')
 }

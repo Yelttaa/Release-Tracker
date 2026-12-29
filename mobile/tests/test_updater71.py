@@ -132,12 +132,18 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):u.package(self.root,old,fallback=True)
 
     def test_transition_signed_staging_failure_restores_legacy(self):
+        self.transition(70105,u.LEGACY_FILES,"LEGACY_715")
+
+    def test_transition_from_previous_stable_without_activating(self):
+        self.transition(70200,u.FILES_720,"LEGACY_720")
+
+    def transition(self,build,files,pin_name):
         previous=self.root/"old"
         previous.mkdir()
         dest=self.root/"next"
-        former={"build":70105,"files":{}}
-        src=previous/"build-70105"
-        for path in u.LEGACY_FILES:
+        former={"build":build,"files":{}}
+        src=previous/f"build-{build}"
+        for path in files:
             target=src/path
             target.parent.mkdir(parents=True,exist_ok=True)
             data=b"ancienne version de test"
@@ -147,7 +153,7 @@ class Update(unittest.TestCase):
         u.save(previous,{"active":former})
         unchanged=(previous/"update.dpapi").read_bytes()
         self.candidate(u.VERSION+1,u.VERSION)
-        with patch.object(u,"LEGACY_715",pin),patch.object(u.runtime65,"run",return_value=True):
+        with patch.object(u,pin_name,pin),patch.object(u.runtime65,"run",return_value=True):
             self.entry["commit"]["verification"]["verified"]=False
             with self.assertRaises(ValueError):stage(previous,dest,self.fake)
             self.assertFalse(dest.exists())
@@ -160,11 +166,11 @@ class Update(unittest.TestCase):
             launches=[]
             def start(folder):
                 launches.append(folder.name)
-                if folder.name!="build-70105":raise OSError()
+                if folder.name!=f"build-{build}":raise OSError()
             self.assertTrue(u.supervise(home,start))
-            self.assertEqual(launches,["build-"+str(u.VERSION),"build-70105"])
+            self.assertEqual(launches,["build-"+str(u.VERSION),f"build-{build}"])
             self.assertEqual(u.read_config(home)["blocked"],u.VERSION)
-            self.assertEqual(u.select(home),home/"build-70105")
+            self.assertEqual(u.select(home),home/f"build-{build}")
             self.assertEqual((previous/"update.dpapi").read_bytes(),unchanged)
-            (home/"build-70105/mobile/windows.py").write_bytes(b"modification")
+            (home/f"build-{build}/mobile/windows.py").write_bytes(b"modification")
             with self.assertRaises(ValueError):u.select(home)

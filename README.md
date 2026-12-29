@@ -1,25 +1,27 @@
-# Release Tracker 7.2 Unified
+# Release Tracker 7.3 Unified
 
-La version stable 7.2.0 ajoute les installations gérées sur Windows et les demandes depuis l’iPhone. Pour passer de la 7.1.5 à la 7.2, suivre le [guide de transition et de retour arrière](docs/RETOUR-ARRIERE-V72.md). Le changement de lanceur nécessite une préparation distincte.
+Branche de développement `v7.3`. La dernière version stable reste la 7.2.0. La [procédure de transition et de retour arrière](docs/TRANSITION-73.md) décrit le changement de lanceur. Publier cette branche ne met à jour aucun poste.
 
-Release Tracker suit les publications GitHub depuis Windows et une application web installable sur iPhone. Les deux interfaces partagent le même catalogue. Le relais Cloudflare contrôle les dépôts toutes les 30 minutes, y compris lorsque le PC est éteint.
+Release Tracker suit les publications GitHub toutes les 30 minutes depuis Cloudflare. Windows et la PWA iPhone partagent dépôts, favoris, catégories, notifications Web Push, traductions, historiques, statistiques et file de téléchargements. Le relais fonctionne aussi quand le PC est éteint.
 
-## Utilisation
+## Télécharger et suivre les versions
 
-- **Dépôts** permet de rechercher un projet, gérer le suivi et les favoris, ajuster les préférences et distinguer les versions téléchargées, déclarées et vérifiées.
-- **Publications et alertes** donne accès aux notes originales et à leur traduction française lorsqu’elle est disponible. Les notifications peuvent être détaillées, compactes ou confidentielles.
-- **Téléchargements** prend en charge les fichiers ASI, DLL, INI, JSON, XML, Lua, Luau, PAK, TXT, ZIP, RAR et 7Z publiés avec une version. Les archives de code source générées par GitHub sont exclues. Une commande distante reste en attente si le PC est déconnecté, dans la limite de sa durée de validité.
-- **Installations** permet d’examiner l’inventaire local, d’adopter une installation vérifiée et de vérifier les destinations avant copie. Le type du dépôt sépare les mods, les extensions de navigateur et les autres projets.
-- **Paramètres** affiche la version active et permet de régler les transferts et le comportement de l’application.
+1. Choisir une publication et un ou plusieurs fichiers sur Windows ou sur l’iPhone. Le téléchargement automatique des nouveautés peut aussi être activé par dépôt. Une commande manuelle attend jusqu’à six heures un PC déconnecté.
+2. Le PC vérifie les fichiers reçus. Il garde leurs noms dans un dossier **Nom du dépôt - version**. Il préserve les sous-dossiers des ZIP, RAR et 7Z lors de l’extraction. L’ouverture du dossier et la conservation des archives respectent les préférences.
+3. Une fois le fichier direct vérifié ou l’extraction terminée et vérifiée, le relais renseigne **Téléchargée** et **Installée** et peut envoyer la confirmation à l’iPhone. **Installée** est une déclaration dans le catalogue. Le logiciel n’exécute aucun fichier et ne place rien dans le jeu. Pour une sélection multiple, la déclaration attend la réussite de tout le lot.
+4. Si nécessaire, ouvrir la fiche pour corriger la version installée, choisir une ancienne publication, saisir un libellé personnalisé ou effacer la déclaration. La version **Disponible** provient de GitHub.
 
-Windows vérifie les téléchargements. Un fichier individuel garde son nom dans un dossier « Nom - version ». L’extraction des archives dépend du format, des outils disponibles et des préférences. Choisir un dossier de réception distinct de tout dossier de jeu. Aucun fichier téléchargé ne doit être exécuté automatiquement.
+Les formats pris en charge sont ASI, DLL, INI, JSON, XML, Lua, Luau, PAK, TXT, ZIP, RAR et 7Z. Les archives de code source générées par GitHub sont exclues. Une archive volontairement conservée sans extraction ou un format sans lecteur disponible actualise uniquement la version téléchargée. Un transfert échoué ou interrompu ne valide aucune version.
+
+Le nettoyage facultatif après 48 heures utilise uniquement la Corbeille Windows pour les nouvelles sorties temporaires vérifiées. Choisir **Conserver** avant de modifier un dossier ou de l’utiliser durablement. Les dossiers personnalisés, extensions de navigateur, contenus modifiés et sorties des anciens clients restent protégés. Les versions et l’historique sont indépendants des fichiers locaux.
 
 ## Documentation
 
-- [Installation, vérification et maintenance](docs/README.md)
-- [Types de dépôt, choix des fichiers et validation isolée en 7.2](docs/INSTALLATIONS-V72.md)
+- [Maintenance et tests](docs/README.md)
+- [Contrôles de migration et retour arrière](docs/TRANSITION-73.md)
 - [Relais privé, association et notifications sur iPhone](docs/DEPLOIEMENT.md)
-- [Synchronisation, installation Windows et retour arrière](docs/UNIFIED.md)
+- [Synchronisation, sauvegarde et mise à jour de Windows](docs/UNIFIED.md)
+- [Traductions et résumés](docs/TRADUCTIONS-V72.md)
 
 ## Organisation du dépôt
 
@@ -34,7 +36,7 @@ Windows vérifie les téléchargements. Un fichier individuel garde son nom dans
 | [mobile/tools/](mobile/tools/) | Génération des ressources et laboratoire isolé |
 | [mobile/demos/](mobile/demos/) | Serveur local, données fictives et aperçu Qt |
 
-Les modules Windows à la racine et sous `mobile/` conservent leurs chemins pour les lanceurs déjà installés. Le [manifeste 7.1.5](mobile/release71.json) et le [manifeste stable 7.2](mobile/release72.json) définissent les fichiers des deux paquets Windows. Le [guide de maintenance](docs/README.md) explique cette contrainte.
+Le [manifeste de développement 7.3](mobile/release73.json) énumère les fichiers du client. Les manifestes 7.1 et 7.2 conservent leurs listes historiques pour vérifier une copie de secours. Les outils et les tests restent hors du paquet.
 
 ## Développement
 

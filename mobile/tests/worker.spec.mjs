@@ -15,7 +15,7 @@ test('Distribution • le site public et le Worker excluent les outils, tests et
   assert.ok(assets.every(entry=>entry.isFile()))
   assert.deepEqual(assets.map(entry=>entry.name).sort(),[
     '_headers','192.png','512.png','app.js','app.webmanifest','apple.png','art.js','assets.js',
-    'build.js','index.html','install72.js','install-view.js','logo.svg','outbox.js','pages.js','style.css','sw.js','translation-view.js','ui.js','versions.js'
+    'build.js','index.html','downloads73.js','downloads-view.js','logo.svg','outbox.js','pages.js','style.css','sw.js','translation-view.js','ui.js','versions.js'
   ].sort())
 
   // Inspecter les sources effectivement assemblées par Wrangler, dépendances transitives comprises.
@@ -24,7 +24,7 @@ test('Distribution • le site public et le Worker excluent les outils, tests et
     .filter(path=>!path.split('/').includes('node_modules'))
     .map(path=>path.replace(/^([.][.]\/)+/,''))
   assert.deepEqual(sources.sort(),[
-    'advisor73.mjs','connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','install72.mjs','public/install72.js','notes71.mjs',
+    'connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','downloads73.mjs','public/downloads73.js','notes71.mjs',
     'notifications71.mjs','parallel.mjs','public/assets.js','public/versions.js','summary72.mjs','token-watch.mjs','worker.mjs'
   ].sort())
   const sample=JSON.parse(readFileSync('demos/sample.json','utf8'))
@@ -52,72 +52,105 @@ async function isolatedWorker(t,network,bindings={},fixture=''){
   return {mf,origin,call,sign,pc}
 }
 
-test('Conseil IA • PC authentifié uniquement et cache SQLite sans seconde inférence',async t=>{
-  const fixture=String.raw`
-    const base=PrivateRelay.prototype.update
-    let runs=0
-    PrivateRelay.prototype.update=function(fn){
-      this.env.AI={run:async()=>{
-        if(++runs!==1)throw Error('Inférence imprévue')
-        return {response:{plan:[{id:0,target:'scripts',reason:'guide'}]}}
-      }}
-      return base.call(this,fn)
-    }`
-  const {call,sign,pc}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});',{},fixture)
-  const pin=await (await pc({op:'pair'})).json()
-  const cookie=(await call('join',pin)).headers.get('set-cookie').split(';')[0]
-  const request={op:'advice73',value:{groups:[{id:0,structure:'nested',kind:'lua'}],signals:['scripts']}}
-  assert.equal((await call('pc',sign(request),cookie)).status,403)
-  assert.ok((await call('action',sign({kind:'advice73',value:request.value}),cookie)).status>=400)
-  assert.deepEqual(await (await pc({...request,value:{...request.value,path:'forbidden'}})).json(),
-    {available:false,advisoryOnly:true,reason:'invalid'})
-  for(let i=0;i<2;i++)assert.deepEqual(await (await pc(request)).json(),
-    {available:true,advisoryOnly:true,plan:[{id:0,target:'scripts',reason:'guide'}]})
-  const s=await (await call('state',null,cookie)).json()
-  assert.equal(s.advisor73,undefined)
-  assert.equal(s.notices.length,0)
-  assert.equal(s.commands.length,0)
-})
-
-test('Worker SQLite local • demande d’installation préautorisée et confirmation du PC',async t=>{
+test('Worker SQLite local • retrait des ordres et synchronisation de la déclaration après téléchargement',async t=>{
   const {call,sign,pc}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});')
   const pin=await (await pc({op:'pair'})).json()
   const cookie=(await call('join',pin)).headers.get('set-cookie').split(';')[0]
   const repo={repo:'demo/atelier',bootstrap:[{id:7,tag_name:'v2',body:'Essai de plugin LMB',published_at:new Date().toISOString(),
     assets:[{name:'module.asi',id:10,size:10}]}]}
-  await pc({op:'poll',sources:[repo],install72:true})
+  await pc({op:'poll',sources:[repo],downloads73:true})
   const state=async()=>await (await call('state',null,cookie)).json()
   const target=(await state()).repos[0].id
-  const mobile=(kind,value)=>call('action',sign({kind,target,value}),cookie)
-  const value={state:'ready',approvedMethod:'plugins',tag:'v2'}
-  assert.equal((await mobile('install-state',value)).status,403)
-  assert.equal((await call('pc',sign({op:'install-state',target,value}),cookie)).status,403)
-  assert.equal((await pc({op:'desktop-seed',items:[{id:target,downloaded:'v2',at:Date.now()}]})).status,200)
-  assert.equal((await mobile('install-request','install')).status,403)
-  assert.equal((await pc({op:'install-state',target,value})).status,200)
-  assert.equal((await mobile('install-request','install')).status,200)
-  assert.equal((await mobile('install-request','install')).status,200)
-  const poll=async()=>await (await pc({op:'poll',install72:true})).json()
-  const orders=(await poll()).installRequests
-  assert.equal(orders.length,1)
-  const done={op:'install-state',target,request:orders[0].id,value:{state:'verified',tag:'v2'}}
-  assert.equal((await pc(done)).status,200)
-  assert.equal((await pc(done)).status,200)
-  assert.deepEqual((await poll()).installRequests,[])
+  const mobile=(kind,value,dest=target)=>call('action',sign({kind,target:dest,value}),cookie)
+  for(const op of ['advice73','observe73','install-state','install-request','install-pref','desktop-files']){
+    assert.ok((await pc({op,target,value:'install'})).status>=400)
+    assert.ok((await mobile(op,'install')).status>=400)
+  }
+  assert.equal((await mobile('download-pref',{field:'cleanupHours',before:null,next:48})).status,200)
+  assert.equal((await mobile('download',10,'gh-7')).status,200)
+  const poll=async fields=>await (await pc({op:'poll',downloads73:true,...fields})).json()
+  const discovery=await poll({sources:[repo],trust71:true,discovery73:true,reports:[]})
+  assert.equal(discovery.command,null)
+  assert.equal(discovery.paired.length,1)
+  assert.equal((await state()).commands.length,1)
+  const {command:c}=await poll()
+  assert.equal(c.file,'module.asi')
+  assert.equal(c.downloads73.cleanupHours,48)
+  const report={id:c.id,state:'done',bytes:c.total,speed:0,verified:true,extracted:false,removed:false,count:0,seq:1}
+  for(let i=0;i<2;++i)assert.equal((await poll({ack:c.id,accepted:true})).ackDownload73,c.id)
+  assert.equal((await state()).jobs.length,1)
+  assert.equal((await state()).repos[0].local,null)
+  await poll({reports:[report]})
+  await poll({reports:[report]})
   const s=await state()
-  assert.equal(s.repos[0].verifiedTag,'v2')
-  assert.equal(s.notices.filter(n=>n.stage==='verified').length,1)
-  assert.equal(s.repos[0].repoType,'mod')
-  assert.equal((await mobile('install-pref',{field:'cleanupHours',before:null,next:72})).status,200)
+  assert.equal(s.notices.filter(n=>n.type==='zip').length,1)
+  assert.equal(s.repos[0].local,'v2')
+  assert.equal(s.repos[0].downloaded,'v2')
   assert.equal((await mobile('change',{field:'repoType',before:'mod',next:'extension'})).status,200)
-  assert.equal((await pc({op:'install-state',target,value})).status,403)
-  assert.equal((await mobile('install-request','analyze')).status,403)
+  assert.equal((await mobile('change',{field:'local',before:'v2',next:'v1'})).status,200)
   const desktop=await (await pc({op:'desktop'})).json()
   assert.equal(desktop.repos[0].repoType,'extension')
   assert.equal(desktop.repos[0].repoTypeManual,true)
-  assert.equal(desktop.repos[0].install72.cleanupHours,72)
-  assert.equal(desktop.repos[0].installState.approvedMethod,null)
-  assert.equal((await state()).repos[0].local,'v2')
+  assert.equal(desktop.repos[0].local,'v1')
+  assert.equal(desktop.repos[0].downloaded,'v2')
+})
+
+test('Migration SQLite • 18 dépôts fictifs, aucune reprise des ordres et conservation du profil',async t=>{
+  const fixture=String.raw`
+    const update73=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      if(!this.seeded73){
+        this.seeded73=true
+        update73.call(this,db=>{})
+        const row=JSON.parse(this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0].body)
+        const s=row.s
+        delete s.transfersVersion
+        row.advisor73={calls:1}
+        s.prefs.install72={cleanupHours:48,deleteZip:false,autoInstall:true}
+        s.prefs.installAfter=true
+        s.installRequests=[]
+        s.pending73={}
+        for(let i=0;i<18;i++){
+          const id='r'+i,tag='v'+i
+          s.repos.push({id,owner:'demo',slug:id,name:id,active:true,approved:true,star:true,tag,
+            repoType:i===0?'extension':'mod',install72:{autoDownload:i%2===0,openFolder:false,autoInstall:true},
+            downloaded:tag,local:i===0?null:'v1',localOrigin:'manual',category:'Exemple',
+            installState:{state:'verified',tag},verifiedTag:tag,
+            releases:[{id:'gh-'+(i+1),at:1000,tag,read:true,original:'',notes:[]}]})
+          s.installRequests.push({kind:'install',target:id,tag})
+          s.pending73[id]={added:true}
+        }
+        s.commands.push({id:'stale',target:'r1',kind:'install',device:'pc',expires:Date.now()+10000})
+        s.notices=[{id:'retired',type:'installation',at:10}]
+        row.out=[{type:'installation',notice:'retired',due:0,expires:Date.now()+10000}]
+        this.sql.exec('UPDATE profile SET body=? WHERE id=1',JSON.stringify(row))
+      }
+      const value=update73.call(this,fn)
+      const saved=JSON.parse(this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0].body)
+      if(saved.advisor73||saved.s.installRequests||saved.s.pending73||saved.s.prefs.install72||
+         saved.s.commands.length||saved.out.length||saved.s.repos.some(r=>r.install72||r.installState))
+        throw Error('Ancien état actif après migration')
+      return value
+    }`
+  const {call,pc}=await isolatedWorker(t,'const fetch=async()=>{throw Error("Sortie interdite")};',{},fixture)
+  const pin=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',pin)).headers.get('set-cookie').split(';')[0]
+  for(const view of [await (await pc({op:'desktop'})).json(),await (await call('state',null,cookie)).json()]){
+    assert.equal(view.repos.length,18)
+    assert.equal(view.notices.length,0)
+    assert.deepEqual(view.prefs.downloads73,{cleanupHours:48,deleteZip:false})
+    for(const [i,r] of view.repos.entries()){
+      assert.equal(r.star,true)
+      assert.equal(r.category,'Exemple')
+      assert.equal(r.downloaded,'v'+i)
+      assert.equal(r.local,i===0?null:'v1')
+      assert.deepEqual(r.downloads73,{autoDownload:i%2===0,openFolder:false})
+    }
+    assert.ok(view.repos[0].browserExtension72)
+  }
+  const reply=await (await pc({op:'poll',downloads73:true})).json()
+  assert.equal(reply.command,null)
+  assert.equal(reply.installRequests,undefined)
 })
 
 test('Migration V7 déjà initialisée • copie privée unique et écriture atomique',async t=>{

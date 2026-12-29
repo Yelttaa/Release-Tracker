@@ -25,12 +25,6 @@ def seed_items(snap,found):
     return result
 
 
-def declaration(plan):
-    # Choix privé, lié à la campagne du propriétaire. Aucun changement de la V6 ou du relais actuel.
-    option=read_private(windows.ROOT/"declaration71.dpapi",{})
-    return bool(plan and option.get("plan")==plan and option.get("installAfter") is True)
-
-
 def stage(base):
     import msvcrt
     base=windows.archive.safe_path(base.resolve())
@@ -59,7 +53,7 @@ def stage(base):
             if r["active"]:r["approved"]=r["repo"].lower() in refs
         items=seed_items(snap,found)
         require(len(items)==len(sources))
-        ack=api.send(op="desktop-seed",items=items,declare=declaration(trial["plan"]),
+        ack=api.send(op="desktop-seed",items=items,
                      legacy=payload,revision=snap["revision"])
         require(ack.get("imported71") is True)
         sync_history(api,read_private(base/"legacy71.dpapi"),snap)
