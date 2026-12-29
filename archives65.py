@@ -82,7 +82,7 @@ def stamp(path):
     return [info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns]
 
 
-def plan(archive):
+def plan(archive,*,preserve_layout=False):
     if len(archive.infolist())>COUNT:raise Unsafe("Trop d’éléments dans le ZIP")
     files=[]
     paths=set()
@@ -110,7 +110,7 @@ def plan(archive):
     if any(p[:n] in regular for p in paths for n in range(1,len(p))):
         raise Unsafe("Conflit entre fichier et dossier")
     # Flatten exactly one common wrapper, including archives with a directory record.
-    wrapper=len({p[0] for p,i in files})==1 and all(i.is_dir() or len(p)>1 for p,i in files)
+    wrapper=not preserve_layout and len({p[0] for p,i in files})==1 and all(i.is_dir() or len(p)>1 for p,i in files)
     entries=[(Path(*p[int(wrapper):]),i) for p,i in files if len(p)>int(wrapper)]
     return entries,total
 
@@ -194,7 +194,7 @@ def extract(rt,path,digest,target,job,tick,before_publish):
     safe_path(target)
     if target.exists():raise Unsafe("Destination déjà occupée")
     with zipfile.ZipFile(path) as archive:
-        entries,total=plan(archive)
+        entries,total=plan(archive,preserve_layout=job.get("preserveLayout") is True)
         free_space(target.parent,total+len(entries)*4096)
         job.update(state="Extraction en cours",unpacked=0,expanded=total)
         def advance(n):job["unpacked"]+=n

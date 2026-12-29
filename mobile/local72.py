@@ -1,11 +1,17 @@
 """Décisions locales du PC. Le relais ne reçoit aucune adresse de fichier."""
 from copy import deepcopy
+from hashlib import sha256
+from http.client import HTTPException
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 import os
 import re
 import json
+import struct
 import tempfile
 import time
+import zipfile
+import zlib
 
 import windows
 import cleanup72 as cleanup
@@ -231,6 +237,162 @@ def selection(row,release):
     return guide.resolve_assets(asset_names(release),dict(tag=policy["tag"],items=choices),tag=release["tag"])
 
 
+STUDY_DOWNLOAD=64*1024**2
+STUDY_EXPANDED=256*1024**2
+
+
+def _study_command(row,release,doc):
+    """Reconstituer l'identité d'un asset public. Les URLs du catalogue sont ignorées."""
+    repo=windows.validate_repo(row["repo"].lower())
+    tag=release["tag"]
+    rid=doc["releaseId"]
+    check(row.get("active",True) is True and row.get("approved") is not False
+          and not any(row.get(k) for k in ("downloadOnly","repoTypeConflict"))
+          and not any(release.get(k) for k in ("withdrawn","labOnly","missing","ambiguousAssets"))
+          and doc.get("complete") is True and not doc.get("withdrawn")
+          and type(rid) is int and rid>0 and release["id"]=="gh-"+str(rid)
+          and guide.TAGS.fullmatch(tag) and ".." not in tag and doc.get("tag",tag)==tag)
+    published=doc["published"]
+    projected=release.get("archives") or [release]
+    check(isinstance(projected,list) and 0<len(projected)<=100 and isinstance(published,dict))
+    choices=[]
+    for item in projected:
+        filename=item["file"]
+        windows.asset_format(filename)
+        asset,total=published[filename]
+        # La projection d'une publication unique omet l'identifiant de l'asset.
+        # Seule une correspondance exacte du nom et de la taille autorise le rapprochement.
+        size=item["size"]
+        check(type(asset) is int and asset>0 and type(total) is int and total>0
+              and type(size) in (float,int) and size*1048576==total
+              and (item.get("asset") is None or type(item["asset"]) is int and asset==item["asset"]))
+        choices.append(dict(file=filename,asset=asset,total=total))
+    check(len({c["file"].casefold() for c in choices})==len({c["asset"] for c in choices})==len(choices))
+    selected=selection(row,dict(release,archives=choices))
+    if selected is not None:
+        check(selected.get("ready") and not selected.get("changed") and len(selected["selected"])==1)
+        chosen=next(c for c in choices if c["file"]==selected["selected"][0])
+    else:
+        check(len(choices)==1 and not row.get("smartAsset"))
+        chosen=choices[0]
+        for other in published:
+            if other==chosen["file"]:continue
+            try:windows.asset_format(other)
+            except ValueError:continue
+            raise ValueError("Plusieurs fichiers publiés sans sélection explicite.")
+    name=chosen["file"]
+    check(sum(n.casefold()==name.casefold() for n in doc.get("files",published))==1)
+    check(0<chosen["total"]<=STUDY_DOWNLOAD and windows.asset_format(name) in ("zip","asi","dll"))
+    check(not re.search(r"(?i)(?:^|[_. -])(sources?|src|sdk|symbols|debug|linux|macos|installer|build-assets)(?:[_. -]|$)",name))
+    archives=[n for n in published if n.casefold().endswith(".zip")]
+    if len(archives)>1:
+        check(row.get("repoType")!="extension" and not row.get("browserExtension72")
+              and classify(doc,archives)!="extension" and not any(
+              re.search(r"(?i)\b(?:chrome|firefox|chromium|safari|edge)\b",n.replace("_"," ")) for n in archives))
+    return dict(chosen,kind="download",repo=repo,tag=tag,release=release["id"])
+
+
+def _study_bytes(api,cmd,path,tick):
+    url,reference=api.resolve(cmd)
+    tick()
+    check(isinstance(reference,str) and re.fullmatch("sha256:[0-9a-f]{64}",reference))
+    # La casse publique du propriétaire et du projet peut différer. Le tag et
+    # le nom de fichier, eux, doivent être strictement ceux de la publication.
+    repo="/".join(urlsplit(url).path.split("/")[1:3])
+    check(repo.isascii() and repo.lower()==cmd["repo"] and url==
+          "https://github.com/"+repo+"/releases/download/"+cmd["tag"]+"/"+quote(cmd["file"],safe=".+-"))
+    left=cmd["total"]
+    az.free_space(path.parent,left)
+    digest=sha256()
+    with api.stream(url) as stream, path.open("xb") as target:
+        check(stream.status==200)
+        resolved=stream.geturl() if hasattr(stream,"geturl") else url
+        final=urlsplit(resolved)
+        check(final.scheme=="https" and final.netloc in windows.HOSTS
+              and (final.netloc!="github.com" or resolved==url))
+        while left:
+            tick()
+            block=stream.read(min(az.BLOCK,left))
+            check(0<len(block)<=min(az.BLOCK,left))
+            target.write(block)
+            digest.update(block)
+            left-=len(block)
+        check(not stream.read(1))
+    tick()
+    check(digest.hexdigest()==reference[7:] and engine._digest(path)==reference[7:],"integrity")
+    return reference[7:]
+
+
+def _study_zip(path,stage,tick):
+    """Extraction en flux sans installer ni publier. Seuls les manifestes doivent exister sur disque."""
+    hashes={}
+    with path.open("rb") as source:
+        # Même borne d'index préventive que le gestionnaire de ZIP classique,
+        # avant que ZipFile n'alloue un objet pour chaque entrée.
+        end=zipfile._EndRecData(source)
+        check(end and end[zipfile._ECD_ENTRIES_TOTAL]<=az.COUNT and end[zipfile._ECD_SIZE]<=4*1024**2)
+        with zipfile.ZipFile(source) as archive:
+            entries,total=az.plan(archive)
+            check(total<=STUDY_EXPANDED)
+            seen=set()
+            for _,entry in entries:
+                tick()
+                if entry.is_dir():continue
+                # Garder le préfixe structurel (plugins, scripts…) même quand
+                # l'archive ne possède qu'un seul dossier de premier niveau.
+                name=engine._rel(entry.filename)
+                key=engine._key(name)
+                check(key not in seen)
+                seen.add(key)
+                if Path(name).name.casefold()=="manifest.json":
+                    check(entry.file_size<=512000)
+                    dest=az.safe_path(stage/name)
+                    check(dest.is_relative_to(stage))
+                    engine._mkdir(dest.parent)
+                    with dest.open("xb") as output:
+                        hashes[name]=az.stream(archive,entry,tick,output)
+                    check(engine._digest(dest)==hashes[name])
+                else:
+                    # Les installateurs restent dans le manifeste pour bloquer
+                    # l'adoption, sans jamais être matérialisés comme exécutables.
+                    hashes[name]=az.stream(archive,entry,tick)
+    return hashes
+
+
+def study_release(api,home,row,release,doc):
+    """Étudier un seul paquet attesté, sans créer de tâche, d'autorisation ou d'historique."""
+    try:
+        cmd=_study_command(row,release,doc)
+        base=az.safe_path(Path(home))
+        check(base.is_dir())
+        deadline=time.monotonic()+90
+        def tick():
+            if time.monotonic()>deadline:raise TimeoutError()
+        with tempfile.TemporaryDirectory(dir=base,prefix="etude-") as work:
+            stage=az.safe_path(Path(work)/"contenu")
+            stage.mkdir()
+            path=az.safe_path(Path(work)/"reception.part")
+            digest=_study_bytes(api,cmd,path,tick)
+            files={cmd["file"]:digest}
+            if cmd["file"].casefold().endswith(".zip"):
+                stamp=az.stamp(path)
+                files=_study_zip(path,stage,tick)
+                check(az.stamp(path)==stamp and engine._digest(path)==digest)
+            check(files and sum(Path(n).name.casefold()=="manifest.json" for n in files)<=1)
+            kind=classify(doc,list(files),stage)
+            if kind=="extension":
+                check(sum(n.casefold().endswith(".zip") for n in doc["published"])==1)
+            suggestion=extension_destination(stage) if kind=="extension" else None
+            tick()
+            return dict(file=cmd["file"],tag=cmd["tag"],files=files,kind=kind,suggestedExternal=suggestion)
+    except (ValueError,TypeError,KeyError,AttributeError,StopIteration,OverflowError,
+            RecursionError,RuntimeError,zipfile.BadZipFile,zlib.error,struct.error,EOFError):
+        return None
+    except (OSError,HTTPException):
+        # Le mécanisme de reprise ne doit jamais journaliser une URL signée.
+        raise OSError("Étude temporairement indisponible.") from None
+
+
 def chosen_jobs(agent,row,release,*,archived=False):
     selected=selection(row,release)
     if selected and (not selected["ready"] or selected["changed"]):return []
@@ -323,6 +485,7 @@ class LocalActions:
                     refs.append(dict(repo=repo,tag=tag,source=str(src),proof=proof))
                 continue
             agent=self.client.agent
+            start=len(refs)
             for release in row["releases"]:
                 if any(release.get(k) for k in ("withdrawn","labOnly","missing")):continue
                 try:jobs=chosen_jobs(agent,row,release,archived=True)
@@ -337,6 +500,9 @@ class LocalActions:
                             file=j["command"]["file"],proof=proof,rules=loc.get("rules")))
                     except (ValueError,OSError):break
                 if len(group)==len(jobs):refs.extend(group)
+            known={ref["tag"] for ref in refs[start:]}
+            if loc.get("studies73") and not cleanup.excluded(self,row):
+                refs.extend(ref for ref in self.study_refs(row,loc) if ref["tag"] not in known)
         report=inventory72.scan(manager,refs,full=full,declared=declared)
         if quiet:return report
         self.scan_result=report

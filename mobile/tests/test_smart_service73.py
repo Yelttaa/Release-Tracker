@@ -75,6 +75,80 @@ class Smart(unittest.TestCase):
         x.service.review()
         self.assertFalse(x.file.exists())
 
+    def test_existing_back_catalogue_is_analysed_without_installing(self):
+        x=self.x
+        x.row["releases"][0].update(id="gh-1",file="module.asi",size=2/1048576)
+        x.doc.return_value.update(releaseId=1,files=["module.asi"],published={"module.asi":[1,2]},
+                                  wikiComplete=True)
+        sample=dict(tag="v1",file="module.asi",kind="mod",suggestedExternal=None,
+                    files={"module.asi":next(iter(x.agent.jobs.values()))["fileHash"]})
+        with patch.object(local72,"study_release",return_value=sample) as download, \
+                patch.object(local72,"detect_roots",return_value=[]), patch.object(x.api,"send"):
+            x.service.discover(x.api.snapshot)
+            self.assertFalse(x.file.exists())
+            self.assertFalse(x.service.local["demo"].get("approval"))
+            self.assertEqual(download.call_count,1)
+            x.service.local["demo"].pop("catalogue73")
+            x.service.discover(x.api.snapshot)
+            self.assertEqual(download.call_count,1)
+        rows={"demo":x.row}
+        report=x.service.scan_mods(rows,True,quiet=True)
+        self.assertNotIn(x.row["repo"],local72.inventory72.certain(report))
+        x.file.parent.mkdir(parents=True)
+        x.file.write_bytes(b"v1")
+        report=x.service.scan_mods(rows,True,quiet=True)
+        self.assertIn(x.row["repo"],local72.inventory72.certain(report))
+        self.receive(2)
+        x.doc.return_value=dict(complete=True,docs={"README.md":"Copy module into bin/plugins."})
+        x.service.review()
+        self.assertEqual(x.file.read_text(),"v2",x.api.sent)
+        self.assertEqual(x.action("restore","demo")["version"],"v1")
+
+    def test_duplicate_tag_and_downgrade(self):
+        self.assertTrue(mod.forward_version("v1.9","v1.10"))
+        self.assertFalse(mod.forward_version("v1.10","v1.9"))
+        self.assertFalse(mod.forward_version("v2.0","v2.0-beta1"))
+        self.assertFalse(mod.forward_version("legacy","v2"))
+        x=self.x
+        self.receive(2)
+        x.row["releases"].append(dict(id="other",tag="v2",at=0))
+        x.service.review()
+        self.assertFalse(x.file.exists())
+
+    def test_batch_registration_silent_and_bound_to_local_hashes(self):
+        x=self.x
+        x.row["releases"][0].update(id="gh-1",file="module.asi",size=2/1048576)
+        x.doc.return_value.update(releaseId=1,files=["module.asi"],published={"module.asi":[1,2]},
+                                  wikiComplete=True)
+        tag="v1"
+        x.file.parent.mkdir(parents=True)
+        x.file.write_bytes(tag.encode())
+        sample=dict(tag=tag,file="module.asi",kind="mod",suggestedExternal=None,
+                    files={"module.asi":next(iter(x.agent.jobs.values()))["fileHash"]})
+        real=x.api.send
+        def fake(op,**kw):
+            if op in ("classify73","desktop-files"):return dict(ok=True)
+            return real(op,**kw)
+        with patch.object(local72,"study_release",return_value=sample), \
+                patch.object(local72,"detect_roots",return_value=[]), patch.object(x.api,"send",side_effect=fake) as send:
+            x.service.next_discovery=0
+            x.service.review()
+            send.assert_any_call(op="desktop-files",target="demo",before=None,previous=None,tag=tag)
+            self.assertFalse(x.api.sent)
+            self.assertEqual(x.file.read_bytes(),tag.encode())
+            self.assertTrue(x.service.summary(x.row)["verified"])
+            self.assertNotIn("lastInstall73",x.service.summary(x.row))
+
+    def test_retained_structure_and_manifest_do_not_grant_copy(self):
+        x=self.x
+        x.version(2,tree={"plugins/module.asi":"v2","manifest.json":"{}"},auto=True)
+        j=list(x.agent.jobs.values())[-1]
+        j["command"]["install72"]["smartInstall"]=True
+        j.update(archiveHash="a"*64,githubSha256="a"*64)
+        x.service.review()
+        self.assertFalse(x.file.exists())
+        self.assertEqual(x.api.sent[-1]["value"]["reason"],"manual")
+
     def test_discovery_limited_and_cached(self):
         x=self.x
         x.row["releases"][0]["id"]="gh-1"

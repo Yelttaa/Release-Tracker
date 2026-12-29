@@ -93,6 +93,7 @@ def run():
             assert job["command"]["install72"]["smartInstall"] is True
             assert job["state"] == "done" and job["verified"] and job["extracted"]
             assert mods.local72.verified_payload(job)
+            assert (agent.folder(job)/"plugins/module.asi").read_bytes()==module
             status = client.load()["repos"][0]
             assert status.get("verifiedTag") == "v2", status.get("installState", {}).get("reason")
             assert (game / "bin/plugins/module.asi").read_bytes() == module

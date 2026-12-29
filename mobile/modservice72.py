@@ -52,6 +52,19 @@ def installation_releases(row):
     return [{k:v for k,v in p.items() if k not in display} for p in row["releases"]]
 
 
+def forward_version(previous,tag):
+    """Ne pas automatiser un retour en arrière, y compris vers une bêta."""
+    if not previous or previous==tag:return True
+    def key(version):
+        match=re.fullmatch(r"v?(\d+(?:\.\d+){0,3})(?:-(alpha|beta|rc)\.?(\d*))?(?:\+[\w.-]+)?",version,re.I)
+        if not match:return None
+        parts=tuple(int(x) for x in match[1].split("."))
+        order={"alpha":0,"beta":1,"rc":2,"stable":3}
+        return (*parts,*(0,)*(4-len(parts)),order[(match[2] or "stable").lower()],int(match[3] or 0))
+    a,b=key(previous),key(tag)
+    return bool(a and b and a<b)
+
+
 def public(record):
     # Liste positive, sans guide, chemin, contenu de fichier ou chaîne d'erreur.
     data = {k:record[k] for k in ("state","tag","method","approvedMethod","confidence",
@@ -185,6 +198,47 @@ class Service(local72.LocalActions):
             name=row["repo"].lower()
             require(name in agent.approved or name in getattr(agent,"trusted_smart",set()))
 
+    def study(self,row,release,doc,loc):
+        # Ne pas faire une seconde requête pour un transfert déjà programmé.
+        publication=release["id"]
+        agent=self.client.agent
+        with agent.lock:
+            if any(j["command"].get("release")==publication and j.get("state") not in windows.END
+                   for j in agent.jobs.values()):return None
+        if not doc.get("published") or row.get("assetPolicy") or release.get("ambiguousAssets"):return None
+        key=guide.digest([row["repo"].lower(),publication,release["tag"],doc["published"],row.get("smartAsset")])
+        cache=az.safe_path(self.home/("study-"+key+".dpapi"))
+        record=read_private(cache)
+        if record is None:
+            record=local72.study_release(self.client.api,self.home,row,release,doc)
+            if not record:return None
+            save_private(cache,record)
+        if record["kind"]=="extension":
+            loc["browserExtension72"]=True
+            if record.get("suggestedExternal"):loc["suggestedExternal"]=record["suggestedExternal"]
+        elif record["kind"]=="mod" and not loc.get("browserExtension72"):
+            method=guide.analyze(doc,list(record["files"]),repo_type="mod",smart=True,
+                                 selection=local72.selection(row,release))
+            stored=loc.setdefault("studies73",{})
+            stored[publication]=dict(key=key,tag=release["tag"],repo=row["repo"].lower(),
+                method=method["method"],destination=" · ".join(sorted({
+                    x["destination"] for x in method["proposedRules"] if x.get("destination")})),
+                reason=method["reason"])
+            while len(stored)>3:del stored[next(iter(stored))]
+        return record["kind"]
+
+    def study_refs(self,row,loc):
+        for release in row["releases"]:
+            item=loc.get("studies73",{}).get(release["id"])
+            if (not item or release["tag"]!=item["tag"] or item["repo"]!=row["repo"].lower()
+                    or not engine.SHA.fullmatch(item["key"])
+                    or any(release.get(k) for k in ("withdrawn","labOnly","missing"))):continue
+            path=az.safe_path(self.home/("study-"+item["key"]+".dpapi"))
+            study=read_private(path)
+            if study and study.get("kind")=="mod" and study.get("tag")==item["tag"]:
+                yield dict(repo=item["repo"],tag=item["tag"],file=study["file"],
+                           proof=study["files"],catalogue73=True,rules=loc.get("rules"))
+
     def discover(self,snapshot):
         """Les analyses initiales ne créent ni commandes, ni approbations."""
         if self.demo or (snapshot.get("prefs",{}).get("install72") or {}).get("smartInstall") is not True:return
@@ -202,14 +256,15 @@ class Service(local72.LocalActions):
             name,tag=row["repo"].lower(),release["tag"]
             if not guide.TAGS.fullmatch(tag) or ".." in tag:continue
             loc=self.local.setdefault(row["id"],{})
-            key=guide.digest([name,tag,release.get("id"),release.get("detail"),row.get("downloaded")])
+            key=guide.digest([name,tag,release.get("id"),release.get("detail"),row.get("downloaded"),
+                              row.get("smartAsset"),row.get("assetPolicy")])
             if loc.get("catalogue73")==key or loc.get("retry73",0)>time.time():continue
             try:self.trusted(row)
             except ValueError:continue
             if not budget:
                 self.next_discovery=time.monotonic()+25
                 self.client.recheck.set()
-                break
+                return
             budget-=1
             try:
                 doc=guide.supplement(guide.fetch(name,tag),name)
@@ -219,6 +274,12 @@ class Service(local72.LocalActions):
                 src,_,_=self.source(row,tag)
                 names=guide.entries(src) if src else doc.get("files",[])
                 kind=local72.classify(doc,names,src)
+                pending=any(c.get("target")==release["id"] for c in snapshot.get("commands",[]))
+                if (not src and not pending and not row.get("repoTypeConflict")
+                        and row.get("repoType") not in ("windows","tools","other")
+                        and row.get("ignore")!=tag and (not release.get("prerelease") or options(snapshot,row).get("allowBeta"))):
+                    detected=self.study(row,release,doc,loc)
+                    if detected=="extension" or kind=="unknown" and detected:kind=detected
                 if kind=="extension":
                     loc["browserExtension72"]=True
                     if src and src.is_dir():
@@ -228,9 +289,57 @@ class Service(local72.LocalActions):
                     self.client.api.send(op="classify73",target=row["id"],repoType=kind,tag=tag)
                 loc["catalogue73"]=key
                 loc.pop("retry73",None)
-            except (OSError,ValueError,KeyError,TypeError):
+            except (OSError,ValueError,KeyError,TypeError,StopIteration):
                 loc["retry73"]=int(time.time())+1800
             self.save()
+        if self.data.get("root") and any(loc.get("studies73") for loc in self.local.values()):
+            self.index_existing(snapshot)
+
+    def index_existing(self,snapshot):
+        """Inscrire en lot les rapprochements certains sans notification historique."""
+        rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
+        if not rows or self.demo or any(self.local.get(i,{}).get("retry73") for i in rows):return
+        manager=self.manager({})
+        token=guide.digest([manager.identity,[(rid,r.get("repoType"),r.get("approved"),
+             self.local.get(rid,{}).get("catalogue73")) for rid,r in rows.items()]])
+        if token==self.data.get("indexed73") or manager.game_open():return
+        report=self.scan_mods(rows,False,quiet=True)
+        certain=set(local72.inventory72.certain(report))
+        selected={}
+        for rid,row in rows.items():
+            name=row["repo"].lower()
+            if (name not in certain or not options(snapshot,row)["smartInstall"]
+                    or cleanup72.excluded(self,row) or row.get("approved") is not True):continue
+            tag=report["matches"][name]["tag"]
+            if row.get("local") not in (None,tag) or row.get("ignore")==tag:continue
+            if sum(p["tag"]==tag for p in row["releases"])!=1:continue
+            selected[name]=row
+        if selected:
+            current=self.client.load()
+            for name,old in selected.items():
+                new=next((x for x in current["repos"] if x["id"]==old["id"]),None)
+                require(new and new["repo"]==old["repo"] and options(current,new)["smartInstall"]
+                        and new.get("local")==old.get("local") and new.get("verifiedAt")==old.get("verifiedAt")
+                        and installation_releases(new)==installation_releases(old),"changed")
+                self.trusted(new)
+            results=local72.inventory72.adopt(manager,report,list(selected),autonomous=True)
+            for name,result in results.items():
+                rid=selected[name]["id"]
+                loc=self.local.setdefault(rid,{})
+                loc.update(inventory=result,adopted73=True)
+            self.scan_result=None
+        self.data["indexed73"]=token
+        self.save()
+
+    def sync_adoption(self,snapshot,row,loc):
+        if not options(snapshot,row)["smartInstall"] or cleanup72.excluded(self,row):return
+        self.trusted(row)
+        status=self.manager(loc).verify(row["repo"].lower())
+        if status["verified"] and status["version"]!=row.get("verifiedTag"):
+            self.client.api.send(op="desktop-files",target=row["id"],before=row.get("local"),
+                                 previous=row.get("verifiedAt"),tag=status["version"])
+        loc.pop("adopted73",None)
+        self.save()
 
     def adopt_known(self,snapshot,row):
         """Lier les anciennes versions identiques. Ne jamais déduire une installation du téléchargement."""
@@ -243,6 +352,19 @@ class Service(local72.LocalActions):
         with agent.lock:
             if not any(local72.verified_payload(j) and j["command"]["repo"]==name
                        for j in agent.jobs.values()):return
+        # Une version existante antérieure peut ne plus avoir de dossier
+        # de téléchargement. Comparer les octets du paquet publié, jamais le nom seul.
+        previous=row.get("local")
+        if previous and previous!=row.get("downloaded") and guide.TAGS.fullmatch(previous):
+            past=[p for p in row["releases"] if p["tag"]==previous and
+                  not any(p.get(k) for k in ("withdrawn","labOnly","missing"))]
+            if len(past)==1 and past[0]["id"].startswith("gh-") and not local72.chosen_jobs(agent,row,past[0]):
+                doc=guide.supplement(guide.fetch(name,previous),name)
+                if (doc.get("complete") and not doc.get("withdrawn") and doc.get("wikiComplete")
+                        and past[0]["id"]=="gh-"+str(doc.get("releaseId"))):
+                    self.study(row,past[0],doc,loc)
+                    self.save()
+        require(not cleanup72.excluded(self,row),"manual")
         rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
         report=self.scan_mods(rows,False,quiet=True)
         if name not in local72.inventory72.certain(report):return
@@ -315,6 +437,7 @@ class Service(local72.LocalActions):
                 loc["browserExtension72"]=True
                 self.save()
                 raise engine.Blocked("manual","Une extension ne peut pas être installée dans le jeu.")
+            raise engine.Blocked("manual","Manifeste à identifier sur le PC.")
         info=guide.analyze(doc,names,repo_type="mod",intermediate=intermediate,owned=owned,
                            selection=selection,smart=smart,runtime=runtime)
         info["sourceJobs"]=[j["id"] for j in jobs]
@@ -402,6 +525,8 @@ class Service(local72.LocalActions):
                 info.update(state="manual",reason="instructions")
         if smart:
             eligible=bool(info.get("plan") and not self.demo and jobs and all(local72.verified_payload(j) for j in jobs)
+                          and forward_version(installed,tag) and len([p for p in row["releases"] if p.get("tag")==tag])==1
+                          and not release.get("ambiguousAssets") and not release.get("missing")
                           and not cleanup72.excluded(self,row) and manager.autonomous(info["plan"],info))
             info["smartEligible"]=eligible
             if not eligible and not self.demo and doc.get("releaseId") and src and rules is None:
@@ -486,6 +611,9 @@ class Service(local72.LocalActions):
             if local.get("external"):record.update(external=local["external"])
         for key in ("lastInstall73","suggestedExternal"):
             if local.get(key):record[key]=local[key]
+        for study in local.get("studies73",{}).values():
+            if study.get("tag")==latest and row.get("repoType")=="mod":
+                for key in ("method","destination","reason"):record.setdefault(key,study[key])
         return record
 
     def process(self,snapshot,row,op,request=None,automatic=False,**params):
@@ -750,7 +878,7 @@ class Service(local72.LocalActions):
             discover=not self.demo and getattr(agent,"install_capable72",False) and (
                 getattr(agent,"discover73",False) or time.monotonic()>=getattr(self,"next_discovery",0))
             if not (discover or jobs or getattr(agent,"install_requests",[]) or any(
-                    x.get("transaction") or x.get("deferred") or x.get("allowed") or x.get("approval")
+                    x.get("transaction") or x.get("deferred") or x.get("allowed") or x.get("approval") or x.get("adopted73")
                     for x in self.local.values())):return
             snapshot=self.client.load()
             if discover:
@@ -773,6 +901,9 @@ class Service(local72.LocalActions):
                     loc.pop("deferred",None)
                     self.views.pop(rid,None)
                     continue
+                if loc.get("adopted73"):
+                    try:self.sync_adoption(snapshot,row,loc)
+                    except (ValueError,OSError):self.client.recheck.set()
                 if loc.get("transaction") or loc.get("allowed"):
                     try:
                         status=self.manager(loc).verify(row["repo"].lower())

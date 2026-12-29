@@ -90,7 +90,7 @@ def windows_reader(extension):
         return None
 
 
-def unpack_native(lib,path,extension,target,tick,progress,prepare):
+def unpack_native(lib,path,extension,target,tick,progress,prepare,*,preserve_layout=False):
     """Lecture en flux. Windows ne reçoit aucun chemin de sortie de l’archive."""
     import ctypes as c
     from contextlib import nullcontext
@@ -172,7 +172,8 @@ def unpack_native(lib,path,extension,target,tick,progress,prepare):
         count=sum(info is not True for _,info in entries)
         check(count>0)
         if target is None:return
-        wrapper=len({parts[0] for parts,_ in entries})==1 and all(info is True or len(parts)>1 for parts,info in entries)
+        wrapper=(not preserve_layout and len({parts[0] for parts,_ in entries})==1
+                 and all(info is True or len(parts)>1 for parts,info in entries))
         rows=set()
         for parts,info in entries:
             rel=Path(*parts[int(wrapper):])

@@ -480,7 +480,9 @@ class Agent:
                             archiveHash=digest,retained=retained,completedAt=int(time.time()*1000))
             return self.open_result(j,policy)
 
-        meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié")
+        # L'unique dossier d'une archive peut être la destination elle-même.
+        layout=bool(getattr(self,"install_capable72",False) and (c.get("install72") or {}).get("smartInstall") is True)
+        meter = dict(integrity="CRC et SHA-256" if reference else "CRC vérifié",preserveLayout=layout)
 
         def progress():
             tick()
@@ -502,7 +504,8 @@ class Agent:
                 if seen>=meter.get("next",0):
                     meter["next"]=seen+1048576
                     self.update(j,unpacked=seen)
-            proof,count=unpack_native(native,path,fmt,folder,tick,native_progress,confirm)
+            proof,count=unpack_native(native,path,fmt,folder,tick,native_progress,confirm,
+                                      **({"preserve_layout":True} if layout else {}))
         require(archive.fingerprint(folder) == proof)
         removed = False
         if (self.delete and not policy.get("keepZip",c.get("keepZip")) and j.get("identity") == original[:2] and archive.stamp(path) == original

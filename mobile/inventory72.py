@@ -152,6 +152,18 @@ def _walk(manager, cache, out):
 def _payload(ref, manager):
     """Accepter seulement des transferts attestés, jamais une liste de noms seule."""
     proof = ref["proof"]
+    if ref.get("catalogue73") is True and not ref.get("source"):
+        # Table locale issue d'un paquet GitHub entièrement contrôlé, conservée
+        # sous DPAPI. La destination est intégralement rehachée lors du rattachement.
+        _check(isinstance(proof,dict) and 0<len(proof)<=engine.az.COUNT,"integrity")
+        known={}
+        seen=set()
+        for name,sha in proof.items():
+            rel=_rel(name)
+            _check(_key(rel) not in seen and isinstance(sha,str) and engine.SHA.fullmatch(sha),"integrity")
+            seen.add(_key(rel))
+            known[rel]=sha
+        return known
     if not ref.get("source"):
         name = _rel(ref["file"])
         _check(isinstance(proof, str) and engine.SHA.fullmatch(proof)
