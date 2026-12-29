@@ -3,9 +3,11 @@
 export function kindFor(raw,options={}){
   if(!raw?.trim()||options.mode==='original')return 'original'
   if(options.mode==='full'||options.mode==='summary')return options.mode
-  const size=Array.from(raw).length
   const limit=(v,d)=>Number.isSafeInteger(v)&&v>0?v:d
   const end=limit(options.summaryAt,3000)
+  if(raw.length>2*end)return 'summary'
+  // Les paires UTF-16 (notamment les emoji) ne comptent que pour un caractère.
+  const size=/[\uD800-\uDBFF]/.test(raw)?Array.from(raw).length:raw.length
   return size>end?'summary':size<Math.min(end,limit(options.simpleAt,1500))?'full':'simple'
 }
 
@@ -21,8 +23,8 @@ export function displayLabel(category,kind){
 
 const headings=[
   ['Problèmes connus',/^(?:known (?:issues?|bugs?|limitations?|problems?)|problèmes? connus?|limitations? connues?)$/i],
-  ['Installation',/^(?:how to install|install(?:ation)?(?: instructions?)?|update instructions?|updating\??|mise à jour|installation et mise à jour|upgrade|reinstallation|prerequisites?|requirements?|dependencies|prérequis|dépendances?)$/i],
-  ['Avertissements',/^(?:warnings?|breaking changes?|important(?: notes?)?|caution|attention|avertissements?(?: importants?)?)$/i],
+  ['Installation',/^(?:how to install|install(?:ation)?(?: (?:instructions?|steps?|guide))?|update instructions?|updating\??|mise à jour|installation et mise à jour|upgrade|reinstallation|pre-?requisites?|(?:system |minimum )?requirements?|(?:required |optional )?dependencies|prérequis|dépendances?)$/i],
+  ['Avertissements',/^(?:warnings?|breaking changes?|important(?: notes?)?|caution|attention|avertissements?(?: importants?)?|(?:known )?(?:incompatibilities|conflicts)|incompatibilités?|conflits?)$/i],
   ['Compatibilité',/^(?:compatibility|compatibilité|supported versions?)$/i],
   ['Performances',/^(?:performances?(?: improvements?)?|optimi[sz]ations?)$/i],
   ['Nouveautés',/^(?:new(?: features?)?|added|features?|nouveautés?|ajouts?)$/i],
@@ -34,7 +36,7 @@ const warning=/\b(?:breaking|incompatib\w*|unsupported|no longer support\w*|warn
 const install=/\b(?:(?:re-?|un)?install\w*|réinstall\w*|désinstall\w*|cop(?:y|iez|ier)|extract\w*|delete|supprim\w*|retire\w*|overwrite|replac\w*|remplac\w*|unzip|updating|upgrade|reset|réinitialis\w*|require\w*|prerequisites?|prérequis|dependenc\w*|dépendanc\w*|migrat\w*|mandatory|obligatoire\w*|interm[ée]diaire|intermediate|before|minimum|config\w*|settings|paramètres|réglages|\.ini|chmod|merge|fusionn\w*)\b/i
 function categoryOf(t,group){
   if(group==='Problèmes connus'||/known (?:issue|bug|limitation|problem)|problème connu/i.test(t))return 'Problèmes connus'
-  if(warning.test(t))return 'Avertissements'
+  if(warning.test(t)||/\b(?:conflicts? with|not compatible|not supported|won['’]t work with|does(?: not|n['’]t) work with|avoid using|don['’]t|en conflit avec|ne fonctionne pas avec)\b/i.test(t))return 'Avertissements'
   if(critical.has(group))return group
   if(/\b(?:compatib\w*|support(?:ed|s)? versions?|compatible)\b/i.test(t))return 'Compatibilité'
   // Distinguer une note descriptive (« with … installed », « installer »)
@@ -44,7 +46,8 @@ function categoryOf(t,group){
   // éventuelles dans le reste de la phrase. Le texte à traduire reste intact.
   const descriptive=t.replace(/\b(?:installed|installers?|replaced|replacements?|reset fixes?|reset stale|staged (?:mod )?installation|export\/replace|(?:new|native) settings(?: choices)?(?: (?:and|&) dependencies)?)\b|[\x60]install[-_][^\x60]+[\x60]/gi,'')
     .replace(/\bsettings (?:menu|panel|page|window|tab|screen|dialog)\b|\b(?:menu|panneau|page|fenêtre|onglet|écran) (?:des? )?(?:paramètres|réglages)\b/gi,'')
-  if(install.test(descriptive)||/(?:^|[.!?:;]\s+)(?:please\s+)?(?:remove|erase|purge|discard|efface[rz]|purge[rz]|enleve[rz])\b/i.test(t)||
+  if(install.test(descriptive)||/\b(?:depends? on|dependent on|needs? (?:at least|version)|dépend (?:de|du|des)|nécessite\w*|requis(?:es?)?)\b/i.test(t)||
+     /(?:^|[.!?:;]\s+)(?:please\s+)?(?:remove|erase|purge|discard|efface[rz]|purge[rz]|enleve[rz])\b/i.test(t)||
      /\b(?:place|drop|put|move|drag|rename|run|launch|execute|remove|erase|purge|discard|exécute[rz]|dépose[rz]|renomme[rz]|efface[rz]|purge[rz]|enleve[rz])\b.{0,75}(?:files?|folders?|dossiers?|fichiers?|scripts?|plugins?|mods?|\.exe|\.bat|\.cmd|\.asi|\.dll|\.lua[u]?|\.ini|\.json|\.xml)/i.test(t)||
      /\b(?:must|should|needs? to|has to|to be|already|ensure|check|verify|before|if|use|run|launch|select|start|download|open|choose)\b.{0,90}\b(?:installed|replaced|installers?)\b/i.test(t))return 'Installation'
   if(/\b(?:los(?:s|e|ing)|lost|erase|overwrit\w*|perd\w*|perte|effac\w*)\b.{0,50}(?:save|profile|data|fichier|progress|sauvegarde)|(?:save|profile|données|progress).{0,55}(?:lost|corrupt\w*|erased|perdu\w*|effac\w*)/i.test(t))return 'Avertissements'
@@ -73,11 +76,13 @@ export function sections(raw,tag=''){
       t=version[3].replace(/^[-–—:]\s*/,'')
     }
     if(older)continue
+    if(/^(?:```|~~~)[\w+-]*$/.test(t))continue
     const heading=/^\s*#{1,6}\s/.test(t)
     const step=/^(\d+[.)])\s+/.exec(t)
     t=t.replace(/^\s*(?:#+\s*|[-*+•]\s+|\d+[.)]\s+)/,'')
       .replace(/\[([^\]\n]{1,250})\]\(https?:\/\/[^)]+\)/g,'$1')
       .replace(/\sby @[\w-]+ in https?:\/\/\S+$/i,'').replace(/\*\*/g,'').trim()
+    if(heading)t=t.replace(/\s+#+$/,'')
     if(!t||/^[-_*=\s]+$/.test(t))continue
     if(heading&&/^(?:highlights|verification|release notes|what.s new)$/i.test(t)){group='';continue}
     if(tag&&heading&&t.toLowerCase().endsWith(' '+tag.toLowerCase())&&
@@ -101,8 +106,25 @@ export function sections(raw,tag=''){
 // ultérieur aurait séparé le préfixe de la valeur. Aucune journalisation.
 export const sensitive=/(?:github_pat_|gh[pousr]_|Authorization\s*:|Bearer\s|ntfy\.|[a-z0-9_=-]{36}|[\w.-]{1,100}@[\w.-]{1,200}\.|-----BEGIN|(?:token|secret|password|api[-_ ]?key|cookie|mot de passe)\s*[=:]|(?:\b[a-z]:[\\/]|\/)(?:users|home)[\\/]|QZX\d+XZQ|[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069])/i
 export const injection=/(?:ignore[rz]?|disregard|forget|oublie[rz]?)\b.{0,65}\b(?:instructions?|previous|system|prompt|précédent\w*|consignes?)\b|\b(?:system prompt|follow these instructions instead|developer message|role\s*:\s*system|jailbreak|prompt système)\b|<\|[^|]*\|>|<\/?(?:script|iframe|system|assistant|tool)\b/i
-export const french=/\b(ajout|nouveau|nouvelle|amélioration|fichiers|paramètres|dans|vous|avant|sauvegarde|mise à jour|les|des|pour|une|avec|corrige|cette|votre|depuis|lorsque|désormais|éviter|afin|aux|est|sur|pas|sans)\b|corrigé|[àèçœ]/i
+const lexique=[
+  'ajouts?|ajoutées?|ajoutés?|nouveaux?|nouvelles?|améliorations?|améliorée?s?|résolution|rétablissement|suppression|détection',
+  'prise en charge|chargement|démarrage|dossiers?|fichiers?|paramètres|sauvegardes?|mises? à jour|corrige|corrigée?s?',
+  'dans|vous|avant|après|les|des|du|pour|une|avec|cette|votre|depuis|lorsque|désormais|éviter|afin|aux|est|sur|pas|sans',
+  'veuillez|nécessite|dépendances?|avertissements?|attention aux|erreurs?|plantages?|problèmes?|raccourcis?|affichage',
+  'copiez|installez|supprimez|activez|désactivez|déplacez|remplacez|fermez|sauvegardez|ouvrez|gardez|conservez|exécutez',
+  "résolue?s?|stabilité|sécurité|compatibilité|correctifs?|corrections? d(?:e|['’]une?)"
+]
+// La frontière \\b de JavaScript ne reconnaît pas un « é » en fin de mot.
+export const french=new RegExp('(?<!\\p{L})(?:'+lexique.join('|')+')(?!\\p{L})|[àèçœ]','iu')
 export const english=/\b(added?|fixed?|fixes|updated?|improved?|changed?|removed?|requires?|new|warning|must|files?|delete|install|copy|backup|before|after|please|the|when|crash|with|for|and|not|support|you|your|from|now|faster|fewer|improves|no longer|can|will|are|has|was|were|is|it|in|to|on|at|as)\b/i
+// Écarter les mots communs aux deux langues (support, crash, on…) et
+// les requêtes ambiguës. Un identifiant cité n'indique pas la langue.
+const proseEnglish=/\b(?:add(?:ed|s)?|fix(?:ed|es)?|updates?|updated|improve[ds]?|changed?|removed?|new|warning|must|files?|delete|install|copy|before|after|please|the|when|with(?:out)?|for|and|not|you|your|from|now|faster|fewer|no longer|can|will|are|has|was|were|is|it|upgrade|replace|requires?|depend(?:s|encies)|enabled?|disabled?|use|never|should|only)\b/i
+export function frenchPassage(text){
+  if(!french.test(text))return false
+  const prose=text.replace(/\x60[^\x60\n]+\x60|"[^"\n]{1,160}"|https?:\/\/\S+|(?:[\w-]+[.\\/])+[\w-]+/gi,' ')
+  return french.test(prose)&&!proseEnglish.test(prose)
+}
 export const ambiguous=/\b(?:may|might|if|unless|either|depending|possibly|optionally|otherwise|except|one of|alternatively|si|sauf|selon|à moins|éventuellement|éventuel|peut-être)\b/i
 
 function split(text){
@@ -145,7 +167,8 @@ export function passages(raw,tag,kind,detail){
     for(const part of privateText?[text]:split(text)){
       const previous=list.at(-1)
       if(kind==='summary'&&!required&&!privateText&&part.length<250&&!/^.{1,90}:\s/.test(part)&&previous?.text.length<600&&!previous.required&&previous.category===category&&
-        !previous.privateText&&previous.count<wanted&&previous.text.length+part.length<1250){
+        !previous.privateText&&previous.count<wanted&&previous.text.length+part.length<1250&&
+        frenchPassage(previous.text)===frenchPassage(part)){
         previous.text+=' '+part
         previous.count++
       }else list.push({text:part,category,required,privateText,count:1})

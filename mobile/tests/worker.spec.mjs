@@ -614,7 +614,15 @@ test('Anciennes publications sur le relais, partage PC et mobile sans pulsation 
   const worker=await mf.getWorker('relay')
   const run=await worker.scheduled({scheduledTime:new Date(),cron:'*/30 * * * *'})
   assert.equal(run.outcome,'ok')
-  let status
+  let status=await (await pc({op:'status'})).json()
+  assert.equal(status.translations,0)
+  assert.equal(status.ai?.calls||0,0)
+  // Une ouverture de chaque côté, aucune traduction des trois autres archives.
+  const first=await (await call('notes',{target:'gh-36'},cookie)).json()
+  assert.equal(first.original,'Fixed a crash in config.ini.')
+  assert.equal(first.aiState,'queued')
+  const other=await (await pc({op:'desktop-notes',target:'gh-40'})).json()
+  assert.equal(other.original,first.original)
   for(let n=0;n<40;n++){
     status=await (await pc({op:'status'})).json()
     if(status.ai?.translated&&status.translations===0)break

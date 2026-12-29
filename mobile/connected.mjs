@@ -182,7 +182,7 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
       delete old.aiStatus
       for(const field of ['aiRequested','aiKey','aiDetail','aiLength','aiKind','aiFailedView'])delete old[field]
       delete old.preview71
-      delete old.aiRevision
+      old.aiRevision=(old.aiRevision||0)+1
       delete old.aiAfter
       delete old.translated
       delete old.summaryRevision

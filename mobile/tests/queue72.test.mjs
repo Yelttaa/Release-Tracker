@@ -6,8 +6,8 @@ import {registerHooks} from 'node:module'
 import {createECDH,randomUUID,randomBytes} from 'node:crypto'
 import {generateVAPIDKeys} from 'web-push'
 import {alert} from '../domain.mjs'
-import {initial,recordRelease} from '../connected.mjs'
-import {meter,queueTranslation,readNotes,runTranslation,storeNotes,takeTranslation,
+import {initial,recordRelease,collect} from '../connected.mjs'
+import {migrateQueue,openNotes,meter,queueTranslation,readNotes,runTranslation,storeNotes,takeTranslation,
   translationAction,translationView} from '../notes71.mjs'
 
 const start=Date.UTC(2026,1,7,18)
@@ -108,13 +108,13 @@ test('Rang réel, priorité aux nouveautés, puis aux favoris et aux demandes ex
   const l=lab(t),star=l.repo({star:true}),regular=l.repo()
   const archive=l.publish(star),old=l.publish(regular)
   const fresh=l.publish(regular,undefined,{detected:start}),pinned=l.publish(star,undefined,{detected:start})
-  for(const p of [old,archive,fresh,pinned]){l.enqueue(p);l.enqueue(p)}
+  for(const p of [old,archive,fresh,pinned]){l.enqueue(p,p===fresh||p===pinned);l.enqueue(p)}
   assert.equal(l.stats().waiting,4)
   assert.deepEqual([pinned,fresh,archive,old].map(p=>l.state(p).aiPosition),[1,2,3,4])
   l.request(old,'full')
-  assert.equal(l.state(old).aiPosition,1)
+  assert.equal(l.state(old).aiPosition,4)
   assert.equal(l.stats().waiting,4)
-  const job=l.take()
+  const job=l.take(old)
   assert.equal(job.id,old.id)
   assert.equal(l.state(old).aiState,'working')
   assert.equal(l.take(),undefined)
@@ -200,28 +200,30 @@ test('Sans priorité aux favoris les publications du même âge suivent la file'
   assert.equal(l.take().id,first.id)
 })
 
-test('Les réglages peuvent désactiver la priorité aux nouveautés',t=>{
+test('Les anciens réglages ne peuvent plus déclasser les nouveautés',t=>{
   const l=lab(t)
   l.settings({preferNew:false})
   const favorite=l.publish(l.repo({star:true}))
   const fresh=l.publish(l.repo(),undefined,{detected:start})
   l.enqueue(favorite)
   l.enqueue(fresh,true)
-  assert.equal(l.take().id,favorite.id)
+  assert.equal(l.take().id,fresh.id)
 })
 
-test('Le rattrapage désactivé conserve les nouveautés et les demandes manuelles',t=>{
+test('La migration conserve les nouveautés et les demandes manuelles',t=>{
   const l=lab(t),r=l.repo()
   const old=l.publish(r),fresh=l.publish(r,undefined,{detected:start})
   l.enqueue(old)
   l.enqueue(fresh,true)
   assert.equal(l.queue().length,2)
-  l.settings({backfill:false})
+  migrateQueue(l.db,l.now)
   assert.deepEqual(l.queue().map(x=>x.id),[fresh.id])
-  l.enqueue(old)
+  l.settings({backfill:true})
+  assert.equal(l.view().translationPrefs.backfill,false)
   assert.equal(l.queue().length,1)
   l.request(old,'summary')
-  const job=l.take()
+  assert.equal(l.state(old).aiPosition,2)
+  const job=l.take(old)
   assert.equal(job.id,old.id)
   assert.equal(job.kind,'summary')
 })
@@ -325,7 +327,7 @@ test('Cinq échecs consécutifs terminent les reprises sans boucle, relance manu
   for(let i=0;i<5;i++){
     const now=l.now,job=l.take()
     assert.equal(job.attempt,i)
-    await l.run(job,()=>({response:{s0:'Diverses corrections.'},usage}))
+    await l.run(job,()=>{throw Object.assign(Error('Indisponible'),{status:503})})
     if(i===4)break
     assert.equal(l.state(p).aiState,'retry')
     assert.equal(l.state(p).aiAfter,now+60000*2**i)
@@ -333,7 +335,7 @@ test('Cinq échecs consécutifs terminent les reprises sans boucle, relance manu
   }
   assert.equal(l.queue().length,0)
   assert.equal(l.state(p).aiState,'failed')
-  assert.equal(l.stats().lastReason,'invalid')
+  assert.equal(l.stats().lastReason,'temporary')
   l.enqueue(p,true)
   assert.equal(l.queue().length,0)
   l.request(p)
@@ -357,6 +359,8 @@ test('Paramètres validés, origine globale, personnalisation locale puis retour
   assert.equal(l.take(other),undefined)
   assert.throws(()=>l.request(other),{status:409})
   assert.throws(()=>l.request(first,'full',false),{status:503})
+  assert.equal(l.queue().length,0)
+  l.enqueue(first)
   const only=l.take()
   assert.equal(only.id,first.id)
   assert.equal(only.kind,'summary')
@@ -380,6 +384,8 @@ test('Changement de réglage pendant le calcul, annulation de la réponse sans p
   assert.equal(l.state(p).aiState,'unavailable')
   assert.equal(l.read(p).original,'Added a menu.')
   l.settings({mode:'full'})
+  assert.equal(l.take(),undefined)
+  l.enqueue(p)
   assert.equal(l.take().id,p.id)
 })
 
@@ -446,6 +452,8 @@ test('Le niveau de détail et le seuil modifient seulement les variantes concern
   const l=lab(t),r=l.repo()
   const medium=l.publish(r,'Added a menu.\n'.repeat(25)),large=l.publish(r,'Added a menu.\n'.repeat(50))
   l.settings({simpleAt:300,summaryAt:650,detail:'short'})
+  l.enqueue(medium)
+  l.enqueue(large)
   const simple=l.take(medium)
   assert.equal(simple.kind,'simple')
   await l.run(simple)
@@ -454,12 +462,16 @@ test('Le niveau de détail et le seuil modifient seulement les variantes concern
   await l.run(summary)
   const key=large.aiKey
   l.settings({simpleAt:300,summaryAt:650,detail:'long'})
+  l.enqueue(medium)
+  l.enqueue(large)
   assert.deepEqual(l.queue().map(x=>x.id),[large.id])
   await l.run(l.take())
   assert.notEqual(large.aiKey,key)
   assert.equal(large.aiDetail,'long')
   assert.equal(l.calls.length,3)
   l.settings({simpleAt:300,summaryAt:650,detail:'short'})
+  l.enqueue(medium)
+  l.enqueue(large)
   assert.equal(l.take(),undefined)
   assert.equal(large.aiKey,key)
   assert.equal(l.calls.length,3)
@@ -589,6 +601,7 @@ test('Un changement de mode global s’applique aux dépôts qui personnalisent 
   await l.run(l.take())
   assert.equal(l.state(p).aiKind,'full')
   l.settings({mode:'summary'})
+  l.enqueue(p)
   const job=l.take()
   assert.equal(job?.kind,'summary')
   assert.equal(job.opts.detail,'short')
@@ -599,13 +612,13 @@ test('Un changement de mode global s’applique aux dépôts qui personnalisent 
 test('Une publication entièrement française libère la réservation et conserve l’original',async t=>{
   const l=lab(t),p=l.publish(l.repo(),'Ajout du réglage dans les options du menu.')
   l.enqueue(p,true)
-  await l.run(l.take())
+  assert.equal(l.take(),undefined)
   assert.equal(l.stats().calls,0)
   assert.equal(l.stats().remaining,l.stats().limit)
   assert.equal(l.stats().neurons,0)
   assert.equal(l.calls.length,0)
-  assert.equal(l.state(p).aiState,'ready')
-  assert.ok(l.read(p).fullNotes.flat().includes(l.read(p).original))
+  assert.equal(l.state(p).aiState,'original')
+  assert.equal(l.read(p).original,'Ajout du réglage dans les options du menu.')
 })
 
 test('Un passage sensible évité reste uniquement dans l’original, la publication reste partielle',async t=>{
@@ -749,6 +762,7 @@ test('En l’absence de Workers AI la file reste intacte, puis reprend à la rec
   relay.schedule(l.db)
   assert.equal(relay.timers.length,1)
   await relay.alarm()
+  await Promise.all(relay.pending)
   assert.equal(l.state(p).aiState,'ready')
   assert.equal(l.stats().calls,1)
 })
@@ -775,15 +789,77 @@ test('Le Web Push respecte une révocation ou un renouvellement pendant la tradu
     const next=renew?subscription():null
     l.db.devices.push(recipient)
     alert(l.db.s,p.id,'Nouveauté',l.now)
-    relay.env={VAPID_PUBLIC:keys.publicKey,VAPID_PRIVATE:keys.privateKey,VAPID_SUBJECT:'https://example.invalid',
-      AI:{run:async(_,q)=>{
-        recipient.subscription=next
-        return normal(JSON.parse(q.messages[1].content))
-      }}}
+    relay.env={VAPID_PUBLIC:keys.publicKey,VAPID_PRIVATE:keys.privateKey,VAPID_SUBJECT:'https://example.invalid'}
+    l.enqueue(p,true)
+    let finish
+    const blocked=l.run(l.take(),entries=>new Promise(resolve=>{finish=()=>resolve(normal(entries))}))
+    collect(l.db,l.now)
+    recipient.subscription=next
     await relay.alarm()
     await Promise.all(relay.pending)
     assert.deepEqual(sent,renew?[next.endpoint]:[])
     assert.equal(l.db.out.length,0)
+    assert.equal(l.state(p).aiState,'working')
+    finish()
+    await blocked
     assert.equal(l.db.s.notices.length,1)
   }
+})
+
+test('La migration vide le rattrapage une fois sans altérer les publications et ne le reconstitue pas',async t=>{
+  const l=lab(t),repos=[l.repo(),l.repo(),l.repo()]
+  const archive=Array.from({length:206},(_,i)=>{
+    const p=l.publish(repos[i%3],'Added menu '+i+'.')
+    p.read=true
+    l.enqueue(p)
+    return p
+  })
+  const before=JSON.stringify(archive.map(l.read))
+  migrateQueue(l.db,l.now)
+  assert.equal(l.queue().length,0)
+  assert.equal(JSON.stringify(archive.map(l.read)),before)
+  assert.equal(l.take(),undefined)
+  const p=archive[0]
+  const read=req=>openNotes(l.sql,l.db,l.now,true,p,req)
+  const original=read({})
+  assert.equal(original.original,'Added menu 0.')
+  assert.equal(original.aiState,'queued')
+  const refresh={afterDetail:original.detail,afterRevision:original.aiRevision}
+  migrateQueue(l.db,l.now)
+  assert.equal(read(refresh).unchanged,true)
+  const job=l.take()
+  assert.equal(read(refresh).aiState,'working')
+  assert.equal(l.queue().length,1)
+  assert.equal(l.take(),undefined)
+  await l.run(job)
+  const done=read(refresh)
+  assert.equal(done.aiState,'ready')
+  assert.equal(done.original,original.original)
+  assert.ok(done.notes.length)
+  assert.equal(read({afterDetail:p.detail,afterRevision:done.aiRevision}).unchanged,true)
+  assert.equal(l.calls.length,1)
+  assert.equal(l.queue().length,0)
+})
+
+test('Un échec temporaire attend aussi les consultations, même pour un favori',async t=>{
+  const l=lab(t),p=l.publish(l.repo({star:true}))
+  l.enqueue(p,true)
+  await l.run(l.take(),()=>{throw Object.assign(Error(),{status:503})})
+  l.at(l.state(p).aiAfter)
+  const opened=l.publish(l.repo(),'Added a shortcut.')
+  l.enqueue(opened)
+  assert.equal(l.take().id,opened.id)
+})
+
+test('Deux résultats invalides suspendent les appels malgré les consultations répétées',async t=>{
+  const l=lab(t),p=l.publish(l.repo())
+  l.enqueue(p)
+  for(let i=0;i<2;i++){
+    await l.run(l.take(),()=>({response:{s0:'Diverses corrections.'},usage}))
+    if(!i)l.at(l.state(p).aiAfter)
+  }
+  assert.equal(l.stats().lastReason,'invalid')
+  for(let i=0;i<4;i++)assert.equal(openNotes(l.sql,l.db,l.now,true,p,{}).aiState,'failed')
+  assert.equal(l.queue().length,0)
+  assert.equal(l.calls.length,2)
 })

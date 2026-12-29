@@ -1,17 +1,17 @@
 import {createHash} from 'node:crypto'
 import {find,need} from './domain.mjs'
 import {preview} from './public/versions.js'
-import {translateBatch,kindFor,displayFrench} from './french71.mjs'
+import {translateBatch,kindFor,displayFrench,isFrenchOriginal} from './french71.mjs'
 
 const hash=t=>createHash('sha256').update(t).digest('hex')
 const dayMs=86400000
 // Plafonds de l'application. Les autres Workers du compte peuvent consommer le même forfait.
 const limit=112, neuronBudget=8500, maxBatch=900, reserve=2200, archiveCalls=72
 const defaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:3000,
-  preferNew:true,preferStars:true,backfill:true,keepOriginal:true}
+  preferNew:true,preferStars:true,backfill:false,keepOriginal:true}
 const get=(sql,k)=>sql.exec('SELECT content FROM notes71 WHERE k=?',k).toArray()[0]?.content
 const put=(sql,k,v)=>sql.exec('INSERT OR REPLACE INTO notes71(k,content) VALUES(?,?)',k,JSON.stringify(v))
-const options=(s,r)=>({...defaults,...s.translationPrefs,...r.translationPrefs,...(r.translate===false?{mode:'original'}:{})})
+const options=(s,r)=>({...defaults,...s.translationPrefs,...r.translationPrefs,preferNew:true,backfill:false,...(r.translate===false?{mode:'original'}:{})})
 const prefix=p=>'rt72:'+p.detail+':'+p.tag.toLowerCase()+':'
 const keyOf=(p,kind,detail)=>prefix(p)+kind+(kind==='summary'?':'+detail:'')
 const legacyKey=p=>'fr5:'+p.detail+':'+p.tag.toLowerCase()
@@ -56,17 +56,56 @@ export function meter(db,now){
 }
 const tomorrow=m=>(m.day+1)*dayMs
 const indexOf=s=>new Map(s.repos.flatMap(r=>r.releases.map(p=>[p.id,{p,r}])))
-const fresh=(p,now)=>Number.isFinite(p.detected)&&p.detected>now-dayMs
+// Le drapeau « lu » sert aussi aux imports silencieux. Il ne prouve pas une ouverture.
+// La bascule retire uniquement le travail automatique ancien, jamais les notes SQLite.
+export function migrateQueue(db,now){
+  if(db.queue731)return
+  const map=indexOf(db.s)
+  db.translationQueue=(db.translationQueue||[]).filter(row=>{
+    const item=map.get(row.id)
+    if(!item?.r.active||item.p.withdrawn)return false
+    const {p}=item
+    if(row.manual||row.first&&p.detected>now-dayMs||row.lease>now&&row.lease===db.aiBusy)return true
+    delete p.aiAfter
+    if(p.aiStatus==='retry')delete p.aiStatus
+    return false
+  })
+  db.queue731=1
+}
+
 function sorted(db,now,map=indexOf(db.s)){
   const ranked=(db.translationQueue||[]).map((t,i)=>{
     const row=map.get(t.id)
-    if(!row)return {t,i,score:0}
-    const opts=options(db.s,row.r)
-    const score=(t.manual?16:0)+(opts.preferNew&&(t.first||fresh(row.p,now))?8:0)+
-      (opts.preferStars&&row.r.star?2:0)-(t.rounds?3:0)
-    return {t,i,score}
+    const group=t.tries?2:t.first?0:1
+    const favorite=!!row?.r.star&&options(db.s,row.r).preferStars
+    return {t,i,group,favorite}
   })
-  return ranked.sort((a,b)=>(a.t.due>now||b.t.due>now?a.t.due-b.t.due:0)||b.score-a.score||a.i-b.i).map(x=>x.t)
+  return ranked.sort((a,b)=>(a.t.due>now||b.t.due>now?a.t.due-b.t.due:0)||
+    a.group-b.group||b.favorite-a.favorite||(a.t.rounds||0)-(b.t.rounds||0)||a.i-b.i).map(x=>x.t)
+}
+function indicators(p,t,position,db,m,now,disabled){
+  const working=t?.lease>now&&t.lease===db.aiBusy
+  const ready=p.aiStatus==='ready'||p.translated&&!p.aiStatus
+  const state=working?'working':t&&(m.quota||t.quota&&t.due>now)?'quota':t?.tries?'retry':t?'queued':
+    p.aiStatus==='failed'?'failed':p.aiStatus==='original'?'original':ready?'ready':p.aiStatus==='partial'?'partial':'unavailable'
+  return {aiKind:t?.kind||p.aiKind||(legacyFull(p)?'full':'original'),
+    aiState:disabled&&!ready?'unavailable':state,aiRevision:p.aiRevision||0,
+    aiAfter:!working&&t&&m.quota?tomorrow(m):!working&&t?.due>now?t.due:undefined,
+    aiPosition:state==='queued'?position:undefined}
+}
+
+// Les requêtes d'appairage et de catalogue ne passent jamais ici. Les deux lecteurs
+// utilisent le même cache et ne retransmettent pas le corps inchangé pendant l'attente.
+export function openNotes(sql,db,now,configured,answer,request){
+  const {p,r}=find(db.s,answer.id)
+  const disabled=!configured||options(db.s,r).mode==='original'
+  if(!disabled)queueTranslation(db,p,now,false,r)
+  const q=db.translationQueue?.length?sorted(db,now):[]
+  const at=q.findIndex(t=>t.id===p.id)
+  const flags=indicators(p,q[at],at+1,db,meter(db,now),now,disabled)
+  if(p.detail&&request.afterDetail===p.detail&&request.afterRevision===flags.aiRevision)
+    return {id:p.id,detail:p.detail,unchanged:true,...flags}
+  return {...readNotes(sql,answer),...flags}
 }
 export function translationView(db,now,configured=true){
   const m=meter(db,now)
@@ -78,22 +117,17 @@ export function translationView(db,now,configured=true){
     const disabled=!configured||options(db.s,r).mode==='original'
     const releases=r.releases.map(p=>{
       const current=positions.get(p.id),t=current?.row
-      const working=t?.lease>now&&t.lease===db.aiBusy
-      const ready=p.aiStatus==='ready'||p.translated&&!p.aiStatus
-      const state=working?'working':t&&(m.quota||t.quota&&t.due>now)?'quota':t?.tries?'retry':t?'queued':
-        p.aiStatus==='failed'?'failed':ready?'ready':p.aiStatus==='partial'?'partial':'unavailable'
-      if(r.active&&!p.withdrawn&&['failed','retry'].includes(state))errors++
-      // Même statut sur les deux appareils, sans modifier le drapeau brut de GitHub.
-      return {...p,beta:preview(p),aiKind:t?.kind||p.aiKind||(legacyFull(p)?'full':'original'),aiState:disabled&&!ready?'unavailable':state,
-        aiAfter:!working&&t&&m.quota?tomorrow(m):!working&&t?.due>now?t.due:undefined,aiPosition:state==='queued'?current.position:undefined}
+      const flags=indicators(p,t,current?.position,db,m,now,disabled)
+      if(r.active&&!p.withdrawn&&['failed','retry'].includes(flags.aiState))errors++
+      return {...p,beta:preview(p),...flags}
     })
     return {...r,releases}
   })
-  return {...db.s,repos,translationPrefs:{...defaults,...db.s.translationPrefs},
+  return {...db.s,repos,translationPrefs:{...defaults,...db.s.translationPrefs,backfill:false,preferNew:true},
     translationStats:{translated:m.translated,summaries:m.summaries,waiting:q.length,errors,retries:m.retries,
       calls:m.calls,averageMs:m.timed?Math.round(m.elapsed/m.timed):undefined,lastSuccess:db.lastTranslation,
       lastError:db.lastTranslationError,neurons:m.neurons,remaining:Math.max(0,limit-m.reserved),
-      limit,resetAt:tomorrow(m),estimated:true,neuronBudget,lastReason:db.lastTranslationReason}}
+      limit,resetAt:tomorrow(m),estimated:true,neuronBudget,lastReason:db.lastTranslationReason,rejections:m.rejections}}
 }
 function validate(value,parent){
   need(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>Object.hasOwn(defaults,k)))
@@ -104,18 +138,18 @@ function validate(value,parent){
   for(const field of ['preferNew','preferStars','backfill','keepOriginal'])need(typeof v[field]==='boolean')
   return v
 }
-const done=p=>p.summaryRevision===72||p.summaryRevision===5&&p.aiStatus==='ready'||p.summaryRevision===3&&p.aiStatus==='ready'
+const done=p=>p.aiStatus==='original'||p.summaryRevision===72||p.summaryRevision===5&&p.aiStatus==='ready'||p.summaryRevision===3&&p.aiStatus==='ready'
 export function queueTranslation(db,p,now,first=false,owner,manual=''){
   if(!p.detail||p.withdrawn||!manual&&(done(p)||p.aiStatus==='failed'))return
   const r=owner||find(db.s,p.id)?.r
   if(!r?.active)return
   const opt=options(db.s,r)
-  if(opt.mode==='original'||!manual&&!opt.backfill&&!first&&!fresh(p,now))return
+  if(opt.mode==='original')return
   const q=db.translationQueue??=[]
   const i=q.findIndex(x=>x.id===p.id)
   if(i>=0){
     const row=q[i]
-    if(row.detail===p.detail&&!manual){
+    if(row.detail===p.detail&&(!manual||row.lease>now||row.manual===manual&&row.due>now)){
       if(first&&!row.rounds)row.first=true
       return
     }
@@ -124,7 +158,7 @@ export function queueTranslation(db,p,now,first=false,owner,manual=''){
   }
   // 20 dépôts x 100 publications + références conservées. Pas d'éviction par le rattrapage.
   if(q.length>=2200&&!first&&!manual)return
-  const task={id:p.id,detail:p.detail,due:now,first,manual}
+  const task={id:p.id,detail:p.detail,due:now,first,manual,kind:kindForSize(p.aiLength||0,opt)}
   if(manual==='full'||manual==='summary')task.kind=manual
   q.push(task)
 }
@@ -142,28 +176,30 @@ export function translationAction(db,b,now,configured){
       owner.translationPrefs={...b.value}
     }
     if(!global)owner.translate=true
-    const changed=new Set()
+    // Les réglages s'appliquent aux demandes en cours et à la prochaine ouverture.
+    // Ne jamais créer de travail pour le catalogue entier.
+    const changed=new Map()
     for(const r of s.repos){
       if(!r.active||(!global&&r!==owner))continue
       const opts=options(s,r),before=previous.get(r)
-      const treatment=['mode','detail','simpleAt','summaryAt'].some(k=>opts[k]!==before[k])
-      if(!treatment&&opts.backfill===before.backfill)continue
+      if(!['mode','detail','simpleAt','summaryAt'].some(k=>opts[k]!==before[k]))continue
       for(const p of r.releases){
         if(!p.detail||p.withdrawn)continue
-        if(!treatment){
-          const task=db.translationQueue?.find(t=>t.id===p.id)
-          if(fresh(p,now)||task?.first||task?.manual||task?.lease>now||done(p))continue
-        }
-        changed.add(p.id)
-        if(opts.mode==='original')continue
-        if(p.aiKind&&p.aiLength&&p.aiKind===kindForSize(p.aiLength,opts)&&
+        const task=db.translationQueue?.find(t=>t.id===p.id)
+        if(opts.mode!=='original'&&opts.mode===before.mode&&opts.detail===before.detail&&
+          kindForSize(p.aiLength,opts)===kindForSize(p.aiLength,before))continue
+        if(task)changed.set(p.id,{p,r,task})
+        if(opts.mode==='original'||p.aiStatus==='original')continue
+        if(p.aiKind===kindForSize(p.aiLength,opts)&&
           (p.aiKind!=='summary'||p.aiDetail===opts.detail)&&done(p))continue
         delete p.summaryRevision
+        delete p.aiRequested
+        if(p.aiStatus==='failed')delete p.aiStatus
       }
     }
     db.translationQueue=(db.translationQueue||[]).filter(row=>!changed.has(row.id))
-    if(configured)for(const r of s.repos)for(const p of r.releases)
-      if(changed.has(p.id))queueTranslation(db,p,now,fresh(p,now),r)
+    if(configured)for(const {p,r,task} of changed.values())
+      queueTranslation(db,p,now,!!task.first,r)
     return {message:'Réglages de traduction enregistrés'}
   }
   need(b.kind==='translationRequest'&&['summary','full','retry'].includes(b.value))
@@ -175,7 +211,7 @@ export function translationAction(db,b,now,configured){
   need(!p.aiRequested||now-p.aiRequested>=30000,'Nouvelle demande déjà enregistrée.',429)
   if(current?.quota&&current.due>now)return {message:'Reprise au renouvellement du budget'}
   p.aiRequested=now
-  queueTranslation(db,p,now,true,r,b.value==='retry'?(p.aiFailedView||'retry'):b.value)
+  queueTranslation(db,p,now,!!current?.first,r,b.value==='retry'?(p.aiFailedView||'retry'):b.value)
   return {message:'Demande de traduction enregistrée'}
 }
 function kindForSize(n,opt){
@@ -207,7 +243,7 @@ export function takeTranslation(sql,db,now,target){
     const remove=()=>q.splice(q.indexOf(row),1)
     if(!r?.active||p.withdrawn||!p.detail||done(p)&&!row.manual){remove();continue}
     const opts=options(db.s,r)
-    if(opts.mode==='original'||!opts.backfill&&!row.manual&&!row.first&&!fresh(p,now)){remove();continue}
+    if(opts.mode==='original'){remove();continue}
     if(row.manual==='summary'||row.manual==='full')opts.mode=row.manual
     if(row.lease){
       row.tries=(row.tries||0)+1
@@ -226,13 +262,13 @@ export function takeTranslation(sql,db,now,target){
     const kind=kindForSize(p.aiLength,opts)
     const key=keyOf(p,kind,opts.detail)
     const result=lookup('done:'+key)
-    if(result&&row.manual!=='retry'){
+    if(result&&lookup(key)&&!(row.manual==='retry'&&JSON.parse(result).status!=='ready')){
       const {status,preview}=JSON.parse(result)
       ready(p,status,preview,key,kind,opts.detail)
       remove()
       continue
     }
-    if(kind==='full'&&row.manual!=='retry'&&p.translated){
+    if(kind==='full'){
       const old=legacyKey(p),saved=lookup('done:'+old)
       const meta=saved&&JSON.parse(saved)
       if(meta?.status==='ready'&&lookup(old)){
@@ -241,7 +277,17 @@ export function takeTranslation(sql,db,now,target){
         continue
       }
     }
-    const urgent=row.manual||row.first||fresh(p,now)
+    original??=lookup(p.detail)
+    if(original===undefined){remove();p.aiStatus='failed';continue}
+    if(!row.manual&&isFrenchOriginal(original,p.tag)){
+      remove()
+      p.aiStatus='original'
+      p.aiKind='original'
+      p.aiRevision=(p.aiRevision||0)+1
+      delete p.aiAfter
+      continue
+    }
+    const urgent=row.first&&!row.tries
     const capped=m.reserved>=limit||m.neurons+maxBatch>neuronBudget||m.quota||
       !urgent&&(m.reserved>=archiveCalls||m.neurons+maxBatch>neuronBudget-reserve)
     if(capped||m.pause>now){
@@ -249,8 +295,6 @@ export function takeTranslation(sql,db,now,target){
       row.due=capped?tomorrow(m):m.pause
       continue
     }
-    original??=get(sql,p.detail)
-    if(original===undefined){remove();p.aiStatus='failed';continue}
     if(kindFor(original,opts)==='original'){remove();continue}
     m.batches++
     m.reserved++
@@ -292,13 +336,20 @@ export async function runTranslation(relay,job){
         m.timed++
       }
       if(answer?.quota)m.quota=true
+      if(answer?.rejections){
+        m.rejections??={}
+        for(const reason of ['schema','missing','markers','instructions','language','content','length']){
+          const n=answer.rejections[reason]
+          if(Number.isSafeInteger(n)&&n>0)m.rejections[reason]=(m.rejections[reason]||0)+n
+        }
+      }
     }
     if(index<0)return
     const row=q.splice(index,1)[0]
     const entry=find(db.s,job.id)
     if(!entry||!entry.r.active||options(db.s,entry.r).mode==='original'||entry.p.withdrawn)return
     const p=entry.p
-    if(p.detail!==job.detail||p.tag!==job.tag){queueTranslation(db,p,now,true,entry.r);return}
+    if(p.detail!==job.detail||p.tag!==job.tag){queueTranslation(db,p,now,!!row.first,entry.r);return}
     for(const [k,v] of pending)sql.exec('INSERT OR IGNORE INTO notes71(k,content) VALUES(?,?)',k,v)
     if(answer?.notes.length&&answer.done){
       put(sql,job.key,answer.notes)
@@ -325,7 +376,7 @@ export async function runTranslation(relay,job){
     }
     const rounds=(row.rounds||0)+1
     delete p.summaryRevision
-    if(tries>=5||rounds>=96){
+    if(tries>=(answer?.error==='invalid'?2:5)||rounds>=96){
       p.aiStatus='failed'
       p.aiFailedView=row.manual
       delete p.aiAfter

@@ -2,7 +2,7 @@ import {initHistory,append,historyPage,normalized} from './history71.mjs'
 import {DurableObject} from 'cloudflare:workers'
 import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth,transmit,publishLabReference} from './connected.mjs'
 import {need,find,digest,alert} from './domain.mjs'
-import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation} from './notes71.mjs'
+import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation,migrateQueue,openNotes} from './notes71.mjs'
 import {delivered} from './parallel.mjs'
 import {recordCheck,updateAccess} from './token-watch.mjs'
 import {migrateDownloads} from './downloads73.mjs'
@@ -37,6 +37,7 @@ export class PrivateRelay extends DurableObject{
     const prior=rows.map(row=>row.body).join('')
     const db=prior?JSON.parse(prior):initial(now)
     migrateDownloads(db)
+    migrateQueue(db,now)
     const previous=db.history71?db.s.activity[0]:null
     // V7 Mobile peut déjà avoir repris les téléchargements. Seul history71
     // indique que le format Unified est en place.
@@ -82,7 +83,7 @@ export class PrivateRelay extends DurableObject{
     // requête ou vérification équipée. Les autres alarmes restent indépendantes.
     const translationDue=typeof this.env.AI?.run==='function'?
       Math.max(db.aiBusy||0,Math.min(...(db.translationQueue||[]).map(x=>x.due))):Infinity
-    const next=Math.max(Date.now()+250,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due),
+    const next=Math.max(Date.now()+80,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due),
       db.s.digestDue||Infinity,translationDue,db.labTrial?.due||Infinity,db.labSeries?.due||Infinity,
       this.env.LAB71==='isolated'&&db.labPublish?.due||Infinity,
       db.s.notices.some(n=>n.deferred)?Math.floor(Date.now()/60000)*60000+60000:Infinity))
@@ -158,40 +159,20 @@ export class PrivateRelay extends DurableObject{
         const job=takeTranslation(this.sql,db,now)
         return job?{translation:job}:null
       }
-      const item=find(db.s,entry.release)
-      let translation
-      if(typeof this.env.AI?.run==='function'&&entry.type==='release'&&item?.p.detail&&!item.p.translated&&item.r.translate!==false&&
-        (!db.s.prefs.pushMode||db.s.prefs.pushMode==='detailed')){
-        queueTranslation(db,item.p,now,true)
-        translation=takeTranslation(this.sql,db,now,item.p.id)
-      }
+      // Un envoi ne doit jamais attendre le modèle. L'alarme suivante traite
+      // le travail en file, même si le service de notification ne répond pas.
       const copy=structuredClone(db)
-      if(translation)copy.previewJob=translation
       entry.due=now+60000
       copy.out=[copy.out.find(x=>x.id===entry.id)]
       return copy
     })
     if(!batch)return
-    if(batch.translation)return runTranslation(this,batch.translation)
-    const {id,device,notice}=batch.out[0]
-    if(batch.previewJob){
-      // L’alerte n’attend jamais plus de 1,5 s pour son aperçu. L’alarme
-      // reprend le travail réservé si le processus s'interrompt.
-      const work=runTranslation(this,batch.previewJob).catch(()=>{})
-      this.ctx.waitUntil(work)
-      await Promise.race([work,new Promise(resolve=>setTimeout(resolve,1500))])
-      const current=this.update((db,now)=>{
-        // Pendant l'attente le téléphone a pu renouveler son abonnement, le
-        // révoquer ou modifier ses réglages d'affichage.
-        collect(db,now)
-        const recipient=db.devices.find(d=>d.id===device)
-        if(!recipient?.subscription||!db.out.some(x=>x.id===id&&x.device===device))return
-        return {s:db.s,recipient}
-      })
-      if(!current)return
-      batch.s=current.s
-      batch.devices=[current.recipient]
+    if(batch.translation){
+      // Laisser les autres alarmes livrer les notifications pendant l'inférence.
+      this.ctx.waitUntil(runTranslation(this,batch.translation))
+      return
     }
+    const {id,device,notice}=batch.out[0]
     const endpoint=batch.devices.find(d=>d.id===device)?.subscription?.endpoint
     await dispatchPush(batch,this.env,Date.now())
     const respondedAt=Date.now()
@@ -290,8 +271,7 @@ export class PrivateRelay extends DurableObject{
       for(const r of s.repos.filter(r=>r.active)){
         for(const p of r.releases){
           if(p.original)storeNotes(this.sql,p)
-          if(this.env.AI&&r.translate!==false&&(!p.translated||p.aiStatus==='partial'||p.aiStatus==='retry'))
-            queueTranslation(db,p,now,p.detected===now,r)
+          if(p.detected===now&&this.env.AI&&r.translate!==false)queueTranslation(db,p,now,true,r)
         }
       }
       db.scanning=0
@@ -333,9 +313,7 @@ export class PrivateRelay extends DurableObject{
           return {queued:true}
         }
         if(data.path==='/api/notes'||data.body?.op==='desktop-notes'&&data.path==='/api/pc'){
-          const {r,p}=find(db.s,answer.id)
-          if(this.env.AI&&r.translate!==false)queueTranslation(db,p,now,false,r)
-          return readNotes(this.sql,answer)
+          return openNotes(this.sql,db,now,!!this.env.AI,answer,data.body)
         }
         if(data.path==='/api/pc'&&data.body.op==='poll'&&answer.sources){
           // La traduction est autonome. Aucun transfert des notes vers Windows pour inférence.
