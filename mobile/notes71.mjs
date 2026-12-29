@@ -179,15 +179,16 @@ export function translationAction(db,b,now,configured){
     // Les réglages s'appliquent aux demandes en cours et à la prochaine ouverture.
     // Ne jamais créer de travail pour le catalogue entier.
     const changed=new Map()
+    const pending=new Map((db.translationQueue||[]).map(t=>[t.id,t]))
     for(const r of s.repos){
       if(!r.active||(!global&&r!==owner))continue
       const opts=options(s,r),before=previous.get(r)
       if(!['mode','detail','simpleAt','summaryAt'].some(k=>opts[k]!==before[k]))continue
       for(const p of r.releases){
         if(!p.detail||p.withdrawn)continue
-        const task=db.translationQueue?.find(t=>t.id===p.id)
         if(opts.mode!=='original'&&opts.mode===before.mode&&opts.detail===before.detail&&
           kindForSize(p.aiLength,opts)===kindForSize(p.aiLength,before))continue
+        const task=pending.get(p.id)
         if(task)changed.set(p.id,{p,r,task})
         if(opts.mode==='original'||p.aiStatus==='original')continue
         if(p.aiKind===kindForSize(p.aiLength,opts)&&
@@ -336,6 +337,11 @@ export async function runTranslation(relay,job){
         m.timed++
       }
       if(answer?.quota)m.quota=true
+      if(answer?.inputTokens||answer?.outputTokens){
+        m.inputTokens=(m.inputTokens||0)+answer.inputTokens
+        m.outputTokens=(m.outputTokens||0)+answer.outputTokens
+        if(answer.estimated)m.estimatedBatches=(m.estimatedBatches||0)+1
+      }
       if(answer?.rejections){
         m.rejections??={}
         for(const reason of ['schema','missing','markers','instructions','language','content','length']){
@@ -377,14 +383,22 @@ export async function runTranslation(relay,job){
     const rounds=(row.rounds||0)+1
     delete p.summaryRevision
     if(tries>=(answer?.error==='invalid'?2:5)||rounds>=96){
-      p.aiStatus='failed'
+      // Une réponse partiellement validée reste lisible sur les deux appareils.
+      // Conserver l'original des passages refusés sans relancer à chaque ouverture.
+      if(answer?.done&&p.aiKey===job.key){
+        p.aiStatus='partial'
+        p.summaryRevision=72
+        put(sql,'done:'+job.key,{status:'partial',preview:p.preview71})
+      }else p.aiStatus='failed'
       p.aiFailedView=row.manual
       delete p.aiAfter
       return
     }
     p.aiStatus=p.translated?'partial':'retry'
     const quota=!!answer?.quota&&job.day===m.day
-    p.aiAfter=quota?tomorrow(m):now+(failed?Math.min(900000,30000*2**tries):500)
+    // Changer le découpage après un rejet local ne demande pas le délai
+    // d'une panne réseau. Cette seconde tentative reste en dernière priorité.
+    p.aiAfter=quota?tomorrow(m):now+(answer?.error==='invalid'?1000:failed?Math.min(900000,30000*2**tries):500)
     q.push({id:p.id,detail:p.detail,first:row.first,manual:row.manual,tries,rounds,kind:job.kind,quota,due:p.aiAfter})
   })
 }

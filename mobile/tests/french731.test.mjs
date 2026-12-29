@@ -4,6 +4,46 @@ import {isFrenchOriginal,translateBatch} from '../french71.mjs'
 import {passages} from '../summary72.mjs'
 
 const tag='v2.0'
+test('La restauration ne devient jamais une réinitialisation',async()=>{
+  const raw='Restore the previous files from your backup.'
+  const invalid=await translateBatch(worker({s0:'Réinitialisez les anciens fichiers depuis votre sauvegarde.'}),raw,tag)
+  assert.equal(invalid.rejections.instructions,1)
+  const valid=await translateBatch(worker({s0:'Restaurez les anciens fichiers depuis votre sauvegarde.'}),raw,tag)
+  assert.equal(valid.failed,0)
+})
+
+test('Une reprise de résumé refusé ne demande plus d’omettre les marqueurs',async()=>{
+  const ai=worker({s0:'Ajout d’un menu.'})
+  const raw='Added a menu.'
+  await translateBatch(ai,raw,tag,new Map(),1,{mode:'summary'})
+  assert.doesNotMatch(ai.calls[0].messages[0].content,/summarize|may omit/i)
+})
+test('Une empreinte isolée est recopiée localement et sans masquer une autre ligne sensible',async()=>{
+  const digest='SHA-256: `'+'ab'.repeat(32)+'`'
+  const ai=worker({s0:'Ajout d’une commande.'})
+  const r=await translateBatch(ai,'Added a shortcut.\n'+digest,tag)
+  assert.equal(r.partial,false)
+  assert.ok(render(r).includes(digest))
+  const zip='ZIP SHA-256 '+'cd'.repeat(32)
+  const sum=await translateBatch(ai,zip,tag)
+  assert.equal(sum.partial,false)
+  assert.equal(sum.calls,0)
+  assert.ok(render(sum).includes(zip))
+  assert.ok(!JSON.stringify(ai.calls).includes('ab'.repeat(32)))
+  const privateLine='token='+digest
+  const other=await translateBatch(ai,'Added a shortcut.\n'+privateLine,tag)
+  assert.ok(other.partial)
+  assert.ok(!render(other).includes(privateLine))
+  assert.ok(!JSON.stringify(ai.calls).includes('ab'.repeat(32)))
+})
+
+test('La présence d’une négation sur un prérequis ne doit jamais être inversée',async()=>{
+  const text='No installer is required.'
+  const good=await translateBatch(worker({s0:'Aucun installateur nécessaire.'}),text,tag)
+  assert.equal(good.failed,0)
+  const bad=await translateBatch(worker({s0:'Un installateur est nécessaire.'}),text,tag)
+  assert.equal(bad.rejections.instructions,1)
+})
 const render=value=>value.notes.flat().join('\n')
 function worker(response){
   const calls=[]
@@ -87,6 +127,9 @@ test('Obligations, interdictions et incompatibilités maintenues dans les deux s
     ['You must not delete user.ini.', 'Ne supprimez pas QZX1XZQ.', 'Supprimez QZX1XZQ.'],
     ['Not compatible with v1.0.', 'Incompatible avec QZX1XZQ.', 'Compatible avec QZX1XZQ.'],
     ['Depends on addon.dll.', 'Dépend de QZX1XZQ.', 'Disponible avec QZX1XZQ.'],
+    ['No support for v1.0.', 'Aucune prise en charge de QZX1XZQ.', 'Prise en charge de QZX1XZQ.'],
+    ['Only works with core.dll.', 'Ne fonctionne qu’avec QZX1XZQ.', 'Fonctionne avec QZX1XZQ.'],
+    ['Needs v2 or newer.', 'Nécessite QZX1XZQ ou une version ultérieure.', 'Nécessite QZX1XZQ.'],
     ['Added a feature.', 'Ajout d’une fonctionnalité.', 'Écrasez le dossier.']
   ]){
     assert.equal((await translateBatch(worker({s0:good}),text,tag)).failed,0,text)
@@ -95,6 +138,18 @@ test('Obligations, interdictions et incompatibilités maintenues dans les deux s
     assert.equal(result.error,'invalid')
     assert.ok(render(result).includes(text))
   }
+})
+
+test('Un chemin cité traversant la coupure de 900 caractères garde les espaces et les jokers',()=>{
+  const path='`Game Mods/New Components/**/*.asi`'
+  const text='Copy '+'support files '.repeat(63)+path+' before proceeding.'
+  const pieces=passages(text,tag,'summary','short')
+  assert.ok(pieces.length>1)
+  assert.ok(pieces.some(p=>p.text.includes(path)))
+  assert.equal(pieces.map(p=>p.text).join(' '),text)
+  const deps=passages('Needs CoreDLL v2 or newer.\nOnly works with core.dll.\nNo support for v1.0.',tag,'summary','short')
+  assert.deepEqual(deps.map(p=>p.category),['Installation','Compatibilité','Avertissements'])
+  assert.ok(deps.every(p=>p.required))
 })
 
 test('Les diagnostics ne contiennent ni le texte ni la réponse et ne perdent pas les passages sains',async()=>{
@@ -110,7 +165,7 @@ test('Les diagnostics ne contiennent ni le texte ni la réponse et ne perdent pa
   for(const failure of ['{"s0":', new Error("JSON Mode couldn't be met for a private passage")]){
     const ai=worker(failure)
     const retry=await translateBatch(ai,text,'v3.0',memory,1)
-    assert.deepEqual(retry.rejections,{schema:3})
+    assert.deepEqual(retry.rejections,{schema:6})
     assert.equal(retry.error,'invalid')
     assert.doesNotMatch(ai.calls[0].messages[1].content,/Added a menu/)
     assert.doesNotMatch(JSON.stringify(retry),/private passage/)

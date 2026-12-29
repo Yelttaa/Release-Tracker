@@ -19,10 +19,11 @@ const terms=new RegExp([
 ].map(pattern=>pattern.source).join('|'),'g')
 const common=new Set([
   'A An The This That Your It Use If For With Or And Of As After Before Only Do Not Added Add Adds Fixed Fix Fixes',
+  'To Go Why Thanks Thank Compare Verify Check Close Launch Start Open Merge Place Move Follow Confirm Fresh Restore',
   'Changed Change Default New Support Improved Improves Updates Updated Update Removes Removed Remove Warning Note',
   'Caution Important Installation Install Uninstall Backup Back Copy Delete Replace Reset Please Make Sure Never May',
   'Full Clean Reinstall Upgrade Required Requires Known Issue Issues Tip Performance Compatibility Breaking Changes',
-  'Depends Dependency Dependencies Prerequisites Needs Conflicts Incompatible Mandatory Unsupported Must Should',
+  'Depends Dependency Dependencies Prerequisites Needs Works Conflicts Incompatible Mandatory Unsupported Must Should',
   'Crash Bug Optimized Reduced Enable Disable Avoid Run Open Press Download Extract Save Keep From Check Previously',
   'Now No More Corrected You All Some Other Better Faster Reduces Redesigned Resolved Resolves Decrease Decreased',
   'Increase Increased Reworked Restored Replaced Prevented Prevent Improving Supports Version Skip Attention Ajout',
@@ -106,14 +107,16 @@ export function displayFrench(groups,raw,summary){
       })
     }
   }
-  if(!/\b(?:frame pacing|frametime|heartbeat|cooldown|crash(?:es)?)\b/i.test(raw))return groups
+  if(!/\b(?:frame pacing|frametime|heartbeat|cooldown|crash(?:es)?|restore)\b/i.test(raw))return groups
   const rules=[
     [/\bcrash(?:es)?\b/i,/\b([Ll])a crash\b(?=\s+(?:lors|au|en|sur|dans|qui|quand|a été|est|de\b))/g,(_,initial)=>initial+'e plantage'],
     [/\bcrash(?:es)?\b/i,/\bune erreur de plantage\b/gi,'un plantage'],
-    [/\bframe pacing\b/i,/\b(?:pacing|cadence) (?:de|des) trames? plat(?:e)?s?\b/gi,'Régularité de l’affichage'],
+    [/\bframe pacing\b/i,/\b(?:(?:pacing|cadence) (?:de|des) trames? plat(?:e)?s?|régulation du débit d['’]images planes)\b/gi,'Régularité de l’affichage'],
+    [/\bclose\b.*\brestore\b/i,/\b(Fermez [^.!?]{1,60} et )restaurer\b/g,'$1restaurez'],
     [/\bframetime spikes\b/i,/(?<!\p{L})éliminé les (pointes|pics) de temps de trame périodiques? (?=\d)/giu,'fin des $1 périodiques de temps de rendu de '],
     [/\b0 mods\b/i,/\bavec des mods 0\b/gi,'sans aucun mod'],
     [/\bpad mods\b/i,/\bmods de pad\b/gi,'mods pour manette'],
+    [/\bcooldown\b/i,/\btemps de refroidissement\b/gi,'délai d’attente'],
     [/\bheartbeat\b/i,/\ble battement à plein régime\b/gi,'le cycle complet d’actualisation'],
     [/\bcooldown\b/i,/\bun temps d['’]attente (?=\d)/gi,'un délai de ']
   ].filter(([source])=>source.test(raw))
@@ -126,6 +129,8 @@ export function displayFrench(groups,raw,summary){
 }
 
 function preservesInstructions(masked,value,plain,omit=false){
+  if(/\brestore\b/i.test(masked)&&(!/\b(?:restaur|rétabli|remett|récupér)/i.test(value)||
+     !/\breset\b/i.test(masked)&&/\bréinitialis/i.test(value)))return
   if(/\bhooks?\b/i.test(masked)&&/\bhameçons?\b/i.test(plain))return
   if(/^(?:please\s+)?(?:delete|remove|erase|uninstall|purge|reset|replace|overwrite|copy|install|run|execute|launch)\b/i.test(masked)&&
       !/\b(?:not|never|unless|without|cannot|don.t|mustn.t)\b/i.test(masked)&&
@@ -133,7 +138,7 @@ function preservesInstructions(masked,value,plain,omit=false){
   if(/\bruns? (?:off|outside) the [^.,;]{1,60} thread\b/i.test(masked)&&
       !/\b(?:hors|en dehors|plus sur|plus dans|séparé|distinct)\b/i.test(plain))return
   if(/\b(?:not|never|don.t|cannot|no longer|without|mustn.t)\b/i.test(masked.replace(/\bnot compatible\b/gi,''))&&!/\b(?:pas|jamais|aucun|aucune|sans|impossible|plus|ni|interdit|non)\b/i.test(value))return
-  if(/(?<!-)\b(?:only|solely)\b/i.test(masked)&&!/\b(?:uniquement|seulement|seul\w*|que)\b/i.test(value))return
+  if(/(?<!-)\b(?:only|solely)\b/i.test(masked)&&!/\b(?:uniquement|seulement|seul\w*|que)\b|\bne\b.{0,80}\bqu['’]/i.test(value))return
   if(/\b(?:clean|fresh|full|complete) (?:re-?)?install(?:ation)?\b/i.test(masked)&&
      !/(?:installation (?:propre|complète|à neuf)|réinstall|nouvelle installation|repartir de zéro)/i.test(value))return
   for(const [original,translated] of dangerous){
@@ -144,10 +149,12 @@ function preservesInstructions(masked,value,plain,omit=false){
      /\b(?:réinitialise[rz]|régénére[rz])\b/i.test(plain)&&!dangerous[1][0].test(masked)||
      /(?<!\p{L})(?:remplace[rz]|écrase[rz])(?!\p{L})/iu.test(plain)&&!dangerous[2][0].test(masked)||
      /\b(?:lance[rz]|exécute[rz])\b/i.test(plain)&&!dangerous[3][0].test(masked))return
-  if(/\b(?:must(?! not\b)|required|mandatory|requires?|depends? on)\b/i.test(masked)&&
-      !/(?:doit|devez|obligatoire|nécess|requi|exig|indispensable|impératif|il faut|dépend)/i.test(value))return
-  if(/\b(?:incompatib\w*|not compatible|conflicts? with|unsupported|not supported)\b/i.test(masked)&&
-      !/(?:incompatib|conflit|(?:pas|non|plus) (?:compatible|pris|prise|supporté|géré)|ne fonctionne pas)/i.test(value))return
+  const optional=/\bno (?:\w+ ){1,4}(?:is |are )?required\b/i.test(masked)
+  if(optional&&!/(?:aucun|pas besoin|pas (?:nécessaire|requis)|sans |ne nécessit|nul besoin)/i.test(value))return
+  if(!optional&&/\b(?:must(?! not\b)|required|mandatory|requires?|depends? on|needs? (?=QZX))\b/i.test(masked)&&
+      !/(?:doit|devez|obligatoire|nécess|requi|exig|indispensable|impératif|il faut|dépend|besoin)/i.test(value))return
+  if(/\b(?:incompatib\w*|not compatible|conflicts? with|unsupported|not supported|no support for)\b/i.test(masked)&&
+      !/(?:incompatib|conflit|(?:pas|non|plus) (?:compatible|pris|prise|supporté|géré)|ne fonctionne pas|(?:aucune|pas de|sans) prise en charge)/i.test(value))return
   if(/\b(?:do not|don.t|never|must not|cannot)\b/i.test(masked)&&
       !/(?:\bne\b|\bn['’]).{0,80}(?:pas|jamais|plus|aucun)|interdit|évite[rz]|jamais|impossible/i.test(value))return
   if(/\bback ?up\b/i.test(masked)&&!/(?:sauvegard|copie|conserv|backup)/i.test(value))return
@@ -155,7 +162,8 @@ function preservesInstructions(masked,value,plain,omit=false){
   if(/\bunless\b/i.test(masked)&&!/\bsauf\b|à moins|excepté|à l['’]exception|si .{1,100}\b(?:pas|aucun)\b/i.test(value))return
   if(/\bbefore\b/i.test(masked)&&!/\bavant\b|d['’]abord|préalable/i.test(value))return
   if(/\bafter\b/i.test(masked)&&!/\b(?:après|ensuite|puis|une fois)\b|suite à|à l['’]issue/i.test(value))return
-  if(/\b(?:minimum|at least)\b/i.test(masked)&&!/\b(?:minim\w*|au moins|ou plus|supérieur\w*|ou ultérieur\w*|ou plus récent\w*)\b/i.test(value))return
+  if(/\b(?:minimum|at least|QZX\d+XZQ or (?:later|newer|higher))\b/i.test(masked)&&
+      !/\b(?:minim\w*|au moins|ou plus|supérieur\w*|(?:ou (?:toute |une )?(?:version )?)ultérieur\w*|ou plus récent\w*)\b/i.test(value))return
   // Charger une sauvegarde et enregistrer une partie ne sont pas la même opération.
   if(/\b(?:save[- ]loads?|load(?:ing)? (?:a |the )?(?:story )?save|load(?:ing)? (?:a )?saved game)\b/i.test(masked)&&
       (!/\b(?:chargement|charg(?:e|é)|recharg|reprise|rouv(?:rir|ert))/i.test(plain)||
@@ -336,15 +344,19 @@ function makeBatch(pending,kind,detail,attempt){
   if(pending.some(x=>x.dense)){
     context+=' Translate descriptive headings too. Frame pacing concerns the regularity of frame display. For software, a heartbeat is a periodic update and a cooldown is a waiting period. Keep each fragment within its own key, with the exact markers supplied there.'
   }
-  const retry=attempt?' Each value is independent. A marker in a heading must stay in that heading.':''
+  if(pending.some(x=>/\brestore\b/i.test(x.masked)))context+=' Translate restore as restaurer, fresh install as installation propre, only as uniquement.'
+  const retry=attempt?' Translate each fragment separately. Keep every marker exactly once in its own field and all conditions explicit.':''
   let prompt=instruction(kind,detail,true,true)+context+retry
   const group=[],input={}
   const offset=attempt?((attempt-1)*3)%pending.length:0
   let size=bytes(JSON.stringify([{role:'system',content:prompt},{role:'user',content:'{}'}]))
   for(const entry of pending.slice(offset).concat(pending.slice(0,offset))){
     const k=(entry.required&&kind!=='full'?'c':'s')+group.length
-    const content=kind==='summary'&&!entry.required?annotated(entry):entry.masked
-    let parts=entry.dense?clauses(content,k):null
+    // Un premier résultat refusé ne justifie pas de relancer toute la publication.
+    // Réessayer uniquement les passages manquants, avec des repères locaux plus courts.
+    const strict=attempt>0&&(entry.dict.length>=4||entry.dict.length>=2&&/[.!?] +[A-Z]/.test(entry.masked))
+    const content=kind==='summary'&&!entry.required&&!attempt?annotated(entry):entry.masked
+    let parts=entry.dense||strict?clauses(content,k):null
     let fields=parts?Object.fromEntries(parts.map(p=>[p.key,p.text])):{[k]:content}
     let cost=bytes(JSON.stringify(JSON.stringify(fields)))
     if(parts&&size+cost>limit&&!group.length){
@@ -358,13 +370,15 @@ function makeBatch(pending,kind,detail,attempt){
     group.push(entry)
     Object.assign(input,fields)
     size+=cost
-    if(group.length>=(attempt?3:40))break
+    if(group.length>=(attempt?8:40))break
   }
   // Lors d’une reprise, le lot peut ne contenir que des consignes.
   // Ne pas demander au modèle de résumer puis de conserver tous les marqueurs.
-  const onlyCritical=group.every(x=>x.required)
+  // Les fragments refusés d'un résumé sont traduits intégralement. Demander
+  // à la fois de condenser et de garder chaque repère donne des consignes opposées.
+  const onlyCritical=group.every(x=>x.required)||attempt>0&&kind==='summary'
   prompt=instruction(onlyCritical?'full':kind,detail,kind!=='full'&&group.some(x=>x.required),group.some(x=>x.dict.length))+
-    context+(onlyCritical?retry:'')
+    context+retry
   const messages=[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}]
   const observed=bytes(JSON.stringify(messages))
   const required=Object.keys(input)
@@ -406,7 +420,7 @@ const shortFrench=p=>!p.privateText&&!p.required&&p.count===1&&p.text.length<=11
   frenchPassage(p.text)&&!english.test(p.text)
 const isMixed=pieces=>pieces.some(shortFrench)&&
   pieces.some(p=>!p.privateText&&english.test(p.text)&&!frenchPassage(p.text))
-function prepare(pieces,kind,detail,memory,explicitSummary){
+function prepare(pieces,kind,detail,memory,explicitSummary,retry){
   const byKey=new Map()
   // Seul le choix explicite de résumé d'un texte français autorise à
   // le condenser. Une publication bilingue garde ses extraits français.
@@ -430,7 +444,8 @@ function prepare(pieces,kind,detail,memory,explicitSummary){
     // le nombre de fichiers visés. Changer leur clé écarte les anciennes réponses.
     const mixed=/\b(?:not|never|don.t|cannot|without|mustn.t)\b/i.test(masked)&&
       /[.!?;,:] +(?:please +)?(?:do|don.t|never|delete|remove|erase|uninstall|purge|reset|replace|overwrite|copy|install|run|execute|launch)\b/i.test(masked)
-    const dense=mixed||(mode==='full'||mode==='simple')&&dict.length>=10
+    const dense=mixed||(mode==='full'||mode==='simple'||retry)&&(dict.length>=10||
+      dict.length>=4&&/[.!?] +[A-Z]/.test(masked))
     if(dense)({masked,dict}=denseText(masked,dict))
     const technical=/\b(?:hooks?|ownership|runners?)\b/i.test(masked)
     const key='rt72/'+mode+(technical?'/tech':'')+(mixed?'/clauses':'')+'\n'+piece.text
@@ -444,6 +459,15 @@ function render(pieces,kind){
   const blocks=new Map()
   let done=0,partial=false,preview=''
   for(const {text,required,category,value,entry,privateText} of pieces){
+    // Une ligne contenant exclusivement une empreinte publique est recopiée
+    // localement, jamais envoyée au modèle ni publiée dans une notification.
+    if(privateText&&/^(?:(?:ZIP|7Z|RAR) )?SHA-?256(?:\s*[:=]\s*|\s+)\x60?[a-f0-9]{64}\x60?\.?$/i.test(text)){
+      const label=displayLabel(category,kind)
+      if(!blocks.has(label))blocks.set(label,new Set())
+      blocks.get(label).add(text)
+      done++
+      continue
+    }
     const line=value||entry?.value
     if(line)done++
     else partial=true
@@ -496,7 +520,7 @@ export async function translateBatch(ai,raw,tag,memory=new Map(),attempt=0,optio
     neurons:0,inputTokens:0,outputTokens:0,estimated:false,rejections:{}}
   if(kind==='original')return state
   const pieces=passages(raw,tag,kind,detail)
-  const pending=prepare(pieces,kind,detail,memory,options.mode==='summary')
+  const pending=prepare(pieces,kind,detail,memory,options.mode==='summary',attempt>0)
   if(!pending.length)return {...state,...render(pieces,kind)}
   const batch=makeBatch(pending,kind,detail,attempt)
   if(!batch.group.length)return {...state,...render(pieces,kind),error:'invalid',failed:1,rejections:{length:1}}

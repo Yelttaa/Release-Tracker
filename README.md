@@ -1,5 +1,7 @@
 # Release Tracker 7.3 Unified
 
+Cette branche prépare **7.3.1**. Le [guide de validation et de retour arrière](docs/CORRECTIF-731.md) décrit les contrôles à faire avant toute activation.
+
 Version stable **7.3.0**. Depuis la 7.2, utiliser le [lanceur de transition](docs/TRANSITION-73.md) et vérifier les [sauvegardes](docs/SAUVEGARDE-73.md) avant l’activation. Les mises à jour correctives de la série 7.3 utilisent ensuite le canal signé.
 
 Release Tracker suit les publications GitHub toutes les 30 minutes depuis Cloudflare. Windows et la PWA iPhone partagent dépôts, favoris, catégories, notifications Web Push, traductions, historiques, statistiques et file de téléchargements. Le relais fonctionne aussi quand le PC est éteint.

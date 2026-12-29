@@ -1,4 +1,4 @@
-# Traduction et résumés en 7.2
+# Traduction et résumés depuis la 7.2
 
 Le relais peut préparer la lecture en français pendant que le PC est éteint. L’original reste la référence. Une traduction ou un résumé s’affiche dans l’interface et peut alimenter l’aperçu d’une notification. Le texte original reste consultable pour les instructions de l’auteur. Les notes ne déclenchent aucune action sur les fichiers.
 
@@ -30,7 +30,9 @@ Ces contrôles sont des heuristiques. Une abréviation inhabituelle, une dépend
 
 ## Interpréter la durée et la consommation
 
-La file de traduction donne la priorité aux demandes explicites. Par défaut, les nouveautés passent avant les anciennes publications à rattraper. Entre publications de même priorité, les favoris passent d’abord. Une tâche déjà commencée peut céder la place à une autre entre deux lots. Une nouvelle publication interrompue garde son statut à la reprise, même après une journée sans connexion.
+En 7.3.1, la file traite les nouveautés, puis les publications ouvertes, puis les reprises après erreur. Parmi les demandes de même priorité arrivées à échéance, les favoris peuvent passer d’abord. Le relais choisit le prochain lot à la fin de chaque inférence. Une alerte part sans attendre une traduction. Une ancienne publication importée ou marquée comme lue ne déclenche aucun calcul à elle seule.
+
+Les fiches ouvertes utilisent une révision du contenu et une révision de la traduction pour éviter de redemander les mêmes textes. Le relais conserve les variantes et les passages validés. Voir le [choix du modèle et les motifs de refus](MOTEUR-FR-731.md).
 
 Le relais regroupe les passages et demande au maximum une inférence par lot. Les notes longues avancent par étapes. Un résultat partiel ne prouve pas qu’un modèle est encore en cours d’exécution. Un cache de passages permet de réutiliser les réponses validées entre versions. Les résumés de niveau de détail différent et les traductions intégrales sont séparés. Les consignes traduites intégralement peuvent être partagées.
 

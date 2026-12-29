@@ -29,7 +29,8 @@ try{
   const tap=async(action,id)=>{
     const root=await page.locator('dialog[open]').count()?'dialog ':''
     const button=page.locator(root+'[data-action="'+action+'"]'+(id?'[data-id="'+id+'"]':'')).first()
-    await button.scrollIntoViewIfNeeded()
+    // tap() gère déjà le défilement et retrouve le bouton si l’ouverture
+    // de la fiche vient de remplacer le nœud par sa version actualisée.
     await button.tap()
   }
   const change=async(field,value)=>{

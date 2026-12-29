@@ -128,6 +128,8 @@ test('Rang réel, priorité aux nouveautés, puis aux favoris et aux demandes ex
   assert.equal(l.stats().calls,1)
   assert.equal(l.stats().translated,1)
   assert.equal(l.stats().neurons,Math.ceil((120*26668+40*204805)/1e6))
+  assert.equal(l.meter().inputTokens,120)
+  assert.equal(l.meter().outputTokens,40)
   assert.equal(l.db.s.notices.length,0)
   assert.equal(l.db.s.pc,null)
 })
@@ -862,4 +864,23 @@ test('Deux résultats invalides suspendent les appels malgré les consultations 
   for(let i=0;i<4;i++)assert.equal(openNotes(l.sql,l.db,l.now,true,p,{}).aiState,'failed')
   assert.equal(l.queue().length,0)
   assert.equal(l.calls.length,2)
+})
+
+test('Un refus partiel définitif montre les résultats sains et les passages originaux sur les deux lecteurs',async t=>{
+  const l=lab(t),p=l.publish(l.repo(),'Added a menu.\nDo not delete the folder.')
+  l.enqueue(p,true)
+  await l.run(l.take(),()=>({response:{s0:'Ajout d’un menu.',s1:'Supprimez le dossier.'},usage}))
+  assert.equal(l.state(p).aiAfter,l.now+1000)
+  l.at(l.now+1000)
+  await l.run(l.take(),()=>({response:{s0:'Supprimez le dossier.'},usage}))
+  assert.equal(l.calls.length,2)
+  assert.deepEqual(Object.values(l.calls[1]),['Do not delete the folder.'])
+  for(let i=0;i<2;i++){
+    const response=openNotes(l.sql,l.db,l.now,true,p,{})
+    assert.equal(response.aiState,'partial')
+    assert.ok(response.notes.flat().includes('Ajout d’un menu.'))
+    assert.ok(response.notes.flat().includes('Do not delete the folder.'))
+    assert.ok(!response.notes.flat().includes('Supprimez le dossier.'))
+    assert.equal(l.queue().length,0)
+  }
 })

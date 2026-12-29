@@ -36,9 +36,9 @@ const warning=/\b(?:breaking|incompatib\w*|unsupported|no longer support\w*|warn
 const install=/\b(?:(?:re-?|un)?install\w*|réinstall\w*|désinstall\w*|cop(?:y|iez|ier)|extract\w*|delete|supprim\w*|retire\w*|overwrite|replac\w*|remplac\w*|unzip|updating|upgrade|reset|réinitialis\w*|require\w*|prerequisites?|prérequis|dependenc\w*|dépendanc\w*|migrat\w*|mandatory|obligatoire\w*|interm[ée]diaire|intermediate|before|minimum|config\w*|settings|paramètres|réglages|\.ini|chmod|merge|fusionn\w*)\b/i
 function categoryOf(t,group){
   if(group==='Problèmes connus'||/known (?:issue|bug|limitation|problem)|problème connu/i.test(t))return 'Problèmes connus'
-  if(warning.test(t)||/\b(?:conflicts? with|not compatible|not supported|won['’]t work with|does(?: not|n['’]t) work with|avoid using|don['’]t|en conflit avec|ne fonctionne pas avec)\b/i.test(t))return 'Avertissements'
+  if(warning.test(t)||/\b(?:conflicts? with|not compatible|not supported|no support for|won['’]t work with|does(?: not|n['’]t) work with|avoid using|don['’]t|en conflit avec|ne fonctionne pas avec)\b/i.test(t))return 'Avertissements'
   if(critical.has(group))return group
-  if(/\b(?:compatib\w*|support(?:ed|s)? versions?|compatible)\b/i.test(t))return 'Compatibilité'
+  if(/\b(?:compatib\w*|support(?:ed|s)? versions?|only works? with|works? only with|ne fonctionne qu['’]avec|fonctionne uniquement avec)\b/i.test(t))return 'Compatibilité'
   // Distinguer une note descriptive (« with … installed », « installer »)
   // d’une consigne. Les étapes, prérequis et chemins ne sont pas filtrés.
   // Une correction du menu Paramètres n'est pas une consigne d'installation.
@@ -47,6 +47,7 @@ function categoryOf(t,group){
   const descriptive=t.replace(/\b(?:installed|installers?|replaced|replacements?|reset fixes?|reset stale|staged (?:mod )?installation|export\/replace|(?:new|native) settings(?: choices)?(?: (?:and|&) dependencies)?)\b|[\x60]install[-_][^\x60]+[\x60]/gi,'')
     .replace(/\bsettings (?:menu|panel|page|window|tab|screen|dialog)\b|\b(?:menu|panneau|page|fenêtre|onglet|écran) (?:des? )?(?:paramètres|réglages)\b/gi,'')
   if(install.test(descriptive)||/\b(?:depends? on|dependent on|needs? (?:at least|version)|dépend (?:de|du|des)|nécessite\w*|requis(?:es?)?)\b/i.test(t)||
+     /\bneeds?\b.{0,80}(?:\bv?\d+(?:\.\d+)*\b|\.(?:dll|asi|exe|sys)\b)/i.test(t)||
      /(?:^|[.!?:;]\s+)(?:please\s+)?(?:remove|erase|purge|discard|efface[rz]|purge[rz]|enleve[rz])\b/i.test(t)||
      /\b(?:place|drop|put|move|drag|rename|run|launch|execute|remove|erase|purge|discard|exécute[rz]|dépose[rz]|renomme[rz]|efface[rz]|purge[rz]|enleve[rz])\b.{0,75}(?:files?|folders?|dossiers?|fichiers?|scripts?|plugins?|mods?|\.exe|\.bat|\.cmd|\.asi|\.dll|\.lua[u]?|\.ini|\.json|\.xml)/i.test(t)||
      /\b(?:must|should|needs? to|has to|to be|already|ensure|check|verify|before|if|use|run|launch|select|start|download|open|choose)\b.{0,90}\b(?:installed|replaced|installers?)\b/i.test(t))return 'Installation'
@@ -60,6 +61,10 @@ function categoryOf(t,group){
   return group||'Améliorations'
 }
 
+// Les guillemets et le code en ligne peuvent contenir des chemins avec
+// espaces ou des motifs comme **/*.dll. Ne pas les traiter comme du balisage.
+const quoted=/\x60[^\x60\n]+\x60|"[^"\n]{1,160}"/g
+const emphasis=new RegExp(quoted.source+'|\\*\\*','g')
 export function sections(raw,tag=''){
   let group='',older=false
   const lines=new Map()
@@ -81,7 +86,7 @@ export function sections(raw,tag=''){
     const step=/^(\d+[.)])\s+/.exec(t)
     t=t.replace(/^\s*(?:#+\s*|[-*+•]\s+|\d+[.)]\s+)/,'')
       .replace(/\[([^\]\n]{1,250})\]\(https?:\/\/[^)]+\)/g,'$1')
-      .replace(/\sby @[\w-]+ in https?:\/\/\S+$/i,'').replace(/\*\*/g,'').trim()
+      .replace(/\sby @[\w-]+ in https?:\/\/\S+$/i,'').replace(emphasis,v=>v==='**'?'':v).trim()
     if(heading)t=t.replace(/\s+#+$/,'')
     if(!t||/^[-_*=\s]+$/.test(t))continue
     if(heading&&/^(?:highlights|verification|release notes|what.s new)$/i.test(t)){group='';continue}
@@ -114,7 +119,7 @@ const lexique=[
   'copiez|installez|supprimez|activez|désactivez|déplacez|remplacez|fermez|sauvegardez|ouvrez|gardez|conservez|exécutez',
   "résolue?s?|stabilité|sécurité|compatibilité|correctifs?|corrections? d(?:e|['’]une?)"
 ]
-// La frontière \\b de JavaScript ne reconnaît pas un « é » en fin de mot.
+// La frontière \b de JavaScript ne reconnaît pas un « é » en fin de mot.
 export const french=new RegExp('(?<!\\p{L})(?:'+lexique.join('|')+')(?!\\p{L})|[àèçœ]','iu')
 export const english=/\b(added?|fixed?|fixes|updated?|improved?|changed?|removed?|requires?|new|warning|must|files?|delete|install|copy|backup|before|after|please|the|when|crash|with|for|and|not|support|you|your|from|now|faster|fewer|improves|no longer|can|will|are|has|was|were|is|it|in|to|on|at|as)\b/i
 // Écarter les mots communs aux deux langues (support, crash, on…) et
@@ -130,13 +135,15 @@ export const ambiguous=/\b(?:may|might|if|unless|either|depending|possibly|optio
 function split(text){
   // Ne jamais couper à l'intérieur d'un nom de fichier ou d'un mot. Une
   // chaîne indivisible hors budget reste consultable en langue originale.
+  if(text.length<=900)return [text]
+  const breaks=text.replace(quoted,v=>'x'.repeat(v.length))
   const parts=[]
   let start=0
   while(text.length-start>900){
-    const first=text.slice(start,start+900)
+    const first=breaks.slice(start,start+900)
     const stop=Math.max(...['. ','! ','? ','。','！','？'].map(sep=>first.lastIndexOf(sep)))
     const space=first.lastIndexOf(' ')
-    const n=stop>180?stop+1:space>0?space:text.indexOf(' ',start)-start
+    const n=stop>180?stop+1:space>0?space:breaks.indexOf(' ',start)-start
     if(n<=0)break
     parts.push(text.slice(start,start+n))
     start+=n

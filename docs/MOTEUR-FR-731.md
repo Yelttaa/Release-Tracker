@@ -30,6 +30,12 @@ Les consignes, dépendances, incompatibilités et mises en garde reconnues garde
 
 ## Diagnostic sans texte privé
 
+Le relais distingue une reprise de traduction après rejet local d’une nouvelle tentative réseau. Au second passage, il traite les fragments refusés, sans leur donner simultanément une consigne de synthèse et une obligation de conserver tous les repères. Après deux réponses invalides, les portions validées restent accessibles avec les extraits originaux manquants et un indicateur de traduction partielle. Un échec total conserve l’original. Les erreurs temporaires sont limitées à cinq tentatives et les lots à 96 passages. Un quota journalier explicite reporte le travail au prochain jour UTC.
+
+Une ligne constituée d’une empreinte SHA-256 reconnue est conservée localement. Elle ne sert ni de texte à traduire ni d’aperçu pour une notification. Une ligne suspecte contenant d’autres données reste exclue de la demande.
+
+Les compteurs de jetons commencent à la mise en service de cette révision. En l’absence de mesures du fournisseur, le compteur de lots estimés permet de repérer les approximations. Le budget interne du relais reste de 8 500 neurones estimés et 112 réservations par jour, dont une réserve de 2 200 neurones et 40 réservations pour les nouveautés. Les autres Workers du même compte peuvent épuiser le forfait partagé plus tôt.
+
 Les compteurs de refus de `translateBatch` portent uniquement sur les passages rejetés. Une erreur de format de lot peut affecter plusieurs passages. Les nombres de refus, d'appels et de publications sont donc distincts.
 
 | Code | Contrôle en cause |
