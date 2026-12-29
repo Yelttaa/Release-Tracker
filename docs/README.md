@@ -4,7 +4,7 @@ Pour préparer un poste de développement, suivre le [guide du dépôt](../READM
 
 ## Branche de développement 7.2
 
-Consulter le [guide des installations](INSTALLATIONS.md) pour la copie contrôlée, la gestion des configurations, les tests et la transition. Le manifeste 7.2 ajoute cinq modules au paquet de développement. Le manifeste 7.1 reste réservé aux lanceurs existants.
+Consulter le [guide des installations](INSTALLATIONS.md) pour la copie contrôlée, la gestion des configurations, les tests et la transition. Le [parcours de validation 7.2](INSTALLATIONS-V72.md) décrit les types de dépôts, l’inventaire, les choix de fichiers et les limites de l’analyse des guides. Le manifeste `mobile/release72.json` couvre les modules de développement, dont l’inventaire, la gestion des extensions et les opérations locales. Le manifeste 7.1 reste réservé aux lanceurs existants.
 
 ## Contrats de distribution
 

@@ -1,4 +1,4 @@
-"""Corbeille à 48 h. Aucune découverte par nom ni suppression récursive."""
+"""Corbeille des sources temporaires après installation vérifiée sur le PC."""
 from pathlib import Path
 import os
 import time
@@ -9,7 +9,8 @@ import windows
 
 az=windows.archive
 DELAY=48*60*60*1000
-WAITING={"pending","game","manual","installing","ready","changed","conflict","error"}
+WAITING={"pending","game","manual","installing","ready","changed","conflict","error",
+         "partial","probable","ambiguous","reinstall"}
 
 
 def identity(folder):
@@ -39,17 +40,66 @@ def trash(folder):
     return QFile.supportsMoveToTrash() and QFile(str(folder)).moveToTrash()
 
 
-def deadline(job):
+def deadline(job,hours=48):
     at=job.get("completedAt")
+    if type(hours) is not int or not 1<=hours<=8760 or job.get("pinned72"):return None
     if (job.get("state")=="done" and job.get("output72") and not job.get("recycled")
             and not job.get("recycling72") and type(at) is int and at>0):
-        return at+DELAY
+        return max(at+hours*3600000,job.get("snooze72",0))
+
+
+def delay(snapshot,row):
+    return (row.get("install72") or {}).get("cleanupHours",
+        (snapshot.get("prefs",{}).get("install72") or {}).get("cleanupHours",48))
+
+
+def receipt(service,row,jobs,version):
+    """Conserver les identifiants locaux exacts, jamais tous les fichiers d’un tag."""
+    loc=service.local[row["id"]]
+    ready=loc.setdefault("temporary72",{})
+    for j in jobs:
+        if j.get("output72") and not j.get("location71") and j["command"]["tag"]==version:
+            ready[j["id"]]=dict(version=version,identity=j["output72"],root=service.data.get("root"))
+    service.client.cleanup_at=0
+
+
+def control(service,op,jid,receipt_id=None,snapshot=None):
+    agent=service.client.agent
+    if op=="snooze" and snapshot is None:snapshot=service.client.load()
+    with agent.lock:
+        job=agent.jobs[jid]
+        windows.require(job.get("output72") and not job.get("recycling72") and not job.get("recycled"))
+        windows.require(op in ("pin","unpin","snooze"))
+        folder=agent.folder(job)
+        now=int(time.time()*1000)
+        for j in agent.jobs.values():
+            if j.get("layout")!=2 or j.get("recycled") or agent.folder(j)!=folder:continue
+            windows.require(not j.get("recycling72"))
+            prior=j.get("retentionReceipts72",[])
+            if receipt_id and receipt_id in prior:continue
+            fields={"retentionReceipts72":[*prior[-39:],receipt_id]} if receipt_id else {}
+            if op=="snooze":
+                fields["snooze72"]=max(now,j.get("snooze72",0),j.get("completedAt",0)+
+                    job_hours(snapshot,j)*3600000)+86400000
+            else:fields["pinned72"]=op=="pin"
+            agent.update(j,**fields)
+    service.client.cleanup_at=0
+
+
+def job_hours(snapshot,job):
+    row=next((r for r in snapshot["repos"] if r["repo"].lower()==job["command"]["repo"]),None)
+    if row and row.get("active") and row.get("repoType")=="mod":return delay(snapshot,row)
+    return 0
 
 
 def protected(service,folder,group,snapshot):
     agent=service.client.agent
     paths=[service.home,*agent.settings.get("installations",{}).values()]
     paths.extend(service.data.get(k) for k in ("root","game"))
+    paths.extend(service.data.get("previousRoots",[]))
+    for local in service.local.values():
+        paths.extend(local.get("protectedPaths",[]))
+        paths.append(local.get("external"))
     for references in agent.settings.get("references71",{}).values():
         paths.extend(ref[1] for ref in references)
     if any(folder.is_relative_to(Path(p)) or Path(p).is_relative_to(folder) for p in paths if p):return True
@@ -59,9 +109,16 @@ def protected(service,folder,group,snapshot):
     # preuve de version, même si les deux dossiers sont disjoints.
     if repo in agent.settings.get("installations",{}):return True
     row=next((r for r in snapshot["repos"] if r["repo"].lower()==repo),None)
-    if not row or not row.get("active"):return True
+    if not row or not row.get("active") or row.get("repoType")!="mod":return True
+    if row.get("approved") is False or row.get("downloadOnly"):return True
+    if any(j.get("location71") or j.get("pinned72") for j in group):return True
+    if folder.parent not in (agent.root/"files",agent.root/"files"/"_Archives"):return True
     key=row["id"]
     loc=service.local.get(key,{})
+    for j in group:
+        proof=loc.get("temporary72",{}).get(j["id"])
+        if not proof or proof.get("identity")!=j.get("output72") or proof.get("version")!=j["command"]["tag"]:return True
+        if not proof.get("root") or proof["root"]!=service.data.get("root"):return True
     if loc.get("deferred") or loc.get("transaction"):return True
     if any(q["target"]==key for q in snapshot.get("installRequests",[])):return True
     if any(c.get("target") in {cmd["release"],*(j["id"] for j in group)} for c in snapshot.get("commands",[])):return True
@@ -90,7 +147,9 @@ def mark(agent,jobs,stage):
     prepared=[]
     for job in jobs:
         updated=dict(job,recycling72=stage=="pending")
-        if stage=="done":updated.update(recycled=True,seq=job["seq"]+1)
+        if stage=="done":
+            updated.pop("cleanupAt",None)
+            updated.update(recycled=True,seq=job["seq"]+1,recycledAt72=int(time.time()*1000))
         prepared.append(updated)
     with agent.db:
         for j in prepared:
@@ -116,7 +175,8 @@ def sweep(service,snapshot,now=None):
         except (ValueError,OSError,KeyError):continue
     for folder,group in candidates.items():
         try:
-            if not all(deadline(j) and deadline(j)<=now for j in group):continue
+            hours=job_hours(snapshot,group[0])
+            if not all(deadline(j,hours) and deadline(j,hours)<=now for j in group):continue
             if protected(service,folder,group,snapshot):continue
             if not intact(agent,folder,group):continue
             with agent.lock:
@@ -125,6 +185,7 @@ def sweep(service,snapshot,now=None):
                 if any(j not in group and j.get("layout")==2 and not j.get("recycled")
                        and agent.folder(j)==folder for j in agent.jobs.values()):continue
                 if protected(service,folder,group,snapshot):continue
+                if not all(deadline(j,hours) and deadline(j,hours)<=now for j in group):continue
                 if identity(folder)!=group[0]["output72"]:continue
                 mark(agent,group,"pending")
                 if trash(az.safe_path(folder)) and not folder.exists():
@@ -136,6 +197,25 @@ def sweep(service,snapshot,now=None):
     return moved
 
 
+def synchronize(service,snapshot):
+    """Les commandes distantes peuvent seulement allonger la conservation."""
+    agent=service.client.agent
+    with agent.lock:
+        for req in getattr(agent,"retention_requests",[]):
+            op={"keep":"pin","delay":"snooze"}.get(req.get("value"))
+            job=agent.jobs.get(req.get("target"))
+            if op and job and job.get("output72") and not job.get("recycled"):
+                control(service,op,job["id"],req["id"],snapshot)
+            agent.retention_ack=getattr(agent,"retention_ack",set())|{req["id"]}
+        if hasattr(service,"cleanup_list"):
+            for group in service.cleanup_list(snapshot):
+                at=0 if group["pinned"] else group["deadline"]
+                for jid in group["ids"]:
+                    job=agent.jobs[jid]
+                    if not job.get("recycled") and job.get("cleanupAt")!=at:
+                        agent.update(job,cleanupAt=at)
+
+
 def review(service):
     if service.demo:return
     client=service.client
@@ -143,11 +223,19 @@ def review(service):
     now=int(time.time()*1000)
     with service.lock:
         with agent.lock:
-            due=[limit for job in agent.jobs.values() if (limit:=deadline(job))]
+            needed=getattr(agent,"retention_requests",None) or any(
+                j.get("output72") and not j.get("recycled") for j in agent.jobs.values())
         # Le client recalcule ce délai à chaque fin de transfert et au démarrage.
         client.cleanup_at=now+1800000
-        if not due or not agent.settings.get("cleanup48",True):return
-        if min(due)<=now:
-            sweep(service,client.load(),now)
+        if not needed:return
+        snapshot=client.load()
+        synchronize(service,snapshot)
+        if not agent.settings.get("cleanup48",True):return
+        with agent.lock:
+            due=[limit for job in agent.jobs.values() if (limit:=deadline(job,job_hours(snapshot,job)))]
+        if due and min(due)<=now:
+            sweep(service,snapshot,now)
+            with agent.lock:
+                due=[limit for job in agent.jobs.values() if (limit:=deadline(job,job_hours(snapshot,job)))]
         future=[t for t in due if t>now]
         if future:client.cleanup_at=min(client.cleanup_at,min(future))

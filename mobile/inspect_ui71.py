@@ -132,8 +132,8 @@ def options(win,row,archive=False):
     else:
         alerts=option("Recevoir les alertes de publication",not r.get("mute"))
         confirm=option("Confirmer les transferts sur l’iPhone",r.get("transferAlert",win.data["prefs"].get("confirmTransfer",True)) is not False)
-        translate=option("Traduire les notes de publication",r.get("translate") is not False)
         from art65 import text
+        v.addWidget(text("Pour choisir les notes en français ou en langue d’origine, ouvre « Traduction et résumés » dans la fiche du dépôt.",12,wrap=True))
         hbar,h=line(True)
         h.addWidget(text("Silence à Paris"))
         hours=[]
@@ -160,8 +160,7 @@ def options(win,row,archive=False):
         schedule=[h.value() for h in hours]
         if schedule[0]==schedule[1]:schedule=None
         if schedule!=r.get("silentHours"):changes.append(patch(r,"silentHours",schedule))
-        for field,value,initial in (("mute",not alerts.isChecked(),False),("transferAlert",confirm.isChecked(),win.data["prefs"].get("confirmTransfer",True)),
-                                    ("translate",translate.isChecked(),True)):
+        for field,value,initial in (("mute",not alerts.isChecked(),False),("transferAlert",confirm.isChecked(),win.data["prefs"].get("confirmTransfer",True))):
             if r.get(field,initial)!=value:changes.append(patch(r,field,value))
         win.send(*changes)
 

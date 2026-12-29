@@ -16,7 +16,9 @@ class Distribution(unittest.TestCase):
         self.assertEqual(previous["build"],70105)
         self.assertCountEqual(previous["files"],u.LEGACY_FILES)
         self.assertCountEqual(u.FILES,[*u.LEGACY_FILES,"mobile/modengine72.py","mobile/modguide72.py",
-                                       "mobile/modservice72.py","mobile/modui72.py","mobile/cleanup72.py"])
+                                       "mobile/modservice72.py","mobile/modui72.py","mobile/cleanup72.py",
+                                       "mobile/local72.py","mobile/inventory72.py","mobile/extensions72.py",
+                                       "mobile/operations72.py","mobile/translation72.py"])
         self.assertCountEqual(u.LEGACY_FILES,[
             "Receiver.py","archives65.py","art65.py","desktop65.py","migration65.py",
             "model65.py","notes65.py","runtime65.py","transfers65.py","requirements-windows.txt",

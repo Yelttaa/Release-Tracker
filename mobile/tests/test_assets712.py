@@ -77,7 +77,7 @@ class Assets(unittest.TestCase):
 
     def test_multiple_siblings(self):
         with patch.object(windows.archive,"inspect",side_effect=AssertionError):
-            for i,ext in enumerate(("asi","DLL","ini","json","xml"),1):
+            for i,ext in enumerate(("asi","DLL","ini","json","xml","lua","luau","txt","pak"),1):
                 name="Sample."+ext
                 job=self.transfer(name,asset=i)
                 self.assertEqual(job["state"],"done")
@@ -90,7 +90,7 @@ class Assets(unittest.TestCase):
                 self.open.assert_called_with(str(folder))
                 if os.name=="nt":
                     self.assertIn("ZoneId=3",Path(str(folder/name)+":Zone.Identifier").read_text())
-        self.assertEqual(len(list(folder.iterdir())),5)
+        self.assertEqual(len(list(folder.iterdir())),9)
         with self.assertRaises(ValueError):self.transfer("Sample.asi")
         copy=self.transfer("Sample.asi",repeat=True)
         self.assertEqual(self.agent.folder(copy).name,"atlas - v1 (2)")
@@ -106,7 +106,8 @@ class Assets(unittest.TestCase):
 
     def test_reject_unsafe_names(self):
         for name in ("con.dll","desktop.ini","../file.asi","file.dll.exe","A:evil.ini","test.asi\n",
-                     "NUL.json","hidden\u202e.dll","dir\\data.xml","data.txt","data.asi:stream"):
+                     "NUL.json","hidden\u202e.dll","dir\\data.xml","data.txt.exe","data.asi:stream",
+                     "README.txt","SHA256SUMS.txt","changelog-v2.txt","checksums.txt"):
             with self.subTest(name=name),self.assertRaises(ValueError):self.transfer(name)
         self.open.assert_not_called()
 

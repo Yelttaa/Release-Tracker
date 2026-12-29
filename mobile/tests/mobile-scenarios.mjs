@@ -13,7 +13,7 @@ import {initial} from '../demos/fixtures.mjs'
 const tmp=await mkdtemp(join(tmpdir(),'rt-mobile-'))
 const path=join(tmp,'test.sqlite')
 const srv=local({hot:false,path})
-const extensions=['asi','dll','zip','rar','7z','ini','json','xml']
+const extensions=['asi','dll','zip','rar','7z','ini','json','xml','lua','luau','pak','txt']
 const browser=await webkit.launch()
 const config={viewport:{width:375,height:667},isMobile:true,hasTouch:true,serviceWorkers:'block',reducedMotion:'reduce'}
 const errors=[]
@@ -30,7 +30,7 @@ try{
   const repo=data.repos[0]
   Object.assign(repo,{name:'Projet'+'Exemple'.repeat(12),avatar:123,tag:'v2.4.0-'+'test'.repeat(18)})
   const p=repo.releases[0]
-  const archives=extensions.map((extension,i)=>({asset:i+1,file:'pack'+String(i).repeat(100)+'.'+extension,size:2.5}))
+  const archives=extensions.map((extension,i)=>({asset:i+1,file:'pack'+i.toString(16).repeat(100)+'.'+extension,size:2.5}))
   Object.assign(p,{...archives[0],archives,tag:repo.tag,read:true,original:'Tests de description. '.repeat(400)})
   for(let i=15;i<100;i++)data.repos.push({...repo,id:'r'+i,name:'Source'+i,slug:'source'+i,avatar:null,releases:[]})
   const db=new DatabaseSync(path)
@@ -85,7 +85,7 @@ try{
   await fits()
   const state=await (await page.request.get(origin+'/api/state',{headers})).json()
   const jobs=state.jobs.filter(j=>j.release===p.id)
-  assert.equal(jobs.length,8)
+  assert.equal(jobs.length,extensions.length)
   for(const j of jobs)assert.equal(j.fileOnly,!/\.(zip|7z|rar)$/.test(j.file))
   const asi=jobs.find(j=>j.file.endsWith('.asi'))
   await tap('[data-action=jobInfo][data-id="'+asi.id+'"]')
@@ -94,8 +94,8 @@ try{
   await close()
   await page.reload()
   await page.locator('.job').first().waitFor()
-  assert.equal(await page.locator('.job').count(),9)
-  console.log('WebKit · 100 dépôts, avatar absent, textes longs, 8 formats, double clic unique, réouverture')
+  assert.equal(await page.locator('.job').count(),extensions.length+1)
+  console.log('WebKit · 100 dépôts, avatar absent, textes longs, '+extensions.length+' formats, double clic unique, réouverture')
   const second=await open(origin)
   const joinForm=second.locator('form[data-form=join]')
   await joinForm.waitFor()

@@ -29,6 +29,13 @@ test('Alertes distinctes, date de Paris, aperçu français et confidentialité �
   r.releases[1].preview71='Correction du menu.'
   const [beta,stable]=s.notices
   assert.deepEqual(presentation(s,stable),{title:'🔔 exemple',body:'🟢 Version stable\nv1 → v2\nPublié le 29/03/2026 à 03:13\nCorrection du menu.'})
+  s.translationPrefs={mode:'original'}
+  assert.doesNotMatch(presentation(s,stable).body,/Correction du menu/)
+  r.translationPrefs={mode:'full'}
+  assert.match(presentation(s,stable).body,/Correction du menu/)
+  s.translationPrefs={mode:'auto'}
+  r.translationPrefs={mode:'original'}
+  assert.doesNotMatch(presentation(s,stable).body,/Correction du menu/)
   assert.match(presentation(s,beta).body,/🟣 Préversion\nv2 → v3-rc1/)
   assert.match(settings({...s,demo:true}),/value="detailed" selected/)
   act(s,{kind:'change',target:'global',value:{field:'pushMode',before:null,next:'compact'}},'d',now)
@@ -42,6 +49,11 @@ test('Titre et contenu des alertes de transfert, retrait, disponibilité, file e
   const msg=type=>presentation(s,{type,release:'gh-2',bytes:6553600})
   assert.match(msg('transfer').body,/extraction terminés\nv2 · 6,3 Mo\nDisponible sur ton PC/)
   assert.doesNotMatch(msg('zip').body,/extraction/i)
+  for(const format of ['LUA','LUAU','TXT','PAK']){
+    const body=presentation(s,{type:'zip',release:'gh-2',format}).body
+    assert.ok(body.includes('Fichier '+format+' disponible sur ton PC.'))
+    assert.doesNotMatch(body,/extraction/i)
+  }
   for(const [type,emoji] of Object.entries({zip:'✅',extracted:'📦',failure:'❌',withdrawn:'🗑️',pending:'⏳'}))
     assert.equal(msg(type).title,emoji+' exemple')
   for(let i=0;i<4;i++)health(s,r,false,now)

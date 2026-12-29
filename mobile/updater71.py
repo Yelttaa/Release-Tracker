@@ -23,7 +23,8 @@ LEGACY_FILES=(*rt.MODULES,rt.QT_LOCK,*("mobile/"+name for name in (
     "windows.py","unified71.py","desk71.py","dashboard71.py","inspect_ui71.py","installation71.py",
     "summary7.py","transfer7.py","updater71.py","controls71.py","public/192.png")))
 FILES=(*LEGACY_FILES, "mobile/modengine72.py", "mobile/modguide72.py",
-       "mobile/modservice72.py", "mobile/modui72.py","mobile/cleanup72.py")
+       "mobile/modservice72.py", "mobile/modui72.py","mobile/cleanup72.py","mobile/local72.py",
+       "mobile/inventory72.py","mobile/extensions72.py","mobile/operations72.py","mobile/translation72.py")
 mutex=threading.Lock()
 
 

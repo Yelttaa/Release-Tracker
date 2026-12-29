@@ -12,6 +12,8 @@ from urllib.error import HTTPError
 import windows
 import modengine72 as engine
 import modguide72 as guide
+import local72
+import cleanup72
 from unified71 import read_private, save_private
 
 az = windows.archive
@@ -19,7 +21,8 @@ guard = threading.Lock()
 COPY = {*guide.DEST, "custom", "multi"}
 EVENTS = {"verified":"Installation vérifiée", "changed":"Méthode à revoir", "game":"Jeu ouvert",
           "error":"Opération bloquée", "ready":"Prêt à installer", "manual":"Intervention nécessaire",
-          "restored":"Version restaurée", "conflict":"Conflit", "installing":"Installation en cours"}
+          "restored":"Version restaurée", "conflict":"Conflit", "installing":"Installation en cours",
+          "reinstall":"Réinstallation nécessaire"}
 REASONS = {"conflict", "game", "space", "integrity", "backup", "root", "network", "missing",
            "unavailable", "unapproved", "changed", "script", "manual", "unsupported", "modified",
            "dependency", "instructions", "structure", "config", "destination", "interrupted"}
@@ -40,6 +43,9 @@ def public(record):
     data = {k:record[k] for k in ("state","tag","method","approvedMethod","confidence",
                                   "reason","backups","bytes","progress") if k in record}
     data["conflicts"] = len((record.get("plan") or {}).get("conflicts",[]))
+    for action,key in (("copy","added"),("replace","replaced"),("keep","preserved"),("same","unchanged")):
+        if record.get("plan"):
+            data[key]=sum(f["action"]==action for f in record["plan"]["files"])
     return data
 
 
@@ -70,6 +76,14 @@ def setup_demo(service):
 
 def demo_files(service, row):
     key = guide.digest(row["id"])
+    if row.get("repoType")=="extension":
+        import json
+        version=(row.get("downloaded") or row["tag"]).removeprefix("v")
+        folder=service.home.parent/("Source-"+guide.digest([key,version])[:16])
+        folder.mkdir(exist_ok=True)
+        manifest=dict(name="Atelier",version=version,manifest_version=3,permissions=["storage"])
+        (folder/"manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
+        return folder,az.fingerprint(folder),None
     folder = service.home/"demo"/key
     index = service.samples.setdefault(key,len(service.samples)) % 5
     title = "Module-"+key[:6]
@@ -87,7 +101,7 @@ def demo_files(service, row):
     return folder, az.fingerprint(folder), {"complete":True,"docs":{"README.md":sample[1]}}
 
 
-class Service:
+class Service(local72.LocalActions):
     def __init__(self,client):
         self.client = client
         self.lock = threading.RLock()
@@ -107,15 +121,7 @@ class Service:
 
     def save(self):
         if self.demo:return
-        # Les filtres de fichiers Windows peuvent brièvement retenir l’ancien
-        # fichier au moment du remplacement atomique. Un refus durable bloque.
-        for delay in (.025,.05,.1,.2,None):
-            try:
-                save_private(self.home/"policy.dpapi",self.data)
-                return
-            except PermissionError as err:
-                if delay is None or getattr(err,"winerror",None) not in (5,32,33):raise
-                time.sleep(delay)
+        save_private(self.home/"policy.dpapi",self.data)
 
     def set_root(self,path):
         root = az.safe_path(Path(path))
@@ -127,10 +133,18 @@ class Service:
             forbidden += [Path(p) for p in self.client.settings.get("locations71",{}).values() if isinstance(p,str)]
             require(all(not (root.is_relative_to(f) or f.is_relative_to(root)) for f in forbidden),"root")
         if self.data.get("root")==str(root):return
+        for loc in self.local.values():
+            for dest in loc.get("protectedPaths",[]):
+                require(not (root.is_relative_to(dest) or Path(dest).is_relative_to(root)),"root")
+        previous=self.data.get("root")
+        if previous and previous not in self.data.setdefault("previousRoots",[]):self.data["previousRoots"].append(previous)
+        self.scan_result=None
         self.views.clear()
         self.data["root"]=str(root)
+        self.data.pop("game",None)
         for loc in self.local.values():
-            for field in ("approval","deferred","last","result","inventory","identity"):loc.pop(field,None)
+            if loc.get("external"):continue
+            for field in ("approval","deferred","last","result","inventory","identity","temporary72"):loc.pop(field,None)
         self.save()
 
     def manager(self,loc,rules=None):
@@ -157,46 +171,47 @@ class Service:
         release=next((p for p in row["releases"] if p["tag"]==tag and not any(p.get(k) for k in ("withdrawn","missing","labOnly"))),None)
         require(release,"unavailable")
         agent = self.client.agent
-        with agent.lock:
-            jobs=[deepcopy(j) for j in agent.jobs.values() if j.get("state")=="done" and j.get("verified")
-                  and not j.get("recycled") and not j.get("recycling72")
-                  and j["command"]["repo"]==row["repo"].lower() and j["command"]["tag"]==tag
-                  and j["command"]["release"]==release["id"] and not j.get("archived71")]
+        jobs=local72.chosen_jobs(agent,row,release)
         if not jobs:return None,None,None
-        require(len({j["command"]["asset"] for j in jobs})==1,"unsupported")
-        job=max(jobs,key=lambda j:j.get("completedAt") or 0)
-        cmd=job["command"]
-        folder=agent.folder(job)
-        if job.get("extracted"):
-            require(job.get("proof") and agent.valid_folder(job),"integrity")
-            return folder,job["proof"],None
-        if windows.asset_format(cmd["file"]) in windows.ARCHIVES:return None,None,None
-        require(agent.valid_file(job),"integrity")
-        return folder/cmd["file"],job["fileHash"],None
+        src,proof=local72.bundle(self,row,jobs)
+        return src,proof,None
 
     def describe(self,row,opts,*,refresh=False,rules=None):
+        require(row.get("repoType")=="mod")
         rid=row["id"]
         loc=self.local.setdefault(rid,{})
         tag=row.get("downloaded") or (row.get("summary") or {}).get("tag") or row.get("tag")
         require(tag and guide.TAGS.fullmatch(tag),"unavailable")
         src,proof,doc=self.source(row,tag)
         name=row["repo"].lower()
-        if doc is None:
-            cache=self.home/(guide.digest([name,tag])+".dpapi")
-            doc=None if refresh else read_private(cache)
-            if doc is None or not doc.get("complete"):
-                doc=guide.fetch(name,tag)
-                if doc.get("complete"):save_private(cache,doc)
+        def load(version):
+            require(guide.TAGS.fullmatch(version),"unavailable")
+            cache=self.home/(guide.digest([name,version])+".dpapi")
+            saved=None if refresh and version==tag else read_private(cache)
+            if saved is None or not saved.get("complete"):
+                saved=guide.fetch(name,version)
+                if saved.get("complete"):save_private(cache,saved)
+            return saved
+        if doc is None:doc=load(tag)
+        release=next((p for p in row["releases"] if p["tag"]==tag),{})
+        selection=local72.selection(row,release) if release else None
+        jobs=[] if self.demo or not release else local72.chosen_jobs(self.client.agent,row,release)
         if src and not self.demo and doc.get("complete") and "published" in doc:
             published=doc["published"]
-            with self.client.agent.lock:
-                matches=[j["command"] for j in self.client.agent.jobs.values() if j.get("state")=="done"
-                         and j["command"]["repo"]==name and j["command"]["tag"]==tag
-                         and j["command"]["release"]=="gh-"+str(doc.get("releaseId"))]
-            require(not doc.get("withdrawn") and any(published.get(c["file"])==[c["asset"],c["total"]]
+            matches=[j["command"] for j in jobs]
+            require(matches and not doc.get("withdrawn") and all(c["release"]=="gh-"+str(doc.get("releaseId"))
+                    and published.get(c["file"])==[c["asset"],c["total"]]
                     for c in matches),"unavailable")
-        names=guide.entries(src) if src else []
-        info=guide.analyze(doc,names)
+        names=list(proof) if isinstance(proof,dict) else guide.entries(src) if src else []
+        owned={}
+        installed=row.get("local")
+        if self.data.get("root"):
+            local_item=self.manager(loc)._load()["installed"].get(name,{})
+            owned=local_item.get("owned",{})
+            installed=local_item.get("version") or installed
+        intermediate=[] if self.demo else guide.intermediate_guides(row,tag,installed,load)
+        info=guide.analyze(doc,names,repo_type="mod",intermediate=intermediate,owned=owned,selection=selection)
+        info["sourceJobs"]=[j["id"] for j in jobs]
         suggested=info["method"]
         manual=opts["method"]
         custom=rules if rules is not None else loc.get("rules")
@@ -204,14 +219,18 @@ class Service:
         if custom and manual in ("auto","custom","multi"):
             method="multi" if len({r.get("destination") for r in custom if r.get("destination")})>1 else "custom"
         if suggested=="script" or info["scripts"]:method="script"
-        mappings=custom if custom and (rules is not None or method in ("multi","custom")) else guide.rules_for(names,method)
+        if custom and (rules is not None or method in ("multi","custom")):mappings=custom
+        elif manual=="auto" and info.get("proposedRules"):mappings=info["proposedRules"]
+        else:mappings=guide.rules_for(names,method,lua_confirmed=info.get("luaConfirmed",False))
         if rules is not None:
             method="multi" if len({r.get("destination") for r in rules if r.get("destination")})>1 else "custom"
         scripts=[]
         for rel in info["scripts"][:20]:
             path=az.safe_path(src/rel)
             az.stamp(path)
-            with path.open("rb") as stream:body=stream.read(131073)
+            body=b""
+            if path.suffix.casefold() in (".bat",".cmd",".ps1"):
+                with path.open("rb") as stream:body=stream.read(131073)
             old=loc.get("scripts",{}).get(rel)
             sha=windows.Agent.file_hash(path)
             scripts.append(dict(path=rel,changed=bool(old and old!=sha),sha=sha,
@@ -230,8 +249,12 @@ class Service:
             manager=self.manager(loc,mappings if rules is not None else None)
             info.update(manager.status(name))
             if method in COPY and not scripts and suggested!="script" and any(r.get("destination") for r in mappings):
-                plan=manager.plan(name,tag,src,mappings,proof=proof,guide=info["guideHash"],dependencies=info["dependencies"])
+                plan=manager.plan(name,tag,src,mappings,proof=proof,guide=info["guideHash"],
+                                  dependencies=info["dependencies"],keep_other=bool(info["update"].get("asiOnly")))
                 info["plan"]=plan
+                # La signature autorise une méthode réutilisable. Le comparatif local,
+                # lui, doit couvrir la version et les octets lus des deux côtés.
+                info["comparison"]=engine._hash([plan["signature"],plan["version"],plan["proof"],plan["files"]])
                 approval=loc.get("approval",{})
                 match=approval.get("signature")==plan["signature"] and approval.get("method")==method
                 if match:info.update(approvedMethod=method,approved=True)
@@ -246,9 +269,20 @@ class Service:
         if scripts:
             info.update(state="manual",reason="script",method="script")
             if any(s["changed"] for s in scripts):info.update(state="changed",reason="changed")
+        decision=info["update"]
+        if decision["blockCopy"]:
+            info.update(approvedMethod=None,approved=False)
+            if decision["kind"]=="clean":
+                info.update(state="reinstall",reason="reinstall")
+                info["reinstall"]=guide.reinstall_plan(info,info.get("plan") or {},owned)
+                if info.get("plan"):info["reinstall"].update(manager.reinstall_plan(info["plan"],info))
+            elif not scripts and info["state"]!="conflict":
+                info.update(state="manual",reason="instructions")
         if rules is None:
             if scripts and not any(s["changed"] for s in scripts):loc["scripts"]={s["path"]:s["sha"] for s in scripts}
-            if info["state"] in ("changed","manual"):loc.pop("approval",None)
+            if info["state"] in ("changed","manual","reinstall","conflict") or info["plan"].get("adoption"):
+                loc.pop("approval",None)
+                info.update(approvedMethod=None,approved=False)
             self.views[rid]=info
         return info
 
@@ -315,6 +349,9 @@ class Service:
             record["state"]="update"
         record.setdefault("history",local.get("history",[]))
         record.setdefault("rules",local.get("rules",[]))
+        if row.get("repoType")!="mod":
+            record={**(row.get("installState") or {})}
+            if local.get("external"):record.update(external=local["external"])
         return record
 
     def process(self,snapshot,row,op,request=None,automatic=False,**params):
@@ -323,6 +360,15 @@ class Service:
         opts=options(snapshot,row)
         if op=="view":return self.summary(row)
         self.trusted(row)
+        if op.startswith("external-"):
+            require(not (request or automatic) and row.get("repoType") in ("extension","windows","tools","other"))
+            return self.external_action(row,op,params)
+        require(row.get("repoType")=="mod")
+        if op=="cancel":
+            require(not (request or automatic or loc.get("transaction")))
+            loc.pop("deferred",None)
+            self.save()
+            return self.report(row,dict(state="manual",reason="manual",tag=row.get("downloaded")))
         if op=="open":
             src,_,_=self.source(row,row.get("downloaded") or row.get("tag"))
             require(src,"missing")
@@ -374,6 +420,18 @@ class Service:
             loc.pop("deferred",None)
             self.views[rid]=view
             return self.report(row,view)
+        if op=="reinstall":
+            require(not (request or automatic) and params.get("consent"))
+            view=self.describe(row,opts,refresh=True)
+            consent=view.get("reinstall") or {}
+            require(consent.get("eligible") and consent.get("consent")==params["consent"],"changed")
+            loc.pop("approval",None)
+            loc.pop("deferred",None)
+            loc["transaction"]=dict(tag=view["tag"],signature=params["consent"])
+            self.save()
+            result=self.manager(loc).reinstall(view["plan"],view,approved=params["consent"])
+            loc.pop("transaction",None)
+            return self.report(row,dict(result,tag=view["tag"],state="verified",reason="verified",approvedMethod=None))
         require(op in ("approve","analyze","install"))
         if op=="install" and (request or params.get("deferred")) and loc.get("result",{}).get("state")=="game":
             # Une attente prolongée ne doit déclencher ni appels répétés à
@@ -385,8 +443,10 @@ class Service:
         view=self.describe(row,opts,refresh=op in ("analyze","install") or automatic or bool(request))
         plan=view["plan"]
         if op=="analyze":return self.report(row,view,request)
-        if (request or automatic) and view["state"] in ("changed","conflict","manual"):
+        if (request or automatic) and view["state"] in ("changed","conflict","manual","reinstall"):
             return self.report(row,view,request)
+        require(not view["update"]["blockCopy"] and not plan.get("adoption"),"manual")
+        if request or automatic:require(not view["update"]["blockAuto"],"manual")
         require(plan and view["method"] in COPY and not view["scripts"] and not plan["scripts"],"manual")
         require(not plan["conflicts"],"conflict")
         signature=plan["signature"]
@@ -399,14 +459,16 @@ class Service:
                 require(opts.get("autoInstall") is True and opts.get("autoDownload") is True)
                 eligible=[p for p in row["releases"] if not p.get("withdrawn") and (not p.get("prerelease",p.get("beta")) or opts.get("allowBeta"))]
                 require(eligible and max(eligible,key=lambda p:p.get("at") or 0)["id"]==release["id"],"unavailable")
-                require(view["confidence"]=="high" and view["method"] in guide.DEST and not plan["changes"],"manual")
+                require(view["confidence"]=="high" and view["method"] in COPY and not plan["changes"],"manual")
         else:
             require(params.get("signature")==signature,"changed")
-            # L’autorisation durable vise une méthode. Le clic sur un comparatif
-            # porte, lui, sur une version précise et les octets présentés.
+            # Une revue d’arrière-plan peut avoir renouvelé self.views depuis
+            # l’ouverture de la fiche. Seul le clic porte la preuve présentée.
+            if op=="install":
+                require(params.get("comparison")==view["comparison"],"changed")
             if params.get("deferred"):
                 require(params["deferred"]==plan["proof"],"changed")
-            elif previous:
+            elif op=="approve" and previous:
                 require(previous["proof"]==plan["proof"] and previous["version"]==view["tag"],"changed")
         if op=="approve":
             loc["approval"]={"method":view["method"],"signature":signature}
@@ -422,6 +484,7 @@ class Service:
             fresh=self.client.load()
             latest=next((r for r in fresh["repos"] if r["id"]==rid),None)
             require(latest and latest["active"] and latest.get("downloaded")==view["tag"],"unavailable")
+            require(latest.get("repoType")=="mod" and latest.get("assetPolicy")==row.get("assetPolicy"),"changed")
             require(options(fresh,latest)==opts and latest.get("releases")==row.get("releases"),"changed")
             if request:require(any(c["id"]==request and c["target"]==rid and c.get("method")==view["method"]
                                    for c in fresh.get("installRequests",[])))
@@ -438,13 +501,18 @@ class Service:
             if err.code!="game" or not opts["deferGame"]:
                 loc.pop("transaction",None)
                 raise
-            if not request:loc["deferred"]=dict(tag=view["tag"],signature=signature,automatic=automatic,proof=plan["proof"])
+            if not request:loc["deferred"]=dict(tag=view["tag"],signature=signature,automatic=automatic,
+                                                proof=plan["proof"],comparison=view["comparison"])
             if not self.demo:self.client.recheck.set()
             view.update(state="game",reason="game")
         else:
             loc["allowed"]=sorted(set(loc.get("allowed",[]))|{r["destination"] for r in view["rules"] if r.get("destination")})
             loc.pop("deferred",None)
             view.update(result)
+            if result["verified"] and not self.demo:
+                agent=self.client.agent
+                with agent.lock:
+                    cleanup72.receipt(self,row,[agent.jobs[i] for i in view["sourceJobs"] if i in agent.jobs],result["version"])
             view.update(state="verified" if result["verified"] else "manual",
                         reason="verified" if result["verified"] else "config",progress=100,plan={})
         loc.pop("transaction",None)
@@ -454,6 +522,13 @@ class Service:
         with self.lock:
             snapshot=self.client.load()
             rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
+            if op=="scan":return self.scan_mods(rows,params.get("full") is True)
+            if op=="adopt":return self.adopt_mods(rows,params["ids"])
+            if op=="cleanup-list":return {"jobs":self.cleanup_list(snapshot)}
+            if op in ("pin","unpin","snooze"):
+                require(not self.demo)
+                cleanup72.control(self,op,params["jid"])
+                return {"jobs":self.cleanup_list(snapshot)}
             if op=="game":
                 require(not self.demo)
                 if params.get("path"):
@@ -479,7 +554,7 @@ class Service:
             if op=="view" and not rid:
                 if self.demo:
                     for key,row in list(rows.items())[:5]:
-                        if key not in self.views:
+                        if row.get("repoType")=="mod" and key not in self.views:
                             try:self.describe(row,options(snapshot,row))
                             except (OSError,ValueError,KeyError):pass
                 root=self.data.get("root","")
@@ -488,7 +563,7 @@ class Service:
             require(rid in rows,"unavailable")
             try:return self.process(snapshot,rows[rid],op,**params)
             except (ValueError,OSError) as exc:
-                if op in ("install","restore","verify"):self.failure(rows[rid],exc)
+                if op in ("install","restore","verify","reinstall"):self.failure(rows[rid],exc)
                 raise
 
     def failure(self,row,exc,request=None):
@@ -505,11 +580,22 @@ class Service:
                 jobs={i:deepcopy(j["command"]) for i,j in agent.jobs.items()
                       if j["state"]=="done" and not j.get("recycled") and i not in self.seen and j.get("verified")}
             if not (jobs or getattr(agent,"install_requests",[]) or any(
-                    x.get("transaction") or x.get("deferred") or x.get("allowed") for x in self.local.values())):return
+                    x.get("transaction") or x.get("deferred") or x.get("allowed") or x.get("approval")
+                    for x in self.local.values())):return
             snapshot=self.client.load()
             rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
+            for rid,loc in self.local.items():
+                if rid not in rows:
+                    loc.pop("approval",None)
+                    loc.pop("deferred",None)
+                    self.views.pop(rid,None)
             for rid,row in rows.items():
                 loc=self.local.setdefault(rid,{})
+                if row.get("repoType")!="mod":
+                    loc.pop("approval",None)
+                    loc.pop("deferred",None)
+                    self.views.pop(rid,None)
+                    continue
                 if loc.get("transaction") or loc.get("allowed"):
                     try:
                         status=self.manager(loc).verify(row["repo"].lower())
@@ -523,7 +609,8 @@ class Service:
                     if row.get("downloaded")!=pending["tag"]:
                         loc.pop("deferred",None)
                         continue
-                    try:self.process(snapshot,row,"install",signature=pending["signature"],automatic=pending["automatic"],deferred=pending["proof"])
+                    try:self.process(snapshot,row,"install",signature=pending["signature"],automatic=pending["automatic"],
+                                     deferred=pending["proof"],comparison=pending.get("comparison"))
                     except (ValueError,OSError) as exc:
                         loc.pop("deferred",None)
                         self.failure(row,exc)
@@ -543,7 +630,7 @@ class Service:
                 self.save()
             for jid,cmd in jobs.items():
                 row=next((r for r in rows.values() if r["repo"].lower()==cmd["repo"]),None)
-                if row and row.get("downloaded")==cmd["tag"] and (cmd.get("auto72") or row.get("install72") or
+                if row and row.get("repoType")=="mod" and row.get("downloaded")==cmd["tag"] and (cmd.get("auto72") or row.get("install72") or
                         snapshot.get("prefs",{}).get("install72") or self.local[row["id"]].get("approval")):
                     try:
                         auto=bool(cmd.get("auto72") and options(snapshot,row).get("autoInstall"))

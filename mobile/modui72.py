@@ -10,10 +10,11 @@ from shiboken6 import isValid
 from art65 import (Card, ComboBox, DIM, INK, COLORS, NumberField, badge, button,
                    line, text)
 from desktop65 import cell_control, fill, scroll, size_text, table
+from operations72 import Operations,type_name
 
 
 METHODS={
-    "auto":"Automatique — Analyse du guide GitHub",
+    "auto":"Automatique — Analyse intelligente",
     "mods":"mods\\", "plugins":"bin\\plugins\\", "scripts":"bin\\scripts\\",
     "custom":"Dossier personnalisé", "multi":"Plusieurs destinations",
     "script":"Installation assistée par script", "download":"Téléchargement uniquement",
@@ -30,9 +31,12 @@ OPTIONS={
     "deleteZip":("Supprimer le ZIP après extraction",True),
     "keepOld":("Conserver les anciennes versions",True),
     "notify":("Notifier après l’installation",True),
+    "finalOnly":("Une seule confirmation finale",True),
     "deferGame":("Attendre la fermeture du jeu",True),
 }
 STATES={
+    "reinstall":"Réinstallation requise","probable":"À confirmer","partial":"Installation partielle",
+    "ambiguous":"Version ambiguë","unknown":"Inconnue",
     "none":"Non installé","downloaded":"Téléchargé","extracted":"Extrait",
     "ready":"Prêt à installer","pending":"En attente","game":"Jeu ouvert",
     "manual":"Installation manuelle","verified":"Installé et vérifié","declared":"Installé manuellement",
@@ -40,7 +44,7 @@ STATES={
     "changed":"Méthode modifiée","restored":"Version restaurée","installing":"Installation en cours",
 }
 CONFIDENCE={"high":"Élevée","medium":"Moyenne","low":"Faible"}
-ACTIONS={"copy":"Ajouter","replace":"Remplacer","keep":"Préserver","same":"Identique",
+ACTIONS={"copy":"Ajouter","replace":"Remplacer","keep":"Préserver","same":"Identique","adopt":"Adopter",
          "remove":"Retirer","conflict":"Conflit"}
 ERRORS={
     "root":"Associe d’abord une racine d’installation valide dans les paramètres.",
@@ -153,7 +157,7 @@ def confirm(win,title,body,label,fn):
     box.open()
 
 
-class Installations:
+class Installations(Operations):
     def __init__(self,win):
         self.win=win
         self.local={}
@@ -214,6 +218,7 @@ class Installations:
         self.filter.setAccessibleName("Filtrer les installations")
         self.filter.setSizeAdjustPolicy(ComboBox.AdjustToContents)
         h.addWidget(self.filter)
+        h.addWidget(win.toolbar_button(1030,"Analyser mon installation",self.scan_dialog,"find"))
         h.addWidget(win.toolbar_button(735,"Recommandations",self.review,"repos"))
         h.addWidget(win.toolbar_button(880,"Paramètres",lambda:win.settings(2),"settings"))
         win.canvas.addWidget(bar)
@@ -260,7 +265,9 @@ class Installations:
         t=self.list
         selection=t.selectionModel().selectedRows()
         self.selected=t.item(selection[0].row(),0).data(Qt.UserRole) if selection else None
-        for b in self.actions:b.setEnabled(bool(self.selected))
+        mod=any(r["id"]==self.selected and r.get("repoType")=="mod" for r in self.repos())
+        for b in self.actions[:-1]:b.setEnabled(mod)
+        self.actions[-1].setEnabled(bool(self.selected))
 
     def open_selected(self,op="view"):
         if self.selected:self.show(self.selected,op)
@@ -296,7 +303,8 @@ class Installations:
             i=t.rowCount()
             current=self.options(r)["method"]
             state,color=status(s)
-            fill(t,i,[r["name"],s.get("version") or r.get("local") or "—",r["summary"].get("tag") or "—",method(current),state])
+            label=method(current) if r.get("repoType")=="mod" else type_name(r)
+            fill(t,i,[r["name"],s.get("version") or r.get("local") or "—",r["summary"].get("tag") or "—",label,state])
             t.item(i,0).setData(Qt.UserRole,r["id"])
             t.item(i,0).setToolTip(r["repo"])
             t.item(i,4).setText("")
@@ -315,6 +323,7 @@ class Installations:
     def options(self,r=None):
         opts={k:default for k,(_,default) in OPTIONS.items()}
         opts["method"]="auto"
+        opts["cleanupHours"]=48
         prefs=self.win.data.get("prefs",{})
         opts["deleteZip"]=not prefs.get("keepZip")
         opts.update(prefs.get("install72") or {})
@@ -351,7 +360,8 @@ class Installations:
         self.fit_settings()
         items.addWidget(wrapper)
         card=Card()
-        card.col.addWidget(text("Dossier racine des installations",15,INK,True))
+        card.col.addWidget(text("Dossier racine LMB",15,INK,True))
+        card.col.addWidget(button("Analyser mon installation",self.scan_dialog,"find"))
         root=self.local.get("root") or "Aucun dossier associé"
         card.col.addWidget(text(root,14,win.accent,elide=True))
         card.col.addWidget(text("Les chemins restent sur ce PC. Changer de racine oblige à vérifier à nouveau les destinations et ne déplace aucun fichier.",13,DIM,wrap=True))
@@ -425,7 +435,9 @@ class Installations:
             combo=ComboBox()
             combo.setAccessibleName(label)
             if r:
-                global_label=method(defaults[key]) if key=="method" else "Oui" if defaults[key] else "Non"
+                if key=="method":global_label=method(defaults[key])
+                elif key=="cleanupHours":global_label=f"{defaults[key]} h" if defaults[key] else "Jamais"
+                else:global_label="Oui" if defaults[key] else "Non"
                 combo.addItem("Par défaut · "+global_label,None)
             for value,caption in choices:combo.addItem(caption,value)
             original=raw.get(key) if r else defaults[key]
@@ -440,15 +452,29 @@ class Installations:
                 h.addWidget(combo)
                 v.addWidget(row)
             return combo
-        selection=add("method","Méthode d’installation",METHODS.items())
-        v.addWidget(text("Les scripts restent manuels. Les copies automatiques exigent un plan validé sur ce PC pour chaque dépôt. Pour une destination personnalisée, définis d’abord les règles de copie sur la fiche.",13,DIM,wrap=True))
+        mod=not r or r.get("repoType")=="mod"
+        selection=add("method","Méthode d’installation",METHODS.items()) if mod else None
+        if mod:v.addWidget(text("Les scripts restent manuels. Les copies automatiques exigent un plan validé sur ce PC pour chaque dépôt. Pour une destination personnalisée, définis d’abord les règles de copie sur la fiche.",13,DIM,wrap=True))
         for key,(title,_) in OPTIONS.items():
+            if not mod and key not in ("autoDownload","allowBeta","openFolder","deleteZip","keepOld","notify"):continue
             add(key,title,[(True,"Oui"),(False,"Stables uniquement" if key=="allowBeta" else "Non")])
             if key=="preserveConfig":
                 v.addWidget(text("Tes réglages ne sont jamais remplacés sans validation. Si tu désactives la conservation, toute différence impose une comparaison manuelle.",12,DIM,wrap=True))
             if key=="backup":
                 v.addWidget(text("Même sans sauvegarde étendue, le dernier point de secours est conservé.",12,DIM,wrap=True))
-        automatic=fields["autoInstall"][0]
+        if mod:
+            hours=[(24,"24 heures"),(48,"48 heures"),(168,"7 jours"),(0,"Jamais")]
+            if raw.get("cleanupHours") and raw["cleanupHours"] not in (24,48,168):
+                hours.append((raw["cleanupHours"],f"{raw['cleanupHours']} h"))
+            delay=add("cleanupHours","Nettoyage des sources temporaires",hours)
+            def custom():
+                from PySide6.QtWidgets import QInputDialog
+                n,ok=QInputDialog.getInt(box,"Conservation","Durée en heures",delay.currentData() or 48,1,8760)
+                if ok:
+                    if delay.findData(n)<0:delay.addItem(f"{n} h",n)
+                    delay.setCurrentIndex(delay.findData(n))
+            v.addWidget(button("Durée personnalisée",custom,"time","quiet"))
+        automatic=fields["autoInstall"][0] if mod else None
         def restrict():
             mode=selection.currentData() or defaults["method"]
             approved=(record or {}).get("approvedMethod")
@@ -461,12 +487,13 @@ class Installations:
                 automatic.setCurrentIndex(automatic.count()-1)
             automatic.model().item(1 if r else 0).setEnabled(allowed)
             automatic.setToolTip("" if allowed else "Valide d’abord une méthode de copie simple sur ce PC.")
-        for special in ("custom","multi"):
+        for special in ("custom","multi") if mod else ():
             index=selection.findData(special)
             if not r or (record or {}).get("approvedMethod")!=special:
                 selection.model().item(index).setEnabled(False)
-        selection.currentIndexChanged.connect(restrict)
-        restrict()
+        if selection:
+            selection.currentIndexChanged.connect(restrict)
+            restrict()
         def save():
             changes=[]
             for key,(combo,original) in fields.items():
@@ -490,7 +517,7 @@ class Installations:
         h.addWidget(badge(title,color))
         card.col.addWidget(row)
         row,h=line(True)
-        h.addWidget(text(method(self.options(r)["method"]),13,DIM,elide=True),1)
+        h.addWidget(text(method(self.options(r)["method"]) if r.get("repoType")=="mod" else type_name(r),13,DIM,elide=True),1)
         b=button("Configurer",lambda:self.show(r["id"]),"settings")
         b.setEnabled(r["active"])
         h.addWidget(b)
@@ -508,6 +535,7 @@ class Installations:
         self.request(op,rid,display,owner=self.win)
 
     def facts(self,r,record):
+        if r.get("repoType")!="mod":return self.external_view(r,record)
         win=self.win
         rid=r["id"]
         recycled=win.recycled_download(rid)
@@ -537,6 +565,27 @@ class Installations:
             card.col.addWidget(text("Destination   ·   "+str(destination),13,INK,elide=True))
         card.col.addWidget(text(record.get("explanation") or "Analyse le guide et vérifie les fichiers téléchargés pour établir une recommandation.",13,wrap=True))
         sections=[]
+        decision=record.get("update") or {}
+        if decision:
+            card.col.addWidget(text(decision["label"],14,win.accent,True,wrap=True))
+            sections.extend((e["tag"]+"   ·   "+e["source"]+"\n"+e["excerpt"]) for e in decision["evidence"])
+        if record.get("reinstall"):
+            reinstall=record["reinstall"]
+            detail=[]
+            for key,caption in (("backup","Sauvegarder"),("remove","Retirer"),("replace","Remplacer"),
+                                ("add","Ajouter"),("keep","Conserver"),("configs","Réglages"),
+                                ("dependencies","Dépendances"),("progress","Progression")):
+                if reinstall.get(key):detail.extend([caption,*map(str,reinstall[key])])
+            if reinstall.get("reason"):detail.append(reinstall["reason"])
+            def examine():
+                body="\n".join(detail)
+                if reinstall.get("eligible"):
+                    confirm(win,"Sauvegarder et réinstaller cette version ?",body,"Réinstaller",
+                            lambda:run("reinstall",consent=reinstall["consent"]))
+                else:self.read("Réinstallation manuelle",body or "Consulte les instructions du guide.")
+            card.col.addWidget(button("Plan de réinstallation",examine,"shield"))
+        if plan.get("adoption"):card.col.addWidget(button("Adopter cette installation",self.scan_dialog,"find"))
+        if record.get("state")=="game":card.col.addWidget(button("Annuler l’attente",lambda:run("cancel"),"close"))
         for key,label in (("warnings","Avertissements"),("dependencies","Dépendances"),("steps","Extraits des instructions")):
             if record.get(key):sections.append(label+"\n"+"\n".join(record[key]))
         if sections:
@@ -551,7 +600,7 @@ class Installations:
         toolbar(card.col,button("Relancer l’analyse",lambda:run("analyze"),"find"),guide)
         if record.get("approvedMethod") and record.get("state")!="changed":
             toolbar(card.col,button("Retirer l’autorisation locale",lambda:confirm(win,"Retirer l’autorisation ?",r["name"]+"\nLes prochaines installations nécessiteront une validation.","Retirer",lambda:run("revoke")),"shield"))
-        elif record.get("method"):
+        elif record.get("method") and not decision.get("blockCopy") and not plan.get("adoption"):
             approval_label="Valider les règles" if record.get("recommendation",record["method"])!=record["method"] else "Accepter la suggestion"
             approve=button(approval_label,lambda:self.compare(r,record,box,approve=True),"check")
             approve.setEnabled(bool(plan.get("signature") and not (plan.get("conflicts") or record.get("scripts") or plan.get("scripts"))))
@@ -668,10 +717,15 @@ class Installations:
     def compare(self,r,record,parent,*,approve=False,preview=False):
         win=self.win
         plan=record.get("plan") or {}
+        signature,comparison=plan.get("signature"),record.get("comparison")
         box,v=win.dialog("Comparatif avant installation",845)
         title=f"{r['name']}   ·   {record.get('version') or r.get('local') or '—'}  →  {record.get('tag') or r['summary'].get('tag') or '—'}"
         v.addWidget(text(title,15,win.accent,True,elide=True))
         files=plan.get("files") or []
+        from collections import Counter
+        counts=Counter(f["action"] for f in files)
+        v.addWidget(text("    ·    ".join(f"{ACTIONS[k]}  {counts[k]}" for k in ("copy","replace","same","keep","conflict")),
+                         13,win.accent,True,wrap=True))
         v.addWidget(text(counted(len(files),"fichier")+f"   ·   {volume(plan.get('bytes'))}   ·   chemins relatifs à la racine du PC",13,DIM,wrap=True))
         t=columns(["Source","Destination","Action"])
         t.horizontalHeader().setSectionResizeMode(2,QHeaderView.Fixed)
@@ -707,12 +761,14 @@ class Installations:
             def execute():
                 box.accept()
                 if isValid(parent):parent.accept()
-                self.request(operation,r["id"],lambda _:self.show(r["id"]),signature=plan["signature"])
+                params={} if approve else {"comparison":comparison}
+                self.request(operation,r["id"],lambda _:self.show(r["id"]),signature=signature,**params)
             message=("Cette méthode sera autorisée sur ce PC. Aucune copie immédiate." if approve else
                      "Les fichiers du plan validé seront appliqués sur ce PC.")
             confirm(win,"Valider cette méthode ?" if approve else "Confirmer l’installation ?",title+"\n\n"+message,
                     "Autoriser" if approve else "Installer",execute)
-        allowed=(not preview and plan.get("signature")
+        allowed=(not preview and signature and (approve or comparison)
+                 and not plan.get("adoption") and not (record.get("update") or {}).get("blockCopy")
                  and (approve or record.get("approved") or plan.get("ready") and record.get("state")!="changed")
                  and not plan.get("conflicts")
                  and not (record.get("scripts") or plan.get("scripts")))

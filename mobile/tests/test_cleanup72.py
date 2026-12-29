@@ -22,10 +22,10 @@ class Cleanup(unittest.TestCase):
         self.agent.install_capable72=True
         self.addCleanup(self.agent.db.close)
         self.now=2*clean.DELAY
-        self.row={"repo":"demo/orbite","id":"r","active":True}
+        self.row={"repo":"demo/orbite","id":"r","active":True,"repoType":"mod"}
         self.snap=dict(repos=[self.row],installRequests=[],commands=[])
         self.client=SimpleNamespace(agent=self.agent,load=lambda:self.snap)
-        self.s=SimpleNamespace(client=self.client,home=self.agent.root/"installs72",data={},local={},
+        self.s=SimpleNamespace(client=self.client,home=self.agent.root/"installs72",data={"root":str(self.home/"jeu")},local={"r":{}},
                                demo=False,lock=self.agent.lock)
         self.bin=self.home/"corbeille-de-test"
         def move(path):
@@ -49,6 +49,7 @@ class Cleanup(unittest.TestCase):
         with self.agent.db:self.agent.db.execute("INSERT INTO operations VALUES(?,1,?)",(ident,json.dumps(j)))
         proof={"proof":windows.archive.fingerprint(base)} if archive else {"fileHash":self.agent.file_hash(target)}
         self.agent.update(j,state="done",verified=True,completedAt=self.now-age,extracted=archive,**proof)
+        clean.receipt(self.s,self.row,[j],"v1")
         return j,base
 
     def run_sweep(self):return clean.sweep(self.s,self.snap,self.now)
@@ -78,6 +79,29 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(self.run_sweep(),1)
         self.assertTrue(first["recycled"] and second["recycled"])
         self.assertEqual(self.trash.call_count,1)
+
+    def test_same_version_downloaded_after_recycling_has_its_own_controls(self):
+        from local72 import LocalActions
+        self.s.cleanup_list=lambda snapshot:LocalActions.cleanup_list(self.s,snapshot)
+        first,path=self.create()
+        second,_=self.create("reglages.ini")
+        self.assertEqual(self.run_sweep(),1)
+        self.now+=1000
+        fresh,new_path=self.create(age=1)
+        self.assertEqual(new_path,path)
+        groups=self.s.cleanup_list(self.snap)
+        self.assertEqual(len(groups),2)
+        current=next(g for g in groups if not g["recycled"])
+        past=next(g for g in groups if g["recycled"])
+        self.assertCountEqual(past["ids"],[first["id"],second["id"]])
+        self.assertEqual(current["ids"],[fresh["id"]])
+        clean.synchronize(self.s,self.snap)
+        self.assertEqual(fresh["cleanupAt"],fresh["completedAt"]+clean.DELAY)
+        clean.control(self.s,"pin",current["id"])
+        self.now+=clean.DELAY
+        self.assertFalse(self.run_sweep())
+        self.assertTrue(new_path.exists())
+        self.trash.assert_called_once()
 
     def test_archive_intact_only(self):
         job,folder=self.create("exemple.zip",archive=True)
@@ -127,9 +151,9 @@ class Cleanup(unittest.TestCase):
             self.row["installState"]=dict(state=stage,tag="v1")
             self.assertFalse(self.run_sweep())
         self.row["installState"]=dict(state="verified",tag="v1")
-        self.s.local["r"]={"deferred":{"tag":"v1"}}
+        self.s.local["r"]["deferred"]={"tag":"v1"}
         self.assertFalse(self.run_sweep())
-        self.s.local.clear()
+        self.s.local["r"].pop("deferred")
         self.assertEqual(self.run_sweep(),1)
 
     def test_no_permanent_fallback(self):
@@ -170,3 +194,59 @@ class Cleanup(unittest.TestCase):
         with patch.object(clean.time,"time",return_value=(job["completedAt"]+clean.DELAY)/1000):
             clean.review(self.s)
         self.assertTrue(job["recycled"])
+
+    def test_external_reference_without_local_receipt_is_not_disposable(self):
+        j,folder=self.create()
+        self.s.local["r"].clear()
+        (self.home/"application.txt").write_text(str(folder))
+        self.assertEqual(self.run_sweep(),0)
+        self.trash.assert_not_called()
+
+    def test_permanent_and_non_mod_destinations(self):
+        j,folder=self.create()
+        for kind in ("extension","other","windows","tools","watch","unknown",None):
+            self.row["repoType"]=kind
+            self.assertFalse(self.run_sweep())
+        self.row["repoType"]="mod"
+        self.s.local["external"]={"protectedPaths":[str(folder)]}
+        self.assertFalse(self.run_sweep())
+        self.trash.assert_not_called()
+
+    def test_individual_delay_and_pin(self):
+        j,folder=self.create(age=86400000)
+        self.snap["prefs"]={"install72":{"cleanupHours":168}}
+        self.assertFalse(self.run_sweep())
+        self.row["install72"]={"cleanupHours":0}
+        self.assertFalse(self.run_sweep())
+        self.row["install72"]["cleanupHours"]=24
+        clean.control(self.s,"pin",j["id"])
+        self.assertFalse(self.run_sweep())
+        clean.control(self.s,"unpin",j["id"])
+        with patch.object(clean.time,"time",return_value=self.now/1000):
+            clean.control(self.s,"snooze",j["id"])
+        self.assertFalse(self.run_sweep())
+        self.now+=86400000
+        self.assertTrue(self.run_sweep())
+        self.assertIn("recycledAt72",j)
+
+    def test_mobile_delay_idempotent_after_reconnect_then_keep(self):
+        from local72 import LocalActions
+        self.s.cleanup_list=lambda snapshot:LocalActions.cleanup_list(self.s,snapshot)
+        j,folder=self.create(age=1000)
+        k,_=self.create(name="second.dll",age=1000)
+        clean.synchronize(self.s,self.snap)
+        at=j["completedAt"]+clean.DELAY
+        self.assertEqual(k["cleanupAt"],at)
+        self.agent.retention_requests=[dict(id="a",target=k["id"],value="delay")]
+        with patch.object(clean.time,"time",return_value=self.now/1000):
+            clean.review(self.s)
+            self.agent.retention_ack=set()
+            clean.review(self.s)
+        self.assertEqual(j["cleanupAt"],at+86400000)
+        self.assertEqual(k["cleanupAt"],j["cleanupAt"])
+        self.assertEqual(self.agent.retention_ack,{"a"})
+        self.agent.retention_requests=[dict(id="b",target=k["id"],value="keep")]
+        clean.review(self.s)
+        self.assertEqual((j["cleanupAt"],k["cleanupAt"]),(0,0))
+        self.assertTrue(folder.exists())
+        self.trash.assert_not_called()

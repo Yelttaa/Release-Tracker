@@ -38,6 +38,7 @@ export function initial(now) {
     const slug = name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
     const before = local && local!==tag ? local : ['v2.3.1','v1.7.2','v3.1.8','v4.0.1','v1.0.0-beta.1'][i]
     return {id,name,local,tag,art,owner:'studio-demo',slug,active:true,star:i!==14,
+      repoType:['mod','mod','mod','mod','unknown','extension','windows','tools','other','watch'][i]||'unknown',repoTypeManual:false,
       releases:[{id:'p'+i,tag,at:now-age*60000,beta:tag.includes('beta'),size,
         original:original[i],file:size ? slug+'-'+tag+'.zip' : null,notes:changes[i]||[],read:i>2},
         ...(before?[{id:'h'+i,tag:before,at:now-(age+9200)*60000,read:true,notes:[],beta:before.includes('beta')}]:[])]}
@@ -46,11 +47,13 @@ export function initial(now) {
   repos[1].installState={state:'manual',tag:repos[1].tag,method:'script',reason:'script',confidence:'high'}
   repos[2].installState={state:'ready',tag:repos[2].tag,method:'mods',approvedMethod:'mods',reason:'archive',confidence:'medium'}
   repos[3].installState={state:'conflict',tag:repos[3].tag,method:'mods',reason:'modified',conflicts:2}
+  const variants=['chrome','firefox','edge'].map((browser,i)=>({asset:i+505,file:'rivage-'+browser+'.zip',size:22.8}))
+  Object.assign(repos[5].releases[0],variants[0],{archives:variants})
   return {repos, pc:true, last:now-5*60000, next:now+25*60000,
     activity:[{text:'Vérification terminée',at:now-5*60000,icon:'check'},
       {text:'Orbite v2.4.0 disponible',at:now-8*60000,icon:'box'},
       {text:'Onde v3.2.0 extrait sur le PC',at:now-55*60000,icon:'download'}],
     prefs:{alerts:true,quiet:false,start:'22:00',end:'07:00',sync:true,color:'menthe'},
-    jobs:[{id:'t0',release:'p2',extracted:true,removed:true,verified:true,state:'done',percent:100,at:now-55*60000}],
+    jobs:[{id:'t0',release:'p2',extracted:true,removed:true,verified:true,state:'done',percent:100,at:now-55*60000,cleanupAt:now+47*3600000}],
     commands:[],reminders:[],checked:0,notices:[]}
 }

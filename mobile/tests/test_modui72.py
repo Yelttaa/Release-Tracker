@@ -11,13 +11,13 @@ class Service:
 
     def __init__(self):
         self.calls=[]
-        self.repo=dict(id="demo",repo="exemple/Orbite",name="Orbite",star=True,active=True,
+        self.repo=dict(id="demo",repo="exemple/Orbite",name="Orbite",repoType="mod",star=True,active=True,
                        summary=dict(tag="v2.0",stable="v2.0",update=True,status="Mise à jour disponible"),
                        releases=[],local="v1.0",downloaded="v2.0",approved=True)
         self.plan=dict(signature="plan-1",ready=True,bytes=2024,files=[
             dict(source="orbite.asi",destination="bin/plugins/orbite.asi",action="replace"),
             dict(source="reglages.ini",destination="bin/plugins/reglages.ini",action="keep")])
-        self.record=dict(state="update",confidence="high",method="plugins",tag="v2.0",source="INSTALL.md",
+        self.record=dict(state="update",confidence="high",method="plugins",tag="v2.0",source="INSTALL.md",comparison="comparison-1",
                          guide="<img src='local'>",explanation="Le guide indique le dossier des extensions.",
                          destination="bin/plugins",plan=self.plan,version="v1.0",backups=1,previous="v0.9",
                          bytes=2024,backupBytes=1536,rules=[dict(source=".",destination="bin/plugins")])
@@ -296,7 +296,7 @@ class InstallationUI(unittest.TestCase):
         self.click("Mettre à jour")
         self.assertFalse(any(c[0]=="install" for c in self.service.calls))
         self.click("Installer")
-        self.assertIn(("install","demo",dict(signature="plan-1")),self.service.calls)
+        self.assertIn(("install","demo",dict(signature="plan-1",comparison="comparison-1")),self.service.calls)
         self.click("Restaurer la version précédente")
         self.assertFalse(any(c[0]=="restore" for c in self.service.calls))
         self.click("Restaurer")

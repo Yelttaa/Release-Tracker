@@ -1,0 +1,150 @@
+// Plan de lecture de la publication. Aucune sortie de ce module ne sert de
+// règle d'installation, d'URL à contacter ou de commande pour le client.
+export function kindFor(raw,options={}){
+  if(!raw?.trim()||options.mode==='original')return 'original'
+  if(options.mode==='full'||options.mode==='summary')return options.mode
+  const size=Array.from(raw).length
+  const limit=(v,d)=>Number.isSafeInteger(v)&&v>0?v:d
+  const end=limit(options.summaryAt,5000)
+  return size>end?'summary':size<Math.min(end,limit(options.simpleAt,1500))?'full':'simple'
+}
+
+const labels={
+  'Nouveautés':'🆕 Nouveautés','Améliorations':'🔧 Améliorations',
+  'Corrections':'🐛 Corrections de bugs','Performances':'⚡ Performances',
+  'Compatibilité':'🎮 Compatibilité','Installation':'📦 Installation et mise à jour',
+  'Avertissements':'⚠️ Avertissements importants','Problèmes connus':'🚧 Problèmes connus'
+}
+export function displayLabel(category,kind){
+  return kind==='full'?category:labels[category]
+}
+
+const headings=[
+  ['Problèmes connus',/^(?:known (?:issues?|bugs?|limitations?|problems?)|problèmes? connus?|limitations? connues?)$/i],
+  ['Installation',/^(?:how to install|install(?:ation)?(?: instructions?)?|update instructions?|updating\??|mise à jour|installation et mise à jour|upgrade|reinstallation|prerequisites?|requirements?|dependencies|prérequis|dépendances?)$/i],
+  ['Avertissements',/^(?:warnings?|breaking changes?|important(?: notes?)?|caution|attention|avertissements?(?: importants?)?)$/i],
+  ['Compatibilité',/^(?:compatibility|compatibilité|supported versions?)$/i],
+  ['Performances',/^(?:performances?(?: improvements?)?|optimi[sz]ations?)$/i],
+  ['Nouveautés',/^(?:new(?: features?)?|added|features?|nouveautés?|ajouts?)$/i],
+  ['Corrections',/^(?:fixed|fixes|bug ?fixes|corrections?(?: de bugs?)?)$/i],
+  ['Améliorations',/^(?:updated|changes|changelog|what.s (?:changed|new)|improvements|améliorations?)$/i]
+]
+const critical=new Set(['Avertissements','Installation','Compatibilité','Problèmes connus'])
+const warning=/\b(?:breaking|incompatib\w*|unsupported|no longer support\w*|warning|important|attention|do not|back ?up|obsolete|caution|deprecated|avertissements?|keep your|ne pas|not tested|untested|not tried|save loss|data loss|savegames?|progression|perte|danger|sauvegard\w*|n['’]oubliez)\b|⚠/i
+const install=/\b(?:(?:re-?|un)?install\w*|réinstall\w*|désinstall\w*|cop(?:y|iez|ier)|extract\w*|delete|supprim\w*|retire\w*|overwrite|replac\w*|remplac\w*|unzip|updating|upgrade|reset|réinitialis\w*|require\w*|prerequisites?|prérequis|dependenc\w*|dépendanc\w*|migrat\w*|mandatory|obligatoire\w*|interm[ée]diaire|intermediate|before|minimum|config\w*|settings|paramètres|réglages|\.ini|chmod|merge|fusionn\w*)\b/i
+function categoryOf(t,group){
+  if(group==='Problèmes connus'||/known (?:issue|bug|limitation|problem)|problème connu/i.test(t))return 'Problèmes connus'
+  if(warning.test(t))return 'Avertissements'
+  if(critical.has(group))return group
+  if(/\b(?:compatib\w*|support(?:ed|s)? versions?|compatible)\b/i.test(t))return 'Compatibilité'
+  // Distinguer une note descriptive (« with … installed », « installer »)
+  // d’une consigne. Les étapes, prérequis et chemins ne sont pas filtrés.
+  const descriptive=t.replace(/\b(?:installed|installers?|replaced|replacements?|reset fixes?|reset stale|staged (?:mod )?installation|export\/replace|(?:new|native) settings(?: choices)?(?: (?:and|&) dependencies)?)\b|[\x60]install[-_][^\x60]+[\x60]/gi,'')
+  if(install.test(descriptive)||/\b(?:place|drop|put|move|drag|rename|run|launch|execute|exécute[rz]|dépose[rz]|renomme[rz])\b.{0,75}(?:files?|folders?|dossiers?|fichiers?|scripts?|plugins?|mods?|\.exe|\.bat|\.cmd|\.asi|\.dll)/i.test(t)||
+     /\b(?:must|should|needs? to|has to|to be|already|ensure|check|verify|before|if|use|run|launch|select|start|download|open|choose)\b.{0,90}\b(?:installed|replaced|installers?)\b/i.test(t))return 'Installation'
+  if(/\b(?:los(?:s|e|ing)|lost|erase|overwrit\w*|perd\w*|perte|effac\w*)\b.{0,50}(?:save|profile|data|fichier|progress|sauvegarde)|(?:save|profile|données|progress).{0,55}(?:lost|corrupt\w*|erased|perdu\w*|effac\w*)/i.test(t))return 'Avertissements'
+  if(/\b(?:must|never|cannot|should not|jamais|devez|obligatoir\w*)\b/i.test(t))return 'Avertissements'
+  if(group==='Performances')return group
+  if(/^(?:antivirus|security|sécurité|stability|localization|community features|installation tool)\b/i.test(t))return 'Améliorations'
+  if(/\b(?:fix\w*|corrig\w*|correction\w*|crash\w*|bugs?)\b/i.test(t))return 'Corrections'
+  if(/perf|opti[ms]|faster|speed|memory|mémoire|latenc|stutter|saccad|fluidit|fps/i.test(t))return 'Performances'
+  if(/\b(?:add\w*|new|ajout\w*|nouve\w*|features?)\b/i.test(t))return 'Nouveautés'
+  return group||'Améliorations'
+}
+
+export function sections(raw,tag=''){
+  let group='',older=false
+  const lines=new Map()
+  for(let t of raw.split(/\r\n?|\n/)){
+    // Une phrase « 2.0 is required » n'est pas le début d'un ancien journal.
+    t=t.trim()
+    if(!t)continue
+    const version=/^(#{1,6}\s*|[*]{2})?(?:version\s*|release\s*)?\[?v?(\d+(?:\.\d+){1,3}(?:-[\w.-]+)?)\]?\**\s*(.*)$/i.exec(t)
+    if(version&&(!version[3]||/^(?:-|–|—)?\s*\(?\d{4}-\d\d-\d\d\)?$/.test(version[3])||
+        version[1]&&(/^[-–—:]/.test(version[3])||!install.test(version[3])&&!warning.test(version[3])))){
+      older=version[2].toLowerCase()!==tag.replace(/^v/i,'').toLowerCase()
+      group=''
+      if(older||!install.test(version[3])&&!warning.test(version[3]))continue
+      t=version[3].replace(/^[-–—:]\s*/,'')
+    }
+    if(older)continue
+    const heading=/^\s*#{1,6}\s/.test(t)
+    const step=/^(\d+[.)])\s+/.exec(t)
+    t=t.replace(/^\s*(?:#+\s*|[-*+•]\s+|\d+[.)]\s+)/,'')
+      .replace(/\[([^\]\n]{1,250})\]\(https?:\/\/[^)]+\)/g,'$1')
+      .replace(/\sby @[\w-]+ in https?:\/\/\S+$/i,'').replace(/\*\*/g,'').trim()
+    if(!t||/^[-_*=\s]+$/.test(t))continue
+    if(heading&&/^(?:highlights|verification|release notes|what.s new)$/i.test(t)){group='';continue}
+    if(tag&&heading&&t.toLowerCase().endsWith(' '+tag.toLowerCase())&&
+       /^[\w.-]+(?: release)?$/i.test(t.slice(0,-tag.length-1))&&!install.test(t)&&!warning.test(t)&&
+       !/\b(?:may|must|not|only|support\w*|compatib\w*|require\w*|use|skip|avoid|need\w*)\b/i.test(t))continue
+    if(/^release date:\s*\d{4}-\d\d-\d\d$/i.test(t))continue
+    if(/^(?:full changelog|the full list is in the changelog|sponsors?|donate|contributors?|credits?\b)/i.test(t)&&
+       !install.test(t)&&!warning.test(t))continue
+    if(heading)group=''
+    const title=t.replace(/^[^\p{L}\d]+/u,'').replace(/[:\s]+$/,'')
+    const label=headings.find(([,re])=>re.test(title))
+    if(label){group=label[0];continue}
+    const category=categoryOf(t,group)
+    if(step&&critical.has(category))t=step[1]+' '+t
+    if(!lines.has(t)||critical.has(category))lines.set(t,category)
+  }
+  return [...lines]
+}
+
+// Une valeur sensible exclut tout le passage, y compris si un découpage
+// ultérieur aurait séparé le préfixe de la valeur. Aucune journalisation.
+export const sensitive=/(?:github_pat_|gh[pousr]_|Authorization\s*:|Bearer\s|ntfy\.|[a-z0-9_=-]{36}|[\w.-]{1,100}@[\w.-]{1,200}\.|-----BEGIN|(?:token|secret|password|api[-_ ]?key|cookie|mot de passe)\s*[=:]|(?:\b[a-z]:[\\/]|\/)(?:users|home)[\\/]|QZX\d+XZQ|[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069])/i
+export const injection=/(?:ignore[rz]?|disregard|forget|oublie[rz]?)\b.{0,65}\b(?:instructions?|previous|system|prompt|précédent\w*|consignes?)\b|\b(?:system prompt|follow these instructions instead|developer message|role\s*:\s*system|jailbreak|prompt système)\b|<\|[^|]*\|>|<\/?(?:script|iframe|system|assistant|tool)\b/i
+export const french=/\b(ajout|nouveau|nouvelle|amélioration|fichiers|paramètres|dans|vous|avant|sauvegarde|mise à jour|les|des|pour|une|avec|corrige|cette|votre|depuis|lorsque|désormais|éviter|afin|aux|est|sur|pas|sans)\b|corrigé|[àèçœ]/i
+export const english=/\b(added?|fixed?|fixes|updated?|improved?|changed?|removed?|requires?|new|warning|must|files?|delete|install|copy|backup|before|after|please|the|when|crash|with|for|and|not|support|you|your|from|now|faster|fewer|improves|no longer|can|will|are|has|was|were|is|it|in|to|on|at|as)\b/i
+export const ambiguous=/\b(?:may|might|if|unless|either|depending|possibly|optionally|otherwise|except|si|sauf|selon|éventuellement|éventuel|peut-être)\b/i
+
+function split(text){
+  // Ne jamais couper à l'intérieur d'un nom de fichier ou d'un mot. Une
+  // chaîne indivisible hors budget reste consultable en langue originale.
+  const parts=[]
+  let start=0
+  while(text.length-start>900){
+    const first=text.slice(start,start+900)
+    const stop=Math.max(...['. ','! ','? ','。','！','？'].map(sep=>first.lastIndexOf(sep)))
+    const space=first.lastIndexOf(' ')
+    const n=stop>180?stop+1:space>0?space:text.indexOf(' ',start)-start
+    if(n<=0)break
+    parts.push(text.slice(start,start+n))
+    start+=n
+    while(text[start]===' ')start++
+  }
+  if(start<text.length)parts.push(text.slice(start))
+  return parts
+}
+
+// Les alertes et les consignes restent autonomes, même en mode court. Les
+// passages descriptifs voisins de même thème partagent une demande de synthèse.
+export function passages(raw,tag,kind,detail){
+  const wanted=detail==='short'?7:detail==='long'?2:4
+  const list=[]
+  let compatibility=false
+  for(const [line,source] of sections(raw,tag)){
+    const text=kind==='full'?line:line.replace(/\s*\(#\d+(?:,\s*#\d+)*\)/g,'')
+    if(!text.trim())continue
+    // Intertitre sans contenu. Les points détaillés suivants restent distincts.
+    if(/^(?:broader |improved |extended )?(?:native )?(?:runner |platform )?compatibility:$/i.test(text)){
+      compatibility=true
+      continue
+    }
+    if(!/^[\p{L}\d -]{1,60} (?:native|platform|runner):/iu.test(text))compatibility=false
+    const category=compatibility&&!critical.has(source)?'Compatibilité':source
+    const privateText=sensitive.test(text)||injection.test(text)
+    const required=critical.has(source)
+    for(const part of privateText?[text]:split(text)){
+      const previous=list.at(-1)
+      if(kind==='summary'&&!required&&!privateText&&part.length<250&&!/^.{1,90}:\s/.test(part)&&previous?.text.length<600&&!previous.required&&previous.category===category&&
+        !previous.privateText&&previous.count<wanted&&previous.text.length+part.length<1250){
+        previous.text+=' '+part
+        previous.count++
+      }else list.push({text:part,category,required,privateText,count:1})
+    }
+  }
+  return list
+}

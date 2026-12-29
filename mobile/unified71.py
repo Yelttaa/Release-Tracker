@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -19,14 +20,21 @@ def read_private(path,default=None):
 
 
 def save_private(path,value):
-    temp=windows.archive.safe_path(path.with_suffix(".tmp"))
+    temp=windows.archive.safe_path(path.with_suffix("."+uuid.uuid4().hex+".tmp"))
     windows.archive.safe_path(path)
     blob=windows.protect(json.dumps(value).encode())
-    with temp.open("wb") as stream:
+    with temp.open("xb") as stream:
         stream.write(blob)
         stream.flush()
         windows.os.fsync(stream.fileno())
-    temp.replace(path)
+    # Un lecteur du fichier peut encore retenir brièvement le verrou Windows.
+    for delay in (0.02,0.06,0.15,0.3,None):
+        try:
+            temp.replace(path)
+            break
+        except PermissionError as exc:
+            if delay is None or getattr(exc,"winerror",None) not in (5,32,33):raise
+            time.sleep(delay)
 
 
 class Client:
@@ -182,7 +190,8 @@ def work(agent,stop,wake,client):
             if client.pending and not client.conflict:
                 with client.lock:client.flush()
             pause=agent.poll()
-            if getattr(agent,"install_requests",None) or time.time()*1000>=getattr(client,"cleanup_at",float("inf")):client.recheck.set()
+            if (getattr(agent,"install_requests",None) or getattr(agent,"retention_requests",None)
+                    or time.time()*1000>=getattr(client,"cleanup_at",float("inf"))):client.recheck.set()
             with agent.lock:
                 completed=sum(j["state"]=="done" for j in agent.jobs.values())
             if last!=completed:

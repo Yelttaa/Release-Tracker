@@ -1,5 +1,5 @@
-const cache='tracker-shell-unified-72-recycle'
-const assets=['/','/style.css','/app.js','/build.js','/art.js','/assets.js','/ui.js','/versions.js','/install72.js','/install-view.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
+const cache='tracker-shell-unified-72-translations'
+const assets=['/','/style.css','/app.js','/build.js','/art.js','/assets.js','/ui.js','/versions.js','/install72.js','/install-view.js','/translation-view.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)
   await shell.addAll(assets.map(path=>new Request(new URL(path,self.location.origin),{cache:'reload'})))

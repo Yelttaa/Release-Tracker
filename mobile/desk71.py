@@ -89,6 +89,7 @@ def presentation(data):
 
 from dashboard71 import Dashboard
 from modui72 import Installations
+import translation72
 
 
 class Unified(Dashboard,Window):
@@ -114,6 +115,8 @@ class Unified(Dashboard,Window):
         self.environment="Démo liée" if client.preview else "V"+self.version
         self.details=None
         self.detail_key=None
+        self.translation_views={}
+        self.translation_limits={}
         self.transfers={}
         self.recycled_ids=set()
         self.data={}
@@ -135,7 +138,7 @@ class Unified(Dashboard,Window):
         self.sync_timer.start(1800 if client.preview else 9000)
 
     def automatic(self):
-        if self.data.get("prefs",{}).get("sync",True) or self.error or getattr(self.client,"pending",None):self.refresh()
+        if self.translation_views or self.data.get("prefs",{}).get("sync",True) or self.error or getattr(self.client,"pending",None):self.refresh()
 
     def save(self):
         super().save()
@@ -160,8 +163,12 @@ class Unified(Dashboard,Window):
         self.error=data is None
         if data is None:return
         self.last_sync=time.time()
+        for update in list(self.translation_views.values()):update(data)
+        if self.translation_limits:
+            now=time.monotonic()
+            self.translation_limits={k:t for k,t in self.translation_limits.items() if t>now}
         if not self.client.preview:
-            self.sync_timer.setInterval(3500 if self.detail_key else 10000 if self.client.idle else 4000)
+            self.sync_timer.setInterval(3500 if self.detail_key or self.translation_views else 10000 if self.client.idle else 4000)
         recycled={j["id"] for j in data.get("jobs",[]) if self.is_recycled(j)}
         cleanup_changed=self.recycled_ids!=recycled
         if data==self.data and not cleanup_changed:return
@@ -271,6 +278,8 @@ class Unified(Dashboard,Window):
 
     def eligible(self,p,again=False):
         if not p.get("file") or p.get("withdrawn"):return []
+        if any(r.get("repoType")=="watch" and any(v["id"]==p["id"] for v in r["releases"])
+               for r in self.data.get("repos",[])):return []
         result=[]
         for a in p.get("archives") or [p]:
             if any(c["kind"]=="download" and c["target"]==p["id"] and c.get("file",p["file"])==a["file"]
@@ -289,10 +298,12 @@ class Unified(Dashboard,Window):
             v.addWidget(text("Sélectionne un ou plusieurs fichiers de cette publication.",13,DIM))
             body,items=line(False,8,(2,2,10,2))
             checks=[]
+            owner=next((r for r in self.data.get("repos",[]) if p in r["releases"]),{})
+            preferred=(owner.get("assetPolicy") or {}).get("selected",[])
             for a in choices:
                 option=QCheckBox(file_caption(a))
                 option.setToolTip(file_caption(a))
-                option.setChecked(not checks)
+                option.setChecked(a["file"] in preferred if owner.get("assetPolicy") else not checks)
                 items.addWidget(option)
                 checks.append(option)
             items.addStretch()
@@ -390,6 +401,7 @@ class Unified(Dashboard,Window):
             v.addWidget(button("Autoriser ce dépôt sur le PC",allow,"shield"))
         from inspect_ui71 import evidence_bar
         v.addWidget(text(r["summary"]["status"]+"   ·   "+r["summary"].get("installation",""),14,self.accent,True))
+        self.mods.type_field(r,v)
         if r.get("verifiedAt"):
             proof=("Fichiers identifiés • "+r["verifiedTag"]) if r.get("verifiedTag") else "Contrôle sans preuve"
             v.addWidget(text(proof+"   ·   "+timestamp(r["verifiedAt"]),12,DIM))
@@ -423,6 +435,7 @@ class Unified(Dashboard,Window):
         h.addWidget(button("Ignorer les préversions" if r.get("followBeta") else "Suivre les préversions",
                            lambda:set_value("followBeta",not r.get("followBeta")),"update"))
         v.addWidget(bar)
+        v.addWidget(button(translation72.TITLE,lambda:translation72.Preferences(self,r),"repos"))
         select=QComboBox()
         select.addItems(["Réglage global","Oui","Non"])
         select.setCurrentIndex([None,True,False].index(r.get("installAfter")))
@@ -486,40 +499,44 @@ class Unified(Dashboard,Window):
             if not self.client.preview:self.sync_timer.setInterval(10000 if self.client.idle else 4000)
 
     def note_view(self,box,p):
-        from PySide6.QtWidgets import QPlainTextEdit
-        from PySide6.QtGui import QTextOption
-        label=QPlainTextEdit()
-        label.setReadOnly(True)
-        label.setStyleSheet("background:transparent;border:0;padding:0")
-        label.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        label.setPlainText(p.get("notes") or ("Chargement des notes…" if p.get("detail") else "Aucune note de publication."))
-        if p.get("detail") and not p.get("withdrawn"):
-            def display(data):
-                if not box.isVisible():return
-                if not data or data.get("detail")!=p["detail"]:
-                    label.setPlainText("Notes indisponibles. Rouvre la fiche après la reconnexion.")
-                    return
-                translated=next((r.get("translate",True) for r in self.data["repos"] if p in r["releases"]),True)
-                lines=["\n".join(section) for section in data.get("notes",[])] if translated else []
-                if lines:lines.append("Texte original")
-                label.setPlainText("\n\n".join(lines+[data.get("original") or ""]))
-            self.submit("notes-"+p["id"],lambda:self.client.api.send(op="desktop-notes",target=p["id"]),display)
-        return label
+        return translation72.Reader(self,box,p)
 
     def notes(self,p):
         box,v=self.dialog("Changements • "+p["tag"],660)
-        box.resize(660,500)
+        box.resize(660,610)
         view=self.note_view(box,p)
         v.addWidget(view)
         if p.get("file"):v.addWidget(self.file_info(p))
         if self.eligible(p):v.addWidget(button("Télécharger",lambda:self.request_files(p),"down","main"))
-        v.addWidget(button("Fermer",box.accept))
+        bar,h=line(True)
+        repo=next((r["repo"] for r in self.data["repos"] if r["id"]==view.rid),None)
+        if repo:
+            url=f"https://github.com/{repo}/releases/tag/{p['tag']}"
+            h.addWidget(button("Publication GitHub",lambda:self.open_url(url),"open","quiet"))
+        h.addStretch()
+        h.addWidget(button("Fermer",box.accept))
+        v.addWidget(bar)
         box.open()
         if not p.get("read"):self.send(patch(p,"read",True))
 
     def repositories(self):
         super().repositories()
         self.tree.horizontalHeaderItem(2).setText("Sur le PC")
+        from operations72 import TYPES
+        from art65 import ComboBox
+        selector=ComboBox()
+        selector.setAccessibleName("Filtrer par type de dépôt")
+        selector.addItem("Tous les types",None)
+        for value,label in TYPES.items():selector.addItem(label,value)
+        selector.setCurrentIndex(max(0,selector.findData(getattr(self,"type_filter",None))))
+        def filter_type(index):
+            self.type_filter=selector.itemData(index)
+            self.draw_table()
+        selector.activated.connect(filter_type)
+        selector.setSizeAdjustPolicy(ComboBox.AdjustToMinimumContentsLengthWithIcon)
+        selector.setMinimumContentsLength(8)
+        selector.setMaximumWidth(195)
+        self.search.parentWidget().layout().addWidget(selector)
         if self.page==1:
             from inspect_ui71 import review_all
             self.search.parentWidget().layout().addWidget(self.toolbar_button(690,"Installations",lambda:review_all(self),"folder"))
@@ -537,7 +554,8 @@ class Unified(Dashboard,Window):
             for p in r["releases"]:
                 if p["id"]!=event[0]:continue
                 if not p.get("read"):self.send(patch(p,"read",True))
-                box,v=self.dialog(self.alias(r["repo"])+" · "+p["tag"],600)
+                box,v=self.dialog(self.alias(r["repo"])+" · "+p["tag"],660)
+                box.resize(660,610)
                 area=self.note_view(box,p)
                 v.addWidget(area)
                 bar,h=line(True)
@@ -620,6 +638,8 @@ class Unified(Dashboard,Window):
         body,area=line(False,11,(2,2,10,10))
         self.canvas.addWidget(scroll(body),1)
         area.addWidget(text("Préférences communes",18,INK,True))
+        area.addWidget(button(translation72.TITLE,lambda:translation72.Preferences(self),"repos"))
+        area.addWidget(button("Diagnostic · Traduction et résumés",lambda:translation72.diagnostic(self),"pulse"))
         area.addWidget(button("Gestion des installations",lambda:self.settings(2),"folder"))
         prefs=self.data.get("prefs",{})
         for key,label,description in (
@@ -680,7 +700,7 @@ class Unified(Dashboard,Window):
         area.addWidget(card)
         card=Card()
         row,h=line(True)
-        label="Nettoyer les téléchargements après 48 h"
+        label="Nettoyer les sources temporaires vérifiées"
         h.addWidget(text(label,15,INK,True,wrap=True),1)
         def cleanup(value):
             if self.client.preview:return
@@ -700,7 +720,8 @@ class Unified(Dashboard,Window):
         toggle.setEnabled(not self.client.preview)
         h.addWidget(toggle)
         card.col.addWidget(row)
-        card.col.addWidget(text("Après 48 h, seuls les dossiers de téléchargement gérés et intacts sont déplacés dans la Corbeille. Les installations en attente sont exclues.",13,DIM,wrap=True))
+        card.col.addWidget(text("Les sources intactes ayant servi à installer un mod vérifié peuvent rejoindre la Corbeille selon le délai choisi. Les dossiers permanents restent protégés.",13,DIM,wrap=True))
+        card.col.addWidget(button("Conservation des téléchargements",self.mods.retention,"time"))
         area.addWidget(card)
         card=Card()
         card.col.addWidget(text("Données de Windows",16,INK,True))

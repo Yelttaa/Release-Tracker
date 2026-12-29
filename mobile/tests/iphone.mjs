@@ -94,3 +94,4 @@ try{
 await import('./mobile-layout.mjs')
 await import('./mobile-scenarios.mjs')
 await import('./install-ui72.mjs')
+await import('./translation-ui72.mjs')

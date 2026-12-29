@@ -6,9 +6,11 @@ import {presentation} from '../notifications71.mjs'
 import {installOptions} from '../public/install72.js'
 import {sheet,transfers,settings} from '../public/pages.js'
 import {relay} from '../demos/relay.mjs'
+import {inferType} from '../install72.mjs'
+import {declareExtraction} from '../public/install72.js'
 
 const now=Date.now()-40000
-const release=(id,change={})=>({id,tag_name:'v'+id,body:'Exemple',published_at:new Date(now+id*1000).toISOString(),
+const release=(id,change={})=>({id,tag_name:'v'+id,body:'Exemple de plugin pour LMB',published_at:new Date(now+id*1000).toISOString(),
   assets:[{id:id+100,name:'module.asi',size:256}],...change})
 function make(){
   const key=randomBytes(32).toString('base64url'),env={PC_HASH:hash(key)},db=initial(now)
@@ -35,6 +37,150 @@ function ready(t){
   t.poll({ack:command.id,accepted:true,reports:[done]})
   t.report({state:'ready',approvedMethod:'plugins',method:'plugins',confidence:'high',tag:r.downloaded,reason:'guide'})
 }
+test('Classification prudente • archives ambiguës, logiciels et extensions',()=>{
+  const type=(original,...names)=>inferType({original},names.map(name=>({name})))
+  assert.equal(type('Nouvelle publication','exemple.asi'),'unknown')
+  assert.equal(type('Plug-in LMB','exemple.asi'),'mod')
+  assert.equal(type('','exemple-chrome.zip','exemple-firefox.zip'),'extension')
+  assert.equal(type('Plugin LMB, Chrome extension','exemple.asi'),'unknown')
+  assert.equal(type('Application Windows','exemple.msi'),'windows')
+  assert.equal(type('Ligne de commande','exemple.ps1'),'tools')
+  const t=make()
+  assert.equal(t.r.repoType,'mod')
+  const mismatch=release(2,{body:'WebExtension'})
+  t.merge([mismatch,release(1)])
+  t.merge([mismatch,release(1)])
+  assert.equal(t.r.repoType,'unknown')
+  assert.equal(t.r.repoTypeManual,false)
+  t.mobile('change',{field:'repoType',before:'unknown',next:'extension'})
+  t.merge([release(3),mismatch,release(1)])
+  for(const view of [t.call('state',{}),t.pc('desktop')]){
+    assert.equal(view.repos[0].repoType,'extension')
+    assert.equal(view.repos[0].repoTypeManual,true)
+  }
+  const body=sheet(t.call('state',{}),'installation',t.r.id,false)[1]
+  assert.doesNotMatch(body,/plugins|mods|LMB|data-option="method"/)
+  assert.equal(declareExtraction(t.s,t.r),false)
+  assert.equal(installOptions(t.s,t.r).cleanupHours,0)
+  assert.throws(()=>t.pref('method','plugins'))
+  assert.throws(()=>t.pref('cleanupHours',24))
+  assert.throws(()=>t.report({state:'ready',approvedMethod:'mods'}))
+  assert.throws(()=>t.request('analyze'))
+})
+test('Changement de type • révocation du plan et surveillance seule',()=>{
+  const t=make()
+  ready(t)
+  t.pref('autoInstall',true)
+  t.request('install')
+  const change=(before,next)=>t.mobile('change',{field:'repoType',before,next})
+  assert.throws(()=>change('mod','__proto__'))
+  change('mod','watch')
+  assert.equal(t.poll().installRequests.length,0)
+  assert.throws(()=>t.mobile('open',null,t.r.releases[0].id))
+  assert.throws(()=>t.mobile('download',t.r.releases[0].asset,t.r.releases[0].id))
+  assert.throws(()=>change('mod','tools'))
+  change('watch','mod')
+  assert.throws(()=>t.request('install'))
+  assert.equal(t.r.installState.approvedMethod,null)
+})
+test('Nettoyage • durée globale, dérogation, retour au réglage global et validation',()=>{
+  const t=make()
+  assert.equal(installOptions(t.s,t.r).cleanupHours,48)
+  t.pref('cleanupHours',168,null,'global')
+  t.pref('cleanupHours',0)
+  assert.equal(installOptions(t.s,t.r).cleanupHours,0)
+  t.pref('cleanupHours',39,0)
+  assert.equal(t.pc('desktop').repos[0].install72.cleanupHours,39)
+  for(const n of [true,'5',1.25,8761,-1])assert.throws(()=>t.pref('cleanupHours',n,39))
+  t.pref('cleanupHours',null,39)
+  assert.equal(installOptions(t.s,t.r).cleanupHours,168)
+  t.mobile('download',t.r.releases[0].asset,t.r.releases[0].id)
+  assert.equal(t.poll().command.install72.cleanupHours,168)
+})
+test('Annulation • uniquement une demande encore en attente, identifiant exact',()=>{
+  const t=make()
+  ready(t)
+  t.request('install')
+  const {cancelId}=t.call('state',{}).installRequests[0]
+  assert.ok(cancelId)
+  const cancel=id=>t.request({kind:'cancel',id})
+  assert.throws(()=>cancel('ancien'))
+  cancel(cancelId)
+  assert.equal(t.poll().installRequests.length,0)
+  t.request('install')
+  const {id}=t.poll().installRequests[0]
+  t.report({state:'installing',tag:'v1'},id)
+  assert.throws(()=>cancel(id))
+  assert.equal(t.call('state',{}).installRequests[0].cancelId,undefined)
+})
+test('Rôles • complément, principal et variantes, changement de noms et ambiguïté',()=>{
+  const t=make()
+  const pack=i=>release(i,{assets:['exemple-v'+i+'.luau','options.ini','outil.lua','autre.pak','notes.txt']
+    .map((name,k)=>({id:i*100+k,name,size:200}))})
+  t.merge([pack(2),release(1)])
+  const items=pack(2).assets.map(({name:file},index)=>({file,role:['primary','required','optional','variant','ignore'][index]}))
+  const choose=(items,tag='v2')=>t.mobile('asset-policy',{tag,items})
+  assert.throws(()=>choose(items.slice(1)))
+  assert.throws(()=>choose(items.map(i=>({...i,role:'primary'}))))
+  assert.throws(()=>choose([...items.slice(1),{file:'../autre.lua',role:'primary'}]))
+  assert.throws(()=>choose(items,'v7'))
+  choose(items)
+  t.pref('autoDownload',true)
+  t.merge([pack(3),pack(2),release(1)])
+  for(const view of [t.call('state',{}),t.pc('desktop')]){
+    assert.deepEqual(view.repos[0].assetPolicy.selected,['options.ini','exemple-v3.luau'])
+  }
+  assert.deepEqual(t.s.commands.map(c=>c.file),['options.ini','exemple-v3.luau'])
+  const changed=pack(4)
+  changed.assets[1].name='inconnu.ini'
+  t.merge([changed,pack(3),pack(2),release(1)])
+  assert.deepEqual(t.r.assetPolicy.selected,[])
+  assert.deepEqual(t.s.commands,[])
+})
+test('Rôles • refuser les noms en collision sur Windows et les versions répétées',()=>{
+  const t=make()
+  t.pref('autoDownload',true)
+  const pack=(i,names)=>release(i,{assets:names.map((name,k)=>({id:i*100+k,name,size:200}))})
+  const unsafe=pack(2,['Base.dll','base.dll'])
+  t.merge([unsafe,release(1)])
+  const choose=(row)=>t.mobile('asset-policy',{tag:row.tag_name,items:row.assets.map(({name:file},index)=>({file,role:index?'variant':'primary'}))})
+  assert.throws(()=>choose(unsafe))
+  const second=pack(3,['Base-v3-v3.dll','alt.dll'])
+  t.merge([second,unsafe,release(1)])
+  choose(second)
+  t.merge([pack(4,['Base-v3-v3.dll','alt.dll']),second,unsafe,release(1)])
+  assert.deepEqual(t.r.assetPolicy.selected,[])
+  assert.deepEqual(t.s.commands,[])
+})
+test('Dossier • confirmation PC, report unique et conservation sans réémettre le transfert',()=>{
+  const t=make()
+  ready(t)
+  const j=t.s.jobs[0]
+  const request=value=>t.mobile('retention',value,j.id)
+  const date=now+86400000
+  const confirm=(seq,cleanupAt,retentionAck)=>t.poll({reports:[{id:j.id,seq,verified:true,bytes:j.total,state:'done',cleanupAt}],retentionAck})
+  const before=JSON.stringify([t.s.activity,t.s.notices,t.r.downloadedAt,t.r.downloaded,j.at])
+  assert.throws(()=>request('keep'))
+  confirm(2,date)
+  assert.throws(()=>request('delete'))
+  assert.throws(()=>confirm(3,-1))
+  assert.equal(t.pc('desktop').jobs[0].cleanupAt,date)
+  request('delay')
+  request('delay')
+  assert.throws(()=>request('keep'))
+  assert.equal(t.pc('poll').retention72,undefined)
+  assert.deepEqual(t.call('state',{}).retention72,[{target:j.id,value:'delay'}])
+  const {retention72}=t.poll()
+  assert.equal(retention72.length,1)
+  assert.deepEqual(t.poll().retention72,retention72)
+  confirm(3,date+86400000,[retention72[0].id])
+  assert.equal(t.poll().retention72,undefined)
+  request('keep')
+  confirm(4,0,[t.poll().retention72[0].id])
+  assert.throws(()=>request('delay'))
+  assert.equal(j.cleanupAt,0)
+  assert.equal(JSON.stringify([t.s.activity,t.s.notices,t.r.downloadedAt,t.r.downloaded,j.at]),before)
+})
 test('Corbeille • rapport authentifié, sans seconde alerte ni modification des historiques',()=>{
   const t=make()
   ready(t)
@@ -212,7 +358,7 @@ test('Installation • fenêtre de confirmation périmée et détail du changeme
 })
 test('Installation • notifications ciblées, confidentialité, dédoublonnage et désactivation',()=>{
   const t=make()
-  for(const state of ['manual','game','error','conflict','ready','changed','restored']){
+  for(const state of ['manual','game','error','conflict','ready','changed','reinstall','partial','restored']){
     const count=t.s.notices.length
     t.report({state,tag:'v1'})
     t.report({state,tag:'v1'})
@@ -221,6 +367,9 @@ test('Installation • notifications ciblées, confidentialité, dédoublonnage 
     assert.equal(n.source,t.r.id)
     assert.equal(n.type,'installation')
     assert.match(presentation(t.s,n).title,/atelier/)
+    if(state==='ready')assert.match(presentation(t.s,n).body,/Mod prêt à installer/)
+    if(state==='reinstall')assert.match(presentation(t.s,n).body,/Réinstallation complète/)
+    if(state==='game')assert.match(presentation(t.s,n).body,/jeu ouvert/)
     t.s.prefs.pushMode='private'
     assert.doesNotMatch(JSON.stringify(presentation(t.s,n)),/atelier|v1/)
     t.s.prefs.pushMode='detailed'

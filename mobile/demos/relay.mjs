@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {randomBytes,createHash} from 'node:crypto'
 import {initial} from './fixtures.mjs'
 import {desktop} from '../desktop.mjs'
-import {installAction,installationReport,mobileRequests,reconcile} from '../install72.mjs'
+import {installAction,installationReport,mobileRequests,reconcile,retention} from '../install72.mjs'
 import {allowedName} from '../public/assets.js'
 import sample from './sample.json' with {type:'json'}
 import {act,activity,alert,find,id,tick,need,Problem} from '../domain.mjs'
@@ -27,6 +27,41 @@ function ingest(s,record,now){
   return true
 }
 
+// Notes fictives déjà rédigées en français. Aucune inférence ni aucun quota
+// Cloudflare ne sont utilisés par le serveur de développement.
+const demoTexts=new Map(initial(0).repos.flatMap(r=>r.releases.map(p=>[p.id,p.original])))
+const demoSummaries={
+  p0:[['Nouveautés','Raccourcis partagés, recherche étendue aux archives et chargement des aperçus à la demande.'],
+    ['Corrections','Le menu reste ouvert lors du choix d’un profil.'],
+    ['Installation','Fermez la version précédente avant de remplacer les fichiers.']],
+  p1:[['Nouveautés','Comparaison de deux palettes et conservation des couleurs au redémarrage.']]
+}
+function demoOptions(value){
+  need(value&&typeof value==='object'&&Object.keys(value).length===8)
+  need(['auto','full','summary','original'].includes(value.mode)&&['short','balanced','long'].includes(value.detail))
+  need(Number.isSafeInteger(value.simpleAt)&&value.simpleAt>=200&&value.simpleAt<=10000)
+  need(Number.isSafeInteger(value.summaryAt)&&value.summaryAt>=500&&value.summaryAt<=50000&&value.summaryAt>value.simpleAt)
+  for(const key of ['preferNew','preferStars','backfill','keepOriginal'])need(typeof value[key]==='boolean')
+  return value
+}
+function demoTranslation(s,{kind,target,value}){
+  if(kind==='translationSettings'){
+    const r=target==='global'?s:s.repos.find(row=>row.id===target)
+    need(r,'Dépôt introuvable',404)
+    if(value===null&&r!==s)delete r.translationPrefs
+    else r.translationPrefs=demoOptions(value)
+    if(r!==s)delete r.translate
+    return {message:'Préférences synchronisées en démonstration'}
+  }
+  const {p}=find(s,target)||{}
+  need(p?.fullNotes&&['retry','full','summary'].includes(value),'Aucune traduction de démonstration pour cette version.',409)
+  p.aiKind=value==='summary'?'summary':'full'
+  if(p.aiKind==='summary')p.summaryNotes=demoSummaries[p.id]
+  p.notes=p.aiKind==='summary'?p.summaryNotes:p.fullNotes
+  p.aiState='ready'
+  p.aiRevision++
+  return {message:'Notes de démonstration disponibles'}
+}
 export function relay(path=':memory:',clock=Date.now,notify=null){
   const db=new DatabaseSync(path)
   db.exec(`PRAGMA journal_mode=WAL;
@@ -47,6 +82,11 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       const prev=get('SELECT body FROM snapshot WHERE id=1').body
       const s=JSON.parse(prev)
       const now=clock()
+      for(const row of s.repos)for(const p of row.releases){
+        if(!Object.hasOwn(demoSummaries,p.id)||p.original!==demoTexts.get(p.id)||!p.notes?.length||p.detail)continue
+        Object.assign(p,{detail:hash(p.original),aiState:'ready',aiKind:'full',aiRevision:1,fullNotes:p.notes})
+      }
+      s.translationStats??={calls:0}
       const seen=new Set(s.notices.filter(n=>!n.deferred).map(n=>n.id))
       tick(s,now)
       // Le catalogue de démonstration inclut un transfert déjà terminé.
@@ -56,6 +96,16 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
         if(!r||j.at<=(r.downloadedAt||0))continue
         Object.assign(r,{downloadedAt:j.at,downloadedRelease:j.release,
           downloaded:r.releases.find(p=>p.id===j.release).tag,extracted:true})
+      }
+      if(s.retention72?.length){
+        reconcile(s,now,all('SELECT id FROM devices WHERE expires>?',now))
+        if(s.pc){
+          for(const c of s.retention72){
+            const j=s.jobs.find(job=>job.id===c.target)
+            j.cleanupAt=c.value==='keep'?0:Math.max(now,j.cleanupAt)+86400000
+          }
+          s.retention72=[]
+        }
       }
       if(s.installRequests?.length){
         reconcile(s,now,all('SELECT id FROM devices WHERE expires>?',now))
@@ -119,6 +169,12 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
         return login(s,now)
       }
       need(dev,'Association nécessaire',401)
+      if(route==='/api/notes'){
+        const {p}=find(s,input.target)||{}
+        need(p&&!p.withdrawn,'Publication introuvable',404)
+        const {id,detail,original,notes,fullNotes,summaryNotes,aiState,aiKind,aiRevision}=p
+        return {id,detail,original,notes,fullNotes,summaryNotes,aiState,aiKind,aiRevision}
+      }
       if(route==='/api/desktop'){
         const snapshot=desktop(s)
         // Sept journées simulées, avec les publications réellement présentes dans la démo.
@@ -133,7 +189,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       }
       if(route==='/api/state'){
         const devices=all('SELECT id FROM devices WHERE expires>?',now).map(d=>({id:d.id,self:d.id===dev.id}))
-        return {...s,installRequests:mobileRequests(s),devices,notices:s.notices.filter(n=>!n.deferred),demo:true}
+        return {...s,retention72:s.retention72?.map(({target,value})=>({target,value})),installRequests:mobileRequests(s),devices,notices:s.notices.filter(n=>!n.deferred),demo:true}
       }
       need(route==='/api/action','Route inconnue',404)
       need(Object.keys(input).every(k=>['kind','target','value','nonce','stamp'].includes(k)))
@@ -143,7 +199,9 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       run('DELETE FROM used WHERE expiry<?',now)
       need(run('INSERT OR IGNORE INTO used VALUES(?,?)',nonce,now+180000).changes,'Requête déjà traitée',409)
       if(kind==='pair')return {pin:issue(dev.id,now)}
-      if(['install-pref','install-request'].includes(kind))return {message:installAction(s,input,dev.id,now)}
+      if(['translationSettings','translationRequest'].includes(kind))return demoTranslation(s,input)
+      if(kind==='retention')return {message:retention(s,target,input.value,dev.id,now)}
+      if(['install-pref','install-request','asset-policy'].includes(kind))return {message:installAction(s,input,dev.id,now)}
       if(kind==='install-state'){
         // L’adaptateur Qt de démonstration emploie la session locale. Le vrai
         // Worker refuse cette action mobile et exige l’identité distincte du PC.

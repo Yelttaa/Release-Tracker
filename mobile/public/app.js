@@ -1,9 +1,10 @@
 import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,clock,urlFor} from './ui.js'
-import {repos,alerts,transfers,settings,sheet,repoList} from './pages.js'
+import {repos,alerts,transfers,settings,sheet,repoList,cleanupLabel} from './pages.js'
 import {icon} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
 import {appVersion} from './build.js'
 import {guideRelease,installCandidate,installOptions} from './install72.js'
+import {translationOptions,translationCopy,settingsFrom,stateOf,statusText,available} from './translation-view.js'
 
 document.title='Release Tracker · V'+appVersion+' Unified'
 
@@ -86,9 +87,11 @@ const pane=$('#phone'),positions={}
 let alertQuery='',alertSource=''
 const cacheKey='rt-demo'
 let etag='',lastSync=0,failures=0,pendingRelease=''
-let state,page='home',filter='all',query='',alertFilter='all',popup='',item='',busy=false
+let state,page='home',filter='all',query='',repoFilter='',alertFilter='all',popup='',item='',busy=false
 let lastSheet,lastBody,revision,offline=false,nextSync=0,stamp='',timer,toastTimer,noticeTimer,sequence=0
 let lastNotice=localStorage.getItem('rt-notice')
+let translationView=''
+const recentTranslations=new Map()
 function message(text){
   if(!text)return
   ;(dlg.open?dlg:$('#phone')).append(toast)
@@ -110,16 +113,29 @@ function updateBadge(n){
 }
 function tick(){
   if(!state)return
+  const marker=dlg.querySelector('[data-ai-status]')
+  if(marker){
+    const p=currentNote(marker.dataset.aiStatus)
+    const text=p&&statusText(p)
+    if(text&&marker.textContent!==text)marker.textContent=text
+  }
+  const retry=dlg.querySelector('[data-action=retryTranslation]')
+  if(retry)retry.disabled=offline||recentTranslations.get(retry.dataset.id)>Date.now()
+  for(const el of document.querySelectorAll('[data-cleanup]')){
+    const text=cleanupLabel(Number(el.dataset.cleanup))
+    if(el.textContent!==text)el.textContent=text
+  }
   if($('#sync-label'))$('#sync-label').textContent=offline?'Hors ligne · Réessayer':synchronizing?'Synchronisation…':edits().length?'Synchroniser · '+edits().length+' en attente':'Synchroniser · '+(lastSync?clock(lastSync):'—')
   if($('#next'))$('#next').textContent=offline||!state.next?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
 }
 function readOnly(){
-  for(const control of document.querySelectorAll('select[data-option],[data-action=installVerify],[data-action=installAnalyze],[data-action=installRequest]'))control.disabled=offline
+  for(const el of dlg.querySelectorAll('form[data-form=translation] button'))el.disabled=offline
+  for(const control of document.querySelectorAll('select[data-option],select[data-repo-type],[data-action=installVerify],[data-action=installAnalyze],[data-action=installRequest],[data-action=cancelInstall],[data-action=roles],form[data-form=roles] button,form[data-form=delay] button'))control.disabled=offline
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
-    if(['star','follow','followBeta','policy','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert','sourceTranslate'].includes(name)&&
+    if(['star','follow','followBeta','policy','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert'].includes(name)&&
       (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
-    if(!name||['sourceMute','sourceTranslate','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
+    if(!name||['keepFolder','delayFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -130,7 +146,7 @@ function render(animated=false){
   if(alertSource&&!state.repos.some(r=>r.id===alertSource&&r.active))alertSource=''
   const hash=page
   const body={
-    home:()=>home(state,offline),repo:()=>repos(state,filter,query),bell:()=>alerts(state,alertFilter,alertQuery,alertSource),
+    home:()=>home(state,offline),repo:()=>repos(state,filter,query,repoFilter),bell:()=>alerts(state,alertFilter,alertQuery,alertSource),
     download:()=>transfers(state,offline),settings:()=>settings(state)
   }[page]()
   if(view.dataset.render!==hash||lastBody!==body){
@@ -160,7 +176,7 @@ function render(animated=false){
   $('#offline').hidden=!offline
   if(offline)$('#offline').textContent='Hors ligne · Données du '+short(lastSync)+' à '+clock(lastSync)
   if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','diag','detail','repoInfo','installation','history'].includes(popup)){
-    const [,html]=sheet(state,popup,item,offline)
+    const [,html]=sheet(state,popup,item,offline,translationView)
     const content=$('#sheet-body')
     if(content&&lastSheet!==html){
       const offset=dlg.scrollTop
@@ -180,6 +196,14 @@ function render(animated=false){
   $('#splash').hidden=true
 }
 function hide(){
+  inflightNote=null
+  clearTimeout(noteTimer)
+  noteFailure=null
+  if(state&&item){
+    const r=state.repos.find(r=>r.id===item||r.releases.some(p=>p.id===item))
+    if(r&&!translationOptions(state,r).keepOriginal)latestNote=null
+  }
+  translationView=''
   popup='';item=''
   $('#phone').append(toast)
   if(dlg.open)dlg.close()
@@ -194,6 +218,7 @@ function modal(heading,body){
   readOnly()
 }
 function show(type,id=''){
+  translationView=''
   popup=type;item=id
   if(type==='detail')void loadNotes(id)
   if(type==='installation')void loadGuide()
@@ -214,10 +239,11 @@ function go(name){
 }
 function clear(keepPending=false,showJoin=false){
   latestNote=null
+  recentTranslations.clear()
   sequence++
   hide()
   state=null;renewedAt=0;stamp='';etag='';lastNotice=null;offline=false;pendingRelease=''
-  page='home';filter='all';query='';alertQuery='';alertSource='';alertFilter='all'
+  page='home';filter='all';query='';repoFilter='';alertQuery='';alertSource='';alertFilter='all'
   for(const key of Object.keys(positions))delete positions[key]
   pane.scrollTop=0
   localStorage.removeItem(cacheKey)
@@ -323,7 +349,13 @@ function apply(value){
     if(value.demo||value.prefs.cache){
       localStorage.removeItem('rt-contact')
       // Le cache connecté est volontaire. Ne garder ni appareil, ni commande, ni identifiant de session.
-      const {devices,commands,installRequests,notices,vapid,...snapshot}=value
+      const {devices,commands,installRequests,retention72,notices,vapid,...snapshot}=value
+      snapshot.repos=snapshot.repos.map(r=>translationOptions(value,r).keepOriginal?r:
+        {...r,releases:r.releases.map(p=>{
+          if(!p.original||stateOf(p)!=='ready')return p
+          const {original,...kept}=p
+          return {...kept,onlineOriginal:true}
+        })})
       const cached={...snapshot,commands:[],notices:[],devices:[],saved:Date.now()}
       try{localStorage.setItem(cacheKey,JSON.stringify(cached))}catch{}
     }else{
@@ -341,7 +373,8 @@ function apply(value){
   }
 }
 function plan(){
-  const moving=['repoInfo','installation'].includes(popup)&&state?.prefs.sync||state?.pc&&(state.installRequests?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+  const activeNote=state&&popup==='detail'&&['working','queued'].includes(stateOf(currentNote(item)||{}))
+  const moving=(['repoInfo','installation'].includes(popup)||activeNote)&&state?.prefs.sync||state?.pc&&(state.installRequests?.length||state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
   nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
@@ -415,27 +448,57 @@ async function act(kind,target,value){
   finally{control?.classList.remove('spinning');busy=false}
 }
 let latestNote=null
+let inflightNote=null,noteTimer,noteFailure
+function currentNote(id){
+  for(const r of state.repos){
+    if(!r.active)continue
+    const p=r.releases.find(v=>v.id===id)
+    if(p)return p
+  }
+}
+const noteKey=p=>[p.id,p.detail,p.aiStatus,p.aiState,p.aiKind,p.aiRevision||0].join(':')
 function loadGuide(){
   const r=state.repos.find(r=>r.id===item&&r.active)
   const p=guideRelease(r)
-  if(p&&r.translate!==false)return loadNotes(p.id)
+  if(p&&translationOptions(state,r).mode!=='original')return loadNotes(p.id)
 }
-async function loadNotes(id){
-  const p=releases(state).find(v=>v.p.id===id)?.p
-  if(!p?.detail||p.withdrawn||offline||p.original)return
-  const key=id+':'+p.detail+':'+p.aiStatus+':'+(p.aiRevision||0)
+async function loadNotes(id,force=false){
+  const p=currentNote(id)
+  if(!p?.detail||p.withdrawn||offline)return
+  const key=noteKey(p)
+  if(force||noteFailure?.key!==key){clearTimeout(noteTimer);noteFailure=null}
+  if(noteFailure?.after>Date.now()){p.notesError=true;return}
   if(latestNote?.key===key){Object.assign(p,latestNote.value);render();return}
+  if(inflightNote?.key===key)return
+  const task=inflightNote={key}
   try{
-    const {detail,original,notes}=await request('notes',{target:id})
-    if(!state||p.detail!==detail)return
+    const {detail,original,notes,summaryNotes,fullNotes,aiRevision}=await request('notes',{target:id})
+    if(!state||inflightNote!==task||p.detail!==detail||aiRevision!=null&&p.aiRevision!=null&&aiRevision!==p.aiRevision)return
     const sameSheet=popup==='detail'&&item===id||popup==='installation'&&guideRelease(state.repos.find(r=>r.id===item))?.id===id
     if(!sameSheet)return
-    const current=releases(state).find(v=>v.p.id===id)?.p
-    if(current?.detail!==detail||p.aiStatus!==current.aiStatus||p.aiRevision!==current.aiRevision)return
-    latestNote={key,value:{original,notes}}
+    const current=currentNote(id)
+    if(!current||noteKey(current)!==key)return
+    noteFailure=null
+    clearTimeout(noteTimer)
+    latestNote={key,value:{original,notes:notes||current.notes,summaryNotes,fullNotes,notesError:false}}
     Object.assign(current,latestNote.value)
     render()
-  }catch{if(state&&item===id)message('Notes indisponibles · rouvre la fiche pour réessayer')}
+  }catch{
+    if(state&&item===id&&task===inflightNote){
+      const current=currentNote(id)
+      if(current&&noteKey(current)===key){
+        const n=(noteFailure?.n||0)+1
+        const delay=[3000,10000,30000,60000][n-1]
+        noteFailure={n,key,after:delay?Date.now()+delay:Infinity}
+        clearTimeout(noteTimer)
+        if(delay)noteTimer=setTimeout(()=>{
+          if(state&&item===id&&popup==='detail')void loadNotes(id)
+        },delay+40)
+        current.notesError=true
+        render()
+      }
+    }
+  }finally{if(inflightNote===task)inflightNote=null}
 }
 let journalCursor=[null],journalIndex=0,journalNext=null
 async function journal(index){
@@ -480,6 +543,44 @@ document.addEventListener('click',async ev=>{
   if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
+  if(k==='translationSettings')return show(k,id)
+  if(k==='inheritTranslation'){
+    if(await act('translationSettings',id,null))show('repoInfo',id)
+    return
+  }
+  if(k==='refreshNotes')return loadNotes(id,true)
+  if(['chooseTranslation','copyTranslation','retryTranslation'].includes(k)){
+    const p=releases(state).find(v=>v.p.id===id)?.p
+    if(!p||p.withdrawn||popup!=='detail'||item!==id)return
+    if(k==='copyTranslation'){
+      const text=translationCopy(p,translationView)
+      if(!text)return
+      try{await navigator.clipboard.writeText(text);message('Traduction copiée')}
+      catch{message('Copie indisponible sur cet appareil')}
+      return
+    }
+    const mode=k==='retryTranslation'?'retry':b.dataset.view
+    if(mode!=='retry'&&available(p,mode)){translationView=mode;render();return}
+    if(recentTranslations.get(id)>Date.now())return message('Une demande vient d’être envoyée')
+    recentTranslations.set(id,Date.now()+30000)
+    translationView=mode==='retry'?'':mode
+    latestNote=null
+    if(!await act('translationRequest',id,mode))translationView=''
+    if(state&&popup==='detail'&&item===id){render();void loadNotes(id)}
+    return
+  }
+  if(k==='delayFolder'||k==='keepFolder')return act('retention',id,k==='keepFolder'?'keep':'delay')
+  if(k==='roles')return show('roles',id)
+  if(k==='clearRoles'){
+    const release=b.closest('form').dataset.release
+    if(await act('asset-policy',id,null))show('detail',release)
+    return
+  }
+  if(k==='cancelInstall'){
+    const command=state.installRequests?.find(c=>c.target===id)
+    if(command?.cancelId)await act('install-request',id,{kind:'cancel',id:command.cancelId})
+    return
+  }
   if(k==='installation'){
     $('#notice')?.remove()
     return show('installation',id)
@@ -521,10 +622,10 @@ document.addEventListener('click',async ev=>{
     if(await change(r,'local',v))show('repoInfo',r.id)
     return
   }
-  if(['sourceMute','sourceAlert','sourceTranslate'].includes(k)){
+  if(['sourceMute','sourceAlert'].includes(k)){
     const r=state.repos.find(r=>r.id===id)
-    const field={sourceMute:'mute',sourceAlert:'transferAlert',sourceTranslate:'translate'}[k]
-    return change(r,field,field==='mute'?!r.mute:(r[field]??(field==='transferAlert'?state.prefs.confirmTransfer:true))===false)
+    const field={sourceMute:'mute',sourceAlert:'transferAlert'}[k]
+    return change(r,field,field==='mute'?!r.mute:(r.transferAlert??state.prefs.confirmTransfer)===false)
   }
   if(k==='followBeta'||k==='policy'||k==='sourceZip'){
     const r=state.repos.find(r=>r.id===id)
@@ -535,7 +636,7 @@ document.addEventListener('click',async ev=>{
   }
   if(k==='diag')$('#notice')?.remove()
   if(k==='go')return go(id)
-  if(k==='updates'||k==='tracked'){query='';filter=k==='updates'?'updates':'all';positions.repo=0;return go('repo')}
+  if(k==='updates'||k==='tracked'){query='';repoFilter='';filter=k==='updates'?'updates':'all';positions.repo=0;return go('repo')}
   if(k==='filter'){filter=id;return render()}
   if(k==='alerts'){alertFilter=id;return render()}
   if(k==='close')return hide()
@@ -613,19 +714,30 @@ document.addEventListener('input',ev=>{
   if(ev.target.id==='alerts-query'){alertQuery=ev.target.value;return render()}
   if(ev.target.id==='query'){
     query=ev.target.value
-    $('#results').innerHTML=repoList(state,filter,query)
+    $('#results').innerHTML=repoList(state,filter,query,repoFilter)
     readOnly()
   }
 })
 document.addEventListener('change',async ev=>{
+  if(ev.target.id==='repo-filter'){repoFilter=ev.target.value;return render()}
+  if(ev.target.dataset.repoType){
+    const select=ev.target
+    const r=state.repos.find(row=>row.id===select.dataset.repoType)
+    if(!r)return
+    select.disabled=true
+    if(!await act('change',r.id,{field:'repoType',before:r.repoType??null,next:select.value}))select.value=r.repoType||'unknown'
+    select.disabled=offline
+    return
+  }
   if(ev.target.dataset.option){
     const select=ev.target
     const {option:field,target}=select.dataset
     const row=target==='global'?state?.prefs:state?.repos.find(r=>r.id===target)
     if(!row)return
     const before=row.install72?.[field]??null
-    const next=select.value===''?null:field==='method'?select.value:select.value==='true'
     const original=target==='global'?String(installOptions(state)[field]):String(before??'')
+    if(field==='cleanupHours'&&select.value==='custom'){select.value=original;return show('delay',target)}
+    const next=select.value===''?null:field==='method'?select.value:field==='cleanupHours'?Number(select.value):select.value==='true'
     select.disabled=true
     if(!await act('install-pref',target,{field,before,next}))select.value=original
     select.disabled=offline
@@ -640,7 +752,30 @@ document.addEventListener('change',async ev=>{
 })
 document.addEventListener('submit',async ev=>{
   ev.preventDefault()
+  if(ev.target.dataset.form==='translation'){
+    const {id}=ev.target.dataset
+    const prefs=settingsFrom(ev.target)
+    if(prefs.summaryAt<=prefs.simpleAt)return message('Le seuil du résumé doit dépasser celui de la simplification.')
+    latestNote=null
+    if(await act('translationSettings',id,prefs)){
+      if(id==='global')hide()
+      else show('repoInfo',id)
+    }
+    return
+  }
+  if(ev.target.dataset.form==='roles'){
+    const {id,release,tag}=ev.target.dataset
+    const items=Array.from(ev.target.querySelectorAll('select[data-asset-name]'),el=>({file:el.dataset.assetName,role:el.value}))
+    if(items.filter(a=>a.role==='primary').length!==1)return message('Choisis un seul fichier principal')
+    if(await act('asset-policy',id,{tag,items}))show('detail',release)
+    return
+  }
   const value=new FormData(ev.target).get('value').trim()
+  if(ev.target.dataset.form==='delay'){
+    const {id,before}=ev.target.dataset
+    if(await act('install-pref',id,{field:'cleanupHours',before:before===''?null:Number(before),next:Number(value)}))show('installation',id)
+    return
+  }
   if(['editVersion','editCategory'].includes(ev.target.dataset.form)){
     const r=state.repos.find(r=>r.id===ev.target.dataset.id)
     const version=ev.target.dataset.form==='editVersion'
@@ -651,7 +786,7 @@ document.addEventListener('submit',async ev=>{
   if(ev.target.dataset.form==='join'){
     try{await request('join',{pin:value});retain([]);await sync(true);go('home')}
     catch(err){message(err.status?err.message:'Service indisponible')}
-  }else if(await act('add','',value)){filter='all';query='';go('repo')}
+  }else if(await act('add','',value)){filter='all';query='';repoFilter='';go('repo')}
 })
 dlg.addEventListener('cancel',e=>{e.preventDefault();hide()})
 document.addEventListener('error',ev=>{
@@ -776,7 +911,7 @@ async function live(){
     const r=await (await fetch('/live',{cache:'no-store',headers:{'X-Preview':screen,'X-Visible':document.hidden?'no':'yes'}})).json()
     if(!r.hot)return
     if(revision&&revision!==r.revision){
-      sessionStorage.setItem('reload',JSON.stringify({y:pane.scrollTop,query,filter,alertFilter,alertQuery,alertSource,popup,item}))
+      sessionStorage.setItem('reload',JSON.stringify({y:pane.scrollTop,query,filter,repoFilter,alertFilter,alertQuery,alertSource,popup,item}))
       return location.reload()
     }
     revision=r.revision
@@ -840,7 +975,7 @@ async function start(){
   if(!state)return
   const last=JSON.parse(sessionStorage.getItem('reload')||'null')
   sessionStorage.removeItem('reload')
-  if(last){query=last.query;filter=last.filter;alertFilter=last.alertFilter;alertQuery=last.alertQuery||'';alertSource=last.alertSource||''}
+  if(last){query=last.query;filter=last.filter;repoFilter=last.repoFilter||'';alertFilter=last.alertFilter;alertQuery=last.alertQuery||'';alertSource=last.alertSource||''}
   route()
   if(last){
     pane.scrollTop=last.y

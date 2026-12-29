@@ -31,6 +31,25 @@ SCRIPT = {".cmd", ".bat", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf"
           ".pif", ".scf", ".msp", ".py", ".pyw", ".sh", ".jar"}
 SHA = re.compile("[0-9a-f]{64}")
 MAX_CONFIG = 512 * 1024
+PLAYER_DATA = re.compile(
+    r"(?i)(?:^|[/._ -])(?:saves?|sauvegardes?|progress(?:ion)?|players?|profiles?|profils?|"
+    r"presets?|preferences?|choix|choices?|names?|users?|userdata|outfits?|tenues?|captures?|"
+    r"screenshots?|photos?|settings|réglages?|options?|personal|personnel|custom)(?:$|[/._ -])")
+
+
+def personal_role(name):
+    """Les ressources statiques d'un paquet ne rendent pas les données locales remplaçables."""
+    path = Path(name)
+    suffix = path.suffix.casefold()
+    if any(p.casefold() == ".data" for p in path.parts) or suffix in {
+        ".data", ".save", ".sav", ".db", ".sqlite", ".sqlite3", ".bak", ".log", ".state"
+    }:
+        return "progress"
+    if suffix in CONFIG or suffix in {".txt", ".conf", ".yml", ".yaml", ".properties"}:
+        return "configuration"
+    if suffix not in {".asi", ".dll", ".luau", ".lua", ".js", ".exe"} and PLAYER_DATA.search(path.as_posix()):
+        return "personal"
+    return None
 
 
 class Blocked(ValueError):
@@ -144,8 +163,8 @@ def _repo(name):
     return name.lower()
 
 
-def _scan(source):
-    """Le manifeste de répertoire est identique à archives65.fingerprint."""
+def _scan(source, *, proof=None):
+    """Un manifeste sélectif ne donne accès qu'aux fichiers vérifiés de la sélection."""
     records, directories, seen = {}, [], set()
     total = 0
 
@@ -157,6 +176,20 @@ def _scan(source):
         _check(total <= az.LIMIT, "size", "Volume des fichiers excessif.")
         records[rel] = (_digest(path), size)
 
+    if isinstance(proof, dict):
+        _check(source.is_dir() and 0 < len(proof) <= az.COUNT,
+               "integrity", "Manifeste de sélection invalide.")
+        for name, expected in proof.items():
+            rel = _rel(name)
+            _check(name == rel and _key(rel) not in seen and isinstance(expected, str) and SHA.fullmatch(expected),
+                   "integrity", "Entrée du manifeste incorrecte.")
+            seen.add(_key(rel))
+            add(_safe(source / rel), rel)
+            _check(records[rel][0] == expected, "integrity", "Fichier de la sélection modifié.")
+        directories = sorted({p.as_posix() for rel in records for p in Path(rel).parents
+                              if p.as_posix() != "."})
+        entries = [(name, value[0]) for name, value in records.items()]
+        return records, directories, az.manifest(entries + [(name + "/", "") for name in directories])
     if source.is_file():
         add(source, _rel(source.name))
         return records, directories, records[source.name][0]
@@ -201,10 +234,13 @@ def suggest_rules(source, destination="mods"):
         if any(_under(path, rule["source"]) for rule in options):
             continue
         chunks = path.split("/")
-        for start in range(min(2, len(chunks))):
-            dest = next((p for p in DEFAULTS if _under(_key("/".join(chunks[start:])), p)), None)
-            if dest and start + len(dest.split("/")) < len(chunks):
-                prefix = "/".join(chunks[:start + len(dest.split("/"))])
+        for start in range(min(2, len(chunks)-1)):
+            part = _key(chunks[start])
+            length = 2 if part == "bin" and start + 2 < len(chunks) else 1
+            prefix = "/".join(chunks[:start + length])
+            key = _key("/".join(chunks[start:start+length]))
+            dest = {"plugins":"bin/plugins", "scripts":"bin/scripts"}.get(key, key)
+            if dest in DEFAULTS:
                 options.append({"source": prefix, "destination": dest})
                 break
     return options or [{"source": ".", "destination": _rel(destination)}]
@@ -317,6 +353,10 @@ class Manager:
     def _closed(self):
         _check(self.game_open() is False, "game", "Installation différée, jeu ouvert ou état inconnu.")
 
+    @staticmethod
+    def _personal(rel):
+        return bool(personal_role(rel))
+
     @contextmanager
     def _lock(self):
         _mkdir(self.home)
@@ -376,13 +416,14 @@ class Manager:
             dest = self._target(rel)
             actual = _current(dest)
             matched |= actual == expected
-            if actual != expected and not (actual and Path(rel).suffix.casefold() in CONFIG):
+            if actual != expected and not (actual and self._personal(rel)):
                 verified = False
             else:
                 size += _stamp(dest)[2]
         blobs = {c["sha256"] for c in item.get("configs", [])}
         for record in receipts:
             blobs.update(before for _, before, _ in record["files"] if before)
+            blobs.update(digest for _, digest in record.get("preserved", []))
             blobs.update(c["sha256"] for c in record["prior"].get("configs", []))
         allocated = sum(_stamp(self._blob(d))[2] for d in blobs if self._blob(d).exists())
         return dict(version=item.get("version"), verified=verified and matched, files=len(owned), bytes=size,
@@ -393,9 +434,10 @@ class Manager:
     def verify(self, repo):
         return self.status(repo)
 
-    def plan(self, repo, version, source, rules, *, proof=None, guide="", dependencies=()):
+    def plan(self, repo, version, source, rules, *, proof=None, guide="", dependencies=(), keep_other=False):
         """Aucune écriture ici. La signature approuve une méthode, jamais une commande."""
         key = _repo(repo)
+        _check(type(keep_other) is bool, "rules", "Politique de conservation invalide.")
         _check(isinstance(version, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}", version),
                "version", "Version incorrecte.")
         base = _safe(source)
@@ -403,8 +445,8 @@ class Manager:
         _disjoint(base, self.storage)
         state = self._load()
         previous = state["installed"].get(key, {})
-        manifest, folders, actual = _scan(base)
-        _check(proof is None or actual == proof, "integrity", "Le téléchargement a changé.")
+        manifest, folders, actual = _scan(base, proof=proof)
+        _check(isinstance(proof, dict) or proof is None or actual == proof, "integrity", "Le téléchargement a changé.")
         _check(isinstance(rules, (list, tuple)) and 0 < len(rules) <= az.COUNT,
                "rules", "Vérifie les règles de copie.")
         mappings, excluded = {}, set()
@@ -424,6 +466,7 @@ class Manager:
             mappings.setdefault(src, []).append(dst)
         _check(mappings, "rules", "Aucune règle de copie active.")
         owners = {_key(dest): mod for mod, item in state["installed"].items() for dest in item["owned"]}
+        shared = set(state.get("shared", ()))
         owned = previous.get("owned", {})
         targets = set()
         total = 0
@@ -441,7 +484,8 @@ class Manager:
                 conflicts.append(f"{name} · intervention manuelle requise, aucune exécution.")
                 continue
             if base.is_file():
-                _check(extension in CONFIG | {".asi", ".dll"}, "source", "Format individuel non pris en charge.")
+                _check(extension in CONFIG | {".asi", ".dll", ".luau"} or extension == ".lua" and guide,
+                       "source", "Format individuel non pris en charge ou guide requis.")
             src = base / name if base.is_dir() else base
             # Une correspondance explicite a priorité sur celle du dossier parent.
             for d in mappings[s]:
@@ -465,16 +509,20 @@ class Manager:
                 reason = ""
                 if token in self.game_files:
                     reason = "fichier du jeu protégé"
+                elif token in shared:
+                    reason = "composant partagé entre plusieurs dépôts"
                 elif owner and owner != key:
                     reason = "fichier appartenant à un autre dépôt"
                 elif owner and rel not in owned:
                     reason = "casse ou orthographe de la destination modifiée"
-                elif was is not None and extension in CONFIG:
+                elif was is not None and self._personal(rel):
                     action = "keep"
-                    if was != digest:
+                    if was != digest and extension in CONFIG:
                         configs.append(dict(destination=rel, sha256=digest, **_config_proposal(path, src)))
                 elif owner and was != owned[rel]:
                     reason = "fichier modifié ou retiré manuellement"
+                elif was == digest and not owner:
+                    action = "adopt"
                 elif was and not owner:
                     reason = "fichier d’origine inconnue"
                 else:
@@ -487,11 +535,20 @@ class Manager:
         # Une ancienne ressource n'est retirée qu'après nouvelle validation de la
         # structure et uniquement si le contenu correspond encore à notre inventaire.
         for rel, digest in owned.items():
-            if _key(rel) in targets or Path(rel).suffix.casefold() in CONFIG:
+            if _key(rel) in targets:
+                continue
+            if self._personal(rel):
+                # L'absence d'un modèle dans la nouvelle archive ne retire pas la configuration du joueur.
+                if keep_other:
+                    was = _current(self._target(rel))
+                    if was and _key(rel) not in self.game_files:
+                        files.append(dict(source=None, destination=rel, action="keep", sha256=was, before=was, size=0))
                 continue
             was = _current(self._target(rel))
-            if was != digest or _key(rel) in self.game_files:
+            if was != digest or _key(rel) in self.game_files | shared:
                 conflicts.append(f"{rel} · ancien fichier modifié ou protégé, retrait suspendu.")
+            elif keep_other:
+                files.append(dict(source=None, destination=rel, action="same", sha256=digest, before=was, size=0))
             else:
                 files.append(dict(source=None, destination=rel, action="remove", sha256=None,
                                   before=was, size=0))
@@ -507,15 +564,20 @@ class Manager:
             "destinations": [[f["source"], f["destination"]] for f in files if f["source"]],
             "règles": _hash(rules)
         }
+        if keep_other:
+            method["conservation"] = sorted(f["destination"] for f in files if f["source"] is None)
         old = previous.get("method")
-        changes = [label for label, value in method.items() if old and old.get(label) != value]
+        changes = sorted(k for k in old.keys() | method.keys() if old.get(k) != method.get(k)) if old else []
         signature = _hash([self.identity, key, method])
+        adoption = any(f["action"] == "adopt" for f in files)
         return dict(repo=key, version=version, files=files, scripts=scripts, skipped=skipped, configs=configs,
-                    conflicts=conflicts, changes=changes, ready=not conflicts and not changes,
+                    conflicts=conflicts, changes=changes, ready=not conflicts and not changes and not adoption,
+                    adoption=adoption,
                     signature=signature, method=method, previousMethod=old, proof=actual,
                     bytes=sum(f["size"] for f in files if f["action"] in ("copy", "replace")),
                     _request=dict(repo=key, version=version, source=str(base), rules=rules,
-                                  proof=actual, guide=guide, dependencies=dependencies))
+                                  proof=dict(proof) if isinstance(proof, dict) else actual,
+                                  guide=guide, dependencies=dependencies, keep_other=keep_other))
 
     def _blob(self, digest):
         _check(SHA.fullmatch(digest))
@@ -560,6 +622,7 @@ class Manager:
             fresh = self.plan(**plan["_request"])
             _check(fresh == plan, "changed", "Le plan a changé. Vérifie les fichiers à nouveau.")
             _check(not fresh["conflicts"], "conflict", "Résous les conflits avant l’installation.")
+            _check(not fresh["adoption"], "unapproved", "Analyse puis adopte les fichiers identiques sur ce PC.")
             state, repo = self._load(), fresh["repo"]
             base = _safe(fresh["_request"]["source"])
             def source(name):
@@ -587,6 +650,92 @@ class Manager:
             self._commit(state, repo, new, steps, templates)
             return self.status(repo)
 
+    def reinstall_plan(self, plan, info):
+        """Consentement local lié à une transition précise et aux données à conserver."""
+        def refuse(reason):
+            return dict(eligible=False, consent=None, reason=reason)
+        decision = info.get("update") or {}
+        codes = set(decision.get("codes", ()))
+        if (decision.get("kind") != "clean" or "clean" not in codes or codes - {"clean", "replace", "merge"}
+                or not info.get("complete") or info.get("dependencies") or info.get("scripts")
+                or info.get("scriptAssets") or info.get("reinstall", {}).get("protected")):
+            return refuse("Des instructions particulières nécessitent une intervention manuelle.")
+        if (not plan or plan["scripts"] or plan["conflicts"] or plan["adoption"]
+                or plan["_request"]["dependencies"] or plan["_request"]["keep_other"]
+                or not info.get("guideHash") or info["guideHash"] != plan["_request"]["guide"]):
+            return refuse("Vérifie les sources, les dépendances et la propriété des fichiers.")
+        state = self._load()
+        prior = state["installed"].get(plan["repo"])
+        if not prior or not prior["owned"] or prior["version"] == plan["version"]:
+            return refuse("Il faut une ancienne installation gérée et une nouvelle version.")
+        protected = self.game_files | set(state.get("shared", ()))
+        fingerprints = {}
+        for rel, expected in prior["owned"].items():
+            actual = _current(self._target(rel))
+            if not actual or _key(rel) in protected or (not self._personal(rel) and actual != expected):
+                return refuse("Un ancien fichier est absent, partagé, protégé ou modifié.")
+            fingerprints[rel] = actual
+        modules = False
+        for row in plan["files"]:
+            rel, action = row["destination"], row["action"]
+            if (action not in {"copy", "replace", "remove", "keep", "same"} or _key(rel) in protected
+                    or _current(self._target(rel)) != row["before"]):
+                return refuse("La destination ou les fichiers ont changé.")
+            if self._personal(rel):
+                if action != "keep":
+                    return refuse("Une configuration ou une progression nécessite une décision.")
+                fingerprints[rel] = row["before"]
+                continue
+            if Path(rel).suffix.casefold() not in {".asi", ".dll", ".luau", ".lua", ".pak"}:
+                return refuse("Seuls les composants identifiés peuvent être réinstallés.")
+            if action != "copy" and prior["owned"].get(rel) != row["before"]:
+                return refuse("La propriété de ce composant est incertaine.")
+            if action != "remove":
+                modules = True
+        if not modules:
+            return refuse("Il manque le module principal.")
+        consent = _hash(["reinstall", self.identity, prior, fingerprints, plan["repo"], plan["version"],
+                         plan["proof"], plan["signature"], plan["files"], decision])
+        return dict(eligible=True, consent=consent, reason="Accord ponctuel obligatoire sur ce PC.")
+
+    def reinstall(self, plan, info, *, approved):
+        """Ne jamais réutiliser l'approbation durable d'une méthode de copie."""
+        self._closed()
+        with self._lock():
+            fresh = self.plan(**plan["_request"])
+            _check(plan == fresh, "changed", "Le plan de réinstallation a changé.")
+            confirmation = self.reinstall_plan(fresh, info)
+            _check(confirmation["eligible"] and approved == confirmation["consent"],
+                   "unapproved", "Valide le plan complet de cette version sur le PC.")
+            repo = fresh["repo"]
+            state = self._load()
+            prior = state["installed"][repo]
+            preserved = {rel for rel in prior["owned"] if self._personal(rel)}
+            new = dict(version=fresh["version"], signature=None, method=fresh["method"],
+                       configs=fresh["configs"], owned={rel:prior["owned"][rel] for rel in preserved})
+            base = _safe(fresh["_request"]["source"])
+            steps, templates = [], []
+            for item in fresh["files"]:
+                rel, digest = item["destination"], item["sha256"]
+                action = item["action"]
+                src = _safe(base / _rel(item["source"])) if base.is_dir() and item["source"] else base
+                if action == "keep":
+                    preserved.add(rel)
+                    if digest != item["before"]:
+                        templates.append((src, digest))
+                    continue
+                if digest:
+                    new["owned"][rel] = digest
+                if action == "same":
+                    preserved.add(rel)
+                else:
+                    steps.append((rel, item["before"], digest, src if digest else None))
+            saved = [[rel, _digest(self._target(rel))] for rel in sorted(preserved)]
+            _check(self.reinstall_plan(fresh, info)["consent"] == approved, "changed",
+                   "Des données ont changé depuis l’accord.")
+            self._commit(state, repo, new, steps, templates, preserved=saved)
+            return self.status(repo)
+
     def restore(self, repo):
         key = _repo(repo)
         self._closed()
@@ -597,12 +746,13 @@ class Manager:
             record = receipts[-1]
             prior = record["prior"]
             others = {_key(p) for name, item in state["installed"].items() if name != key for p in item["owned"]}
+            others.update(state.get("shared", ()))
             _check(not any(_key(p) in others for p in prior["owned"]), "conflict",
                    "Un autre dépôt utilise un ancien fichier. Restauration suspendue.")
             steps = []
             for rel, before, after in record["files"]:
                 actual = _current(self._target(rel))
-                if actual != after and before is None and Path(rel).suffix.casefold() in CONFIG:
+                if actual != after and before is None and self._personal(rel):
                     # Ce modèle a été personnalisé après sa création. Ne jamais le retirer.
                     continue
                 _check(_key(rel) not in self.game_files | others and actual == after,
@@ -622,19 +772,20 @@ class Manager:
                "space", "Espace disque insuffisant pour la copie et sa sauvegarde.")
         return backup
 
-    def _commit(self, state, repo, new, steps, templates):
+    def _commit(self, state, repo, new, steps, templates, *, preserved=()):
         prior = state["installed"].get(repo)
-        size = self._space(steps, templates)
+        snapshots = [*templates, *((self._target(rel), digest) for rel, digest in preserved)]
+        size = self._space(steps, snapshots)
         if prior:
             self._verify_item(prior)
-        for src, digest in templates:
+        for src, digest in snapshots:
             self._stash(src, digest)
         for rel, before, after, src in steps:
             if after:
                 _check(_current(src) == after, "integrity", "Source de copie incomplète.")
             if before:
                 self._stash(self._target(rel), before)
-        receipt = dict(prior=prior, files=[[r, b, a] for r, b, a, _ in steps],
+        receipt = dict(prior=prior, files=[[r, b, a] for r, b, a, _ in steps], preserved=list(preserved),
                        bytes=size, at=int(time.time()), repo=repo, operation=uuid.uuid4().hex)
         self._closed()
         state["pending"] = receipt
@@ -647,6 +798,9 @@ class Manager:
                     last = time.monotonic()
                 self._replace(rel, before, after, src, receipt["operation"])
             self._verify_item(new)
+            for rel, digest in preserved:
+                _check(_current(self._target(rel)) == digest, "changed",
+                       "Fichier personnalisé modifié pendant la réinstallation.")
             history = state["backups"].setdefault(repo, [])
             obsolete = []
             if prior:
@@ -665,7 +819,7 @@ class Manager:
     def _verify_item(self, item):
         for rel, digest in item["owned"].items():
             actual = _current(self._target(rel))
-            _check(actual == digest or (actual and Path(rel).suffix.casefold() in CONFIG),
+            _check(actual == digest or (actual and self._personal(rel)),
                    "integrity", "Fichier installé non conforme.")
         for entry in item.get("configs", []):
             _check(_current(self._blob(entry["sha256"])) == entry["sha256"],
@@ -740,7 +894,8 @@ class Manager:
             return {c["sha256"] for c in item.get("configs", [])}
 
         def blobs(receipt):
-            return {b for _, b, _ in receipt["files"] if b} | templates(receipt["prior"])
+            return ({b for _, b, _ in receipt["files"] if b} | templates(receipt["prior"]) |
+                    {digest for _, digest in receipt.get("preserved", [])})
 
         live = set()
         for item in state["installed"].values():

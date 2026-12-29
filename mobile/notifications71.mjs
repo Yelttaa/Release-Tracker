@@ -24,16 +24,19 @@ export function presentation(s,n){
   const lines=[]
   const expiry=/^expiry-(30|7|1|0)$/.exec(type)
   if(type==='installation'){
-    const mark={verified:'✅',ready:'📦',manual:'🛠️',changed:'⚠️',conflict:'⚠️',game:'🎮',error:'❌',restored:'↩️'}
+    const mark={verified:'✅',ready:'📦',manual:'🛠️',changed:'⚠️',conflict:'⚠️',game:'🎮',error:'❌',restored:'↩️',reinstall:'⚠️',partial:'⚠️'}
     const next=version(n.tag),old=version(n.before)
     title=(mark[n.stage]||'📦')+' '+(name||'Installation')
-    lines.push(n.stage==='verified'?'Installation vérifiée sur ton PC':installLabels[n.stage]||'Installation')
+    lines.push(n.stage==='verified'?'Installation vérifiée sur ton PC':
+      n.stage==='ready'&&r?.repoType==='mod'?'Mod prêt à installer':
+      n.stage==='game'?'Installation différée, jeu ouvert':installLabels[n.stage]||'Installation')
     lines.push(n.stage==='verified'&&old&&next&&old!==next?old+' → '+next:next)
     if(!compact){
       if(n.stage==='verified'&&n.backup)lines.push('Sauvegarde créée.')
+      if(n.stage==='verified'&&n.reason==='reload')lines.push(reasons.reload)
       if(n.stage==='changed'&&methods[n.previousMethod]&&methods[n.method]&&n.previousMethod!==n.method)
         lines.push(methods[n.previousMethod]+' → '+methods[n.method])
-      else if(['manual','conflict','changed','error'].includes(n.stage))
+      else if(['manual','conflict','changed','error','reinstall','partial'].includes(n.stage))
         lines.push(reasons[n.reason]||'Une intervention sur ton PC est nécessaire.')
     }
   }else if(expiry){
@@ -57,7 +60,7 @@ export function presentation(s,n){
     lines.push(type==='transfer'?'Téléchargement et extraction terminés':type==='zip'?'Téléchargement terminé':'Extraction terminée')
     lines.push([tag,Number.isSafeInteger(bytes)&&bytes>0?(bytes<1024?bytes+' o':bytes<104858?size.format(bytes/1024)+' ko':size.format(bytes/1048576)+' Mo'):''].filter(Boolean).join(' · '))
     if(!compact){
-      const ext=/^(ASI|DLL|INI|JSON|XML|RAR|7Z|ZIP)$/.test(n.format)?n.format:''
+      const ext=/^(ASI|DLL|INI|JSON|XML|LUA|LUAU|PAK|TXT|RAR|7Z|ZIP)$/.test(n.format)?n.format:''
       lines.push(type==='zip'&&ext?'Fichier '+ext+' disponible sur ton PC.':'Disponible sur ton PC.')
     }
   }else if(p){
@@ -68,7 +71,8 @@ export function presentation(s,n){
     else{
       lines.push(status,tags)
       if(Number.isFinite(p.at)&&p.at>0)lines.push('Publié le '+date.format(p.at).replace(/,?\s+(\d{2}:\d{2})$/,' à $1'))
-      if(r.translate!==false&&p.preview71&&lines.join('\n').length+p.preview71.length<=158)
+      const translate=r.translate!==false&&(r.translationPrefs?.mode??s.translationPrefs?.mode)!=='original'
+      if(translate&&p.preview71&&lines.join('\n').length+p.preview71.length<=158)
         lines.push(safe(p.preview71,116))
     }
   }else lines.push('Une nouvelle alerte est disponible.')

@@ -1,6 +1,7 @@
 import {appVersion} from './build.js'
-import {installLink,installSheet,installationQueue} from './install-view.js'
-import {managed} from './install72.js'
+import {translationBlock,translationForm,diagnostics} from './translation-view.js'
+import {installLink,installSheet,installationQueue,typeField,assetEditor,customDelay,delayLabel} from './install-view.js'
+import {managed,repoTypes,typeOf,selectedAssets,installOptions} from './install72.js'
 import {availableFiles,format} from './assets.js'
 import {versions,compare,counts,installation,statistics} from './versions.js'
 import {icon,avatar} from './art.js'
@@ -17,13 +18,14 @@ const amount=n=>n>0&&n<1/1024?Math.max(1,Math.round(n*1048576))+' o':
 const date=t=>short(t)+' à '+clock(t)
 const jobLabel=j=>j.recycled?'Dossier mis à la corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
 const fileLabel=a=>'<span class="asset-kind">'+e(format(a.file))+'</span><span class="grow">'+e(a.file)+'</span><span class="asset-size">'+amount(a.size)+'</span>'
-function filePicker(options){
+function filePicker(options,r,p){
   if(!options.length)return ''
   if(options.length===1)return '<div class="file">'+fileLabel(options[0])+'</div>'
   let first=true
+  const chosen=r.assetPolicy?selectedAssets(r,p):null
   return '<fieldset class="assets"><legend>Choisir les fichiers</legend>'+options.map(a=>{
     const state=a.pending?'En attente du PC':a.job?jobLabel(a.job):''
-    const select=!state&&first
+    const select=!state&&(chosen?chosen.some(v=>v.asset===a.asset):first)
     if(select)first=false
     const input=state?'':'<input type="checkbox" name="asset" value="'+a.asset+'"'+(select?' checked':'')+'>'
     return '<label class="file">'+input+fileLabel(a)+'</label>'+
@@ -38,20 +40,23 @@ function versionLine(r){
   const value=r.local?(r.verifiedTag===r.local?'Vérifiée · ':'Déclarée · ')+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non détectée'
   return value+(hasUpdate(r)?' → <b>'+e(versions(r).tag)+'</b>':!r.local&&!r.downloaded&&r.tag?' · '+e(r.tag):'')
 }
-export function repoList(s,filter,query){
-  const list=s.repos.filter(r=>(filter==='off'?!r.active:filter==='updates'?hasUpdate(r):
+export function repoList(s,filter,query,type=''){
+  const list=s.repos.filter(r=>(!type||type===typeOf(r))&&(filter==='off'?!r.active:filter==='updates'?hasUpdate(r):
     filter==='fav'?r.star&&r.active:r.active)&&
     (r.name+' '+r.owner+'/'+r.slug+' '+(r.category||'')).toLowerCase().includes(query.trim().toLowerCase()))
   return list.length?panel(list.map(r=>`<div class="row source">${btn('repoInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+(hasUpdate(r)?' <i class="unread"></i>':'')+'</strong><span class="sub">'+
     versionLine(r)+'</span></span>','profile','',r.id)}
     ${btn('star',icon('star',21,r.star),'round '+(r.star?'gold':''),r.star?'Retirer des favoris':'Ajouter aux favoris',r.id)}</div>`).join('')):empty('Aucun dépôt à afficher','repo')
 }
-export function repos(s,f,q){
-  const counts=[r=>r.active,r=>r.active&&r.star,hasUpdate,r=>!r.active].map(fn=>s.repos.filter(fn).length)
+export function repos(s,f,q,type=''){
+  const scope=s.repos.filter(r=>!type||type===typeOf(r))
+  const counts=[r=>r.active,r=>r.active&&r.star,hasUpdate,r=>!r.active].map(fn=>scope.filter(fn).length)
+  const options=Object.entries(repoTypes).map(([v,name])=>'<option value="'+v+'"'+(type===v?' selected':'')+'>'+e(name)+'</option>').join('')
   return title('Dépôts',btn('add',icon('plus',23),'fab','Ajouter un dépôt'))+
-    '<label class="search">'+icon('search')+'<input id="query" autocomplete="off" type="search" placeholder="Rechercher un dépôt" aria-label="Rechercher" value="'+e(q)+'"></label>'+
+    '<div class="find"><label class="search">'+icon('search')+'<input id="query" autocomplete="off" type="search" placeholder="Rechercher" aria-label="Rechercher" value="'+e(q)+'"></label>'+
+    '<select aria-label="Filtrer par type de dépôt" id="repo-filter"><option value="">Tous les types</option>'+options+'</select></div>'+
     choice('filter',f,[['all','Suivis'],['fav','Favoris'],['updates','Mises à jour'],['off','Retirés']].map(([key,label],i)=>[key,label+'<span class="total">'+counts[i]+'</span>']))+
-    '<div id="results">'+repoList(s,f,q)+'</div>'
+    '<div id="results">'+repoList(s,f,q,type)+'</div>'
 }
 export function alerts(s,f,q='',source=''){
   const list=releases(s).filter(({p,r})=>!p.dismissed&&(!source||source===r.id)&&
@@ -71,6 +76,20 @@ export function alerts(s,f,q='',source=''){
     ([...days].map(([day,entries])=>'<section class="day"><h2>'+day+'</h2>'+panel(entries.map(v=>
       '<div class="swipe"><div class="tools">'+action('toggleRead',v.p.id,'bell',v.p.read?'Non lue':'Lue','')+
       action('dismiss',v.p.id,'trash','Supprimer','erase')+'</div>'+releaseRow(v,true)+'</div>').join(''))+'</section>').join('')||empty('Aucune alerte ici','bell'))
+}
+export function cleanupLabel(at){
+  const mins=Math.ceil((at-Date.now())/60000)
+  if(mins<=0)return 'Échéance atteinte · en attente du contrôle du PC'
+  return 'Nettoyage prévu dans '+(mins>=60?Math.floor(mins/60)+' h ':'')+(mins%60)+' min'
+}
+function retention(s,r,j){
+  if(j.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||typeOf(r)!=='mod')return ''
+  if(!j.cleanupAt)return '<p class="sub">Dossier conservé sur le PC</p>'
+  const pending=s.retention72?.find(c=>c.target===j.id)
+  return '<p class="sub" data-cleanup="'+j.cleanupAt+'">'+cleanupLabel(j.cleanupAt)+'</p>'+
+    (pending?'<p class="muted">'+(pending.value==='keep'?'Conservation':'Report')+' en attente de confirmation sur le PC</p>':
+      r.active&&r.approved!==false&&!r.downloadOnly?action('delayFolder',j.id,'clock','Reporter le nettoyage','row')+
+      action('keepFolder',j.id,'folder','Toujours conserver ce dossier','row'):'')
 }
 function jobCard(s,j,offline,position){
   const r=s.repos.find(v=>v.releases.some(p=>p.id===j.release))
@@ -96,6 +115,7 @@ function jobCard(s,j,offline,position){
     ${j.verified?'<p class="proof">'+icon('check',16)+'Intégrité vérifiée</p>':''}
     ${j.recycled?(r.active&&!p.withdrawn&&p.file?action('detail',p.id,'download','Voir la publication','row'):''):
       j.fileOnly&&j.state==='done'?action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):j.extracted||j.zipOnly&&j.state==='done'?'<p class="sub">'+(j.count?j.count+' fichier'+(j.count>1?'s':'')+' · ':'')+(j.removed?'Archive supprimée':'Archive conservée')+'</p>'+action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):''}
+    ${retention(s,r,j)}
     </article>`
 }
 export function transfers(s,offline){
@@ -128,8 +148,9 @@ export function settings(s){
     group('Récapitulatif quotidien',panel(on('digest','Recevoir le bilan','bell')+
       (p.digest?time('digestAt','Heure · Paris')+on('digestStars','Favoris uniquement','star')+on('digestEmpty','Même sans nouveauté','clock'):'')))+
     group('Téléchargements',panel(on('zipOnly','Conserver les archives sans extraction','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+on('installAfter','Marquer comme installée après extraction','check')+on('keepZip','Conserver le ZIP après extraction','box'))+
-      '<p class="muted installHelp">Si le nettoyage est activé sur le PC, Windows peut déplacer à la corbeille les dossiers téléchargés, vérifiés et intacts après 48 h. Les installations en attente sont exclues.</p>')+
+      '<p class="muted installHelp">Nettoyage des dossiers temporaires sur PC · '+delayLabel(installOptions(s).cleanupHours)+'. Les installations en attente et les extensions sont exclues.</p>')+
     group('Installations',panel(action('installation','global','box','Gestion des installations','row')))+
+    group('Lecture',panel(action('translationSettings','global','repo','Traduction et résumés','row')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+
     (s.demo?group('Démonstration locale',panel(s.repos.some(r=>r.releases.some(v=>v.id==='sample250'))?
@@ -137,10 +158,11 @@ export function settings(s){
     btn('logout',icon('power',19)+'Se déconnecter','danger wide')+
     '<p class="foot">Release Tracker Unified · '+(s.demo?'Démonstration locale':'Relais privé')+'</p>'
 }
-function publication(s,key,offline){
+function publication(s,key,offline,translationView){
   const found=releases(s).find(v=>v.p.id===key)
   if(!found)return empty('Publication indisponible')
   const {p,r}=found
+  const watch=typeOf(r)==='watch'
   const prior=p.labPrevious?{tag:p.labPrevious}:r.releases.slice(r.releases.indexOf(p)+1).find(x=>!x.withdrawn&&x.tag!==p.tag)
   const ignored=r.ignore===p.tag
   const reminder=s.reminders.find(v=>v.release===p.id)
@@ -149,7 +171,6 @@ function publication(s,key,offline){
   const waiting=options.some(a=>a.pending)
   const selectable=options.some(a=>!a.pending&&!a.job)
   const opening=s.commands.some(c=>c.kind==='open'&&c.target===p.id)
-  const notes=(r.translate===false?[]:p.notes).map(([category,...lines])=>'<h3>'+icon(/install/i.test(category)?'box':/perform/i.test(category)?'activity':/correct/i.test(category)?'check':/avert|incomp|import/i.test(category)?'warning':'plus',17)+e(category)+'</h3><ul>'+lines.map(l=>'<li>'+e(l)+'</li>').join('')+'</ul>').join('')
   const when=new Date(p.at).toLocaleString('fr-FR',{timeZone:'Europe/Paris',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})
   const queue=!s.pc
   const dl=options.length===1&&!waiting&&archive?.recycled?action('again',p.id,'download','Télécharger à nouveau','primary'):
@@ -159,22 +180,28 @@ function publication(s,key,offline){
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
     ${options.length===1&&archive?.recycled?'<p class="muted space">Dossier mis à la corbeille sur le PC.</p>':
       r.extracted!==false&&!r.downloadRecycled&&r.downloadedRelease===p.id?'<p class="muted space">Version téléchargée et extraite sur le PC</p>':''}
-    <div class="notes">${notes||(r.translate===false&&p.original?'':p.summaryRevision&&!p.translated?'<p class="muted space">Aucun résumé fiable. Le texte original est conservé.</p>':p.detail&&!p.original?'<p class="muted space">'+(offline?'Notes complètes disponibles en ligne.':'Chargement des notes…')+'</p>':p.original?'<p class="muted space">Traduction automatique en cours · texte original disponible.</p>':'<p class="muted">L’auteur n’a pas fourni de notes pour cette version.</p>')}
-    ${p.aiStatus==='retry'&&r.translate!==false?'<p class="muted">Nouvel essai de traduction programmé sur le relais.</p>':p.aiStatus==='partial'&&r.translate!==false?'<p class="muted">Traduction partielle · consulte aussi le texte original.</p>':''}
-    ${p.original?'<details'+(notes?'':' open')+'><summary>Texte original</summary><p class="original">'+e(p.original)+'</p></details>':''}</div>
-    ${!p.withdrawn?filePicker(options):''}
+    ${translationBlock(s,r,p,offline,translationView)}
+    ${!p.withdrawn&&!watch?filePicker(options,r,p):''}
+    ${!p.withdrawn&&!p.missing&&!p.labOnly&&!p.ambiguousAssets&&!watch&&(options.length>1||options.length&&r.assetPolicy)?action('roles',p.id,'settings','Rôle des fichiers','row'):''}
+    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
     <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
-    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
-    ${!p.withdrawn&&options.length===1&&!waiting&&archive?.state==='done'&&!archive.recycled?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
-    ${p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
+    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(p.file&&p.size>0?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
+    ${!p.withdrawn&&!watch&&options.length===1&&!waiting&&archive?.state==='done'&&!archive.recycled?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
+    ${!watch&&p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
     <a class="row" href="${urlFor(r,p)}" rel="noopener noreferrer" target="_blank">${icon('link',18)} Publication GitHub</a>
     ${panel(action('copy',p.id,'copy','Copier le lien','row')+action('share',p.id,'share','Partager la publication','row')+
       (ignored?'':action('remind',p.id,'clock',reminder?'Rappel le '+date(reminder.due):'Rappel dans 24 h','row'))+action('ignore',p.id,'mute',ignored?'Réactiver la version':'Ignorer cette version','row')+action('read',p.id,'bell',p.read?'Marquer comme non lue':'Marquer comme lue','row')+(!p.dismissed?action('dismiss',p.id,'trash','Supprimer la notification','row red') : ''))}`
 }
-export function sheet(s,type,key,offline){
+export function sheet(s,type,key,offline,translationView){
   switch(type){
+    case 'roles':{
+      const {r,p}=releases(s).find(v=>v.p.id===key)||{}
+      return ['Rôle des fichiers',p&&typeOf(r)!=='watch'?assetEditor(r,p):empty('Publication indisponible')]
+    }
+    case 'delay':return ['Durée personnalisée',customDelay(s,key)]
     case 'installation':return installSheet(s,key,offline)
-    case 'detail':return ['Publication',publication(s,key,offline)]
+    case 'translationSettings':return ['Traduction et résumés',translationForm(s,key)]
+    case 'detail':return ['Publication',publication(s,key,offline,translationView)]
     case 'jobInfo':{
       const j=s.jobs.find(job=>job.id===key)
       const r=s.repos.find(repo=>repo.releases.some(v=>v.id===j?.release))
@@ -214,28 +241,29 @@ export function sheet(s,type,key,offline){
       const r=s.repos.find(r=>r.id===key)
       if(!r)return ['Dépôt',empty('Dépôt indisponible')]
       const v=versions(r)
+      const watch=typeOf(r)==='watch'
       const policy=r.installAfter==null?'Global · '+(s.prefs.installAfter?'oui':'non'):r.installAfter?'Oui':'Non'
       const badges=p=>[[compare(r.local,p.tag)===0,r.verifiedTag===r.local?'Vérifiée':'Déclarée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
         .filter(([yes])=>yes).map(([,label])=>'<span>'+label+'</span>').join('')
       return ['Dépôt','<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(r.owner)+'</span></span></div>'+
-        panel(field('État',v.status)+field('Installée',r.local)+field('Installation',installation(r))+
+        panel(typeField(r)+field('État',v.status)+(watch?'':field('Installée',r.local)+field('Installation',installation(r))+
           (r.verifiedTag&&r.verifiedTag!==r.local?field('Fichiers identifiés',r.verifiedTag):'')+
           (r.verifiedAt?field(r.verifiedTag?'Vérifiée le':'Contrôle sans preuve',date(r.verifiedAt)):'')+
-          field('Téléchargée sur PC',r.downloaded)+
+          field('Téléchargée sur PC',r.downloaded))+
           field('Dernière stable',v.stable)+field('Dernière préversion',v.beta)+field(r.dateSource==='extraction'?'Dernière extraction':r.dateSource==='relay'?'Confirmation du transfert':'Dernier téléchargement',r.downloadedAt?date(r.downloadedAt):'—'))+
-        (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):
+        (watch?'':(r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):
           !r.local?action('editVersion',r.id,'check','Marquer comme installée','primary wide space'):'')+
         action('editVersion',r.id,'box',r.local?'Modifier la version installée':'Choisir une version','row')+
-        (r.active?panel(installLink(s,r,true)):'')+
+        (r.active?panel(installLink(s,r,true)):''))+
         (r.active&&r.releases.length?group('Versions',panel(r.releases.map(p=>releaseRow({r,p})+'<div class="tags71">'+badges(p)+'</div>').join(''))):'')+
         group('Suivi',panel(toggle('Favori','star',r.star,r.id,'star')+
           action('editCategory',r.id,'repo','Catégorie · '+e(r.category||'Aucune'),'row')+
           toggle('Suivre les préversions','followBeta',!!r.followBeta,r.id,'activity')+
           toggle('Alertes de publication','sourceMute',!r.mute,r.id,'bell')+
-          toggle('Confirmer les transferts','sourceAlert',(r.transferAlert??s.prefs.confirmTransfer)!==false,r.id,'check')+
-          toggle('Traduire les notes','sourceTranslate',r.translate!==false,r.id,'repo')+
-          action('sourceZip',r.id,'download','Archive seule · '+(r.zipOnly==null?'Global · '+(s.prefs.zipOnly?'oui':'non'):r.zipOnly?'Oui':'Non'),'row')+
-          (managed(r)?field('Après extraction','Vérification requise'):action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row'))))+
+          (watch?'':toggle('Confirmer les transferts','sourceAlert',(r.transferAlert??s.prefs.confirmTransfer)!==false,r.id,'check'))+
+          (r.active?action('translationSettings',r.id,'repo','Traduction et résumés','row'):'')+
+          (watch?'':action('sourceZip',r.id,'download','Archive seule · '+(r.zipOnly==null?'Global · '+(s.prefs.zipOnly?'oui':'non'):r.zipOnly?'Oui':'Non'),'row')+
+          (managed(r)||typeOf(r)!=='mod'?field('Après extraction','Vérification requise'):action('policy',r.id,'check','Marquer comme installée après extraction · '+policy,'row')))))+
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }
     case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']
@@ -252,7 +280,7 @@ export function sheet(s,type,key,offline){
         (s.associationUntil?field('Sans réouverture, accès jusqu’au',date(s.associationUntil)):'')+
         field('Lecture GitHub',s.githubConfigured?'Jeton dédié':'Accès public')+
         (s.githubConfigured?field(s.expiryConfirmed?'Expiration GitHub':'Échéance indicative',s.expires?new Date(s.expires).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris'}):'En attente'):''))+
-      field('Commandes',offline?'—':String(s.commands.length))+field('Cache',localStorage.getItem('rt-demo')?'Disponible':'Indisponible')+field('Web Push',!s.demo?(s.subscribed?'Activé':'Inactif'):s.notices.some(n=>n.prepared)?'Chiffrement validé':'Essai local')+(s.delivery?field('Dernier envoi',({accepted:'Accepté par Apple',expired:'Abonnement expiré',failed:'Échec',retry:'Nouvelle tentative prévue'})[s.delivery.status]+' · '+clock(s.delivery.at)) :''))+(s.demo?'<p class="muted space">La démonstration n’accède ni au PC réel, ni à GitHub, ni à ntfy.</p>':'')]
+      field('Commandes',offline?'—':String(s.commands.length))+field('Cache',localStorage.getItem('rt-demo')?'Disponible':'Indisponible')+field('Web Push',!s.demo?(s.subscribed?'Activé':'Inactif'):s.notices.some(n=>n.prepared)?'Chiffrement validé':'Essai local')+(s.delivery?field('Dernier envoi',({accepted:'Accepté par Apple',expired:'Abonnement expiré',failed:'Échec',retry:'Nouvelle tentative prévue'})[s.delivery.status]+' · '+clock(s.delivery.at)) :''))+diagnostics(s)+(s.demo?'<p class="muted space">La démonstration n’accède ni au PC réel, ni à GitHub, ni à ntfy.</p>':'')]
     case 'logout':case 'revoke':return ['Révoquer cet accès ?', '<p class="muted">La session et ses commandes en attente seront annulées. Un nouveau code sera nécessaire.</p>'+btn('confirm',type==='logout'?'Se déconnecter':'Révoquer','danger wide space','',key)]
     case 'cancel':return ['Annuler le transfert ?',btn('confirm','Confirmer l’annulation','danger wide space','',key)]
   }

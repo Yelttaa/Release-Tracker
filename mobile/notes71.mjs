@@ -1,94 +1,247 @@
-import {hash} from './connected.mjs'
+import {createHash} from 'node:crypto'
 import {find,need} from './domain.mjs'
-import {translateBatch} from './french71.mjs'
+import {translateBatch,kindFor} from './french71.mjs'
 
-const perDay=86400000
-const limit=112
-const keyOf=p=>'fr5:'+p.detail+':'+p.tag.toLowerCase()
+const hash=t=>createHash('sha256').update(t).digest('hex')
+const dayMs=86400000
+// Plafonds de l'application. Les autres Workers du compte peuvent consommer le même forfait.
+const limit=112, neuronBudget=8500, maxBatch=900, reserve=2200, archiveCalls=72
+const defaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:5000,
+  preferNew:true,preferStars:true,backfill:true,keepOriginal:true}
 const get=(sql,k)=>sql.exec('SELECT content FROM notes71 WHERE k=?',k).toArray()[0]?.content
 const put=(sql,k,v)=>sql.exec('INSERT OR REPLACE INTO notes71(k,content) VALUES(?,?)',k,JSON.stringify(v))
+const options=(s,r)=>({...defaults,...s.translationPrefs,...r.translationPrefs,...(r.translate===false?{mode:'original'}:{})})
+const prefix=p=>'rt72:'+p.detail+':'+p.tag.toLowerCase()+':'
+const keyOf=(p,kind,detail)=>prefix(p)+kind+(kind==='summary'?':'+detail:'')
+const legacyKey=p=>'fr5:'+p.detail+':'+p.tag.toLowerCase()
 export function storeNotes(sql,p){
   if(!p.original)return
   const key=hash(p.original)
   sql.exec('INSERT OR IGNORE INTO notes71(k,content) VALUES(?,?)',key,p.original)
   p.detail=key
+  p.aiLength=Array.from(p.original).length
   p.original=''
 }
 export function readNotes(sql,p){
   if(!p.detail)return p
   const raw=get(sql,p.detail)
   need(raw!==undefined,'Notes indisponibles',503)
-  const detail=get(sql,keyOf(p))||get(sql,'fr:'+p.id+':'+p.detail)
-  return {...p,original:raw,notes:detail?JSON.parse(detail):p.notes}
-}
-const finished=p=>p.summaryRevision===5||p.summaryRevision===3&&p.aiStatus==='ready'
-export function queueTranslation(db,p,now,first=false){
-  if(!p.detail||p.withdrawn||finished(p))return
-  const q=db.translationQueue??=[]
-  const idx=q.findIndex(x=>x.id===p.id)
-  if(idx>=0){
-    if(first&&idx>0&&q[idx].due<=now)q.unshift(...q.splice(idx,1))
-    return
-  }
-  if(q.length>=128){
-    if(!first)return
-    q.pop()
-  }
-  const task={id:p.id,due:Math.max(now,p.aiAfter||0)}
-  if(first)q.unshift(task)
-  else q.push(task)
+  const read=k=>{const str=get(sql,k);return str&&JSON.parse(str)}
+  const full=keyOf(p,'full'),summary=keyOf(p,'summary',p.aiDetail||'balanced')
+  const complete=k=>read('done:'+k)?.status==='ready'?read(k):undefined
+  const notes=p.aiKey&&read(p.aiKey)||read(legacyKey(p))||read('fr:'+p.id+':'+p.detail)||p.notes
+  // Un résumé et sa traduction exhaustive sont des variantes distinctes du même original.
+  return {...p,original:raw,notes,fullNotes:complete(full),summaryNotes:complete(summary)}
 }
 export function meter(db,now){
-  const day=Math.floor(now/perDay)
+  const day=Math.floor(now/dayMs)
   if(db.ai?.day!==day)db.ai={day,reserved:0,calls:0,translated:0,failed:0}
-  return db.ai
+  const m=db.ai
+  // Les anciennes mesures ne contiennent pas le nombre de jetons. Réserve prudente
+  // pour les anciens lots de 1 152 jetons jusqu'au prochain jour UTC.
+  m.neurons??=Math.min(neuronBudget,(m.reserved||0)*350)
+  for(const field of ['batches','summaries','retries','elapsed','timed','held'])m[field]??=0
+  return m
 }
-function ready(p,status,preview){
-  p.aiStatus=status
-  p.summaryRevision=5
-  p.translated=true
-  p.notes=[]
-  p.preview71=preview||''
-  delete p.aiAfter
+const tomorrow=m=>(m.day+1)*dayMs
+const indexOf=s=>new Map(s.repos.flatMap(r=>r.releases.map(p=>[p.id,{p,r}])))
+const fresh=(p,now)=>Number.isFinite(p.detected)&&p.detected>now-dayMs
+function sorted(db,now,map=indexOf(db.s)){
+  const ranked=(db.translationQueue||[]).map((t,i)=>{
+    const row=map.get(t.id)
+    if(!row)return {t,i,score:0}
+    const opts=options(db.s,row.r)
+    const score=(t.manual?16:0)+(opts.preferNew&&(t.first||fresh(row.p,now))?8:0)+
+      (opts.preferStars&&row.r.star?2:0)-(t.rounds?3:0)
+    return {t,i,score}
+  })
+  return ranked.sort((a,b)=>(a.t.due>now||b.t.due>now?a.t.due-b.t.due:0)||b.score-a.score||a.i-b.i).map(x=>x.t)
 }
-export function takeTranslation(sql,db,now,target){
-  const q=db.translationQueue||[]
+export function translationView(db,now,configured=true){
   const m=meter(db,now)
-  if(db.aiBusy>now)return
-  let i
-  while((i=q.findIndex(v=>v.due<=now&&(!target||target===v.id)))!==-1){
-    const row=q[i],entry=find(db.s,row.id)
-    if(!entry||entry.r.translate===false||entry.p.withdrawn||!entry.p.detail||finished(entry.p)){
-      q.splice(i,1);continue
-    }
-    const p=entry.p,key=keyOf(p)
-    const result=get(sql,'done:'+key)
-    if(result){
-      const {status,preview}=JSON.parse(result)
-      ready(p,status,preview)
-      q.splice(i,1)
-      continue
-    }
-    if(m.reserved>=limit||(m.batches||0)>=18||m.pause>now){
-      const until=m.pause>now?m.pause:(m.day+1)*perDay
-      for(const x of q)x.due=Math.max(x.due,until)
+  const map=indexOf(db.s),q=sorted(db,now,map)
+  const positions=new Map(q.map((x,i)=>[x.id,{position:i+1,row:x}]))
+  let errors=0
+  const repos=db.s.repos.map(r=>({...r,releases:r.releases.map(p=>{
+    const current=positions.get(p.id),t=current?.row
+    const working=t?.lease>now&&t.lease===db.aiBusy
+    const ready=p.aiStatus==='ready'||p.translated&&!p.aiStatus
+    const disabled=!configured||r.translate===false||options(db.s,r).mode==='original'
+    const state=working?'working':t&&(m.quota||t.quota&&t.due>now)?'quota':t?.tries?'retry':t?'queued':
+      p.aiStatus==='failed'?'failed':ready?'ready':p.aiStatus==='partial'?'partial':'unavailable'
+    if(r.active&&!p.withdrawn&&['failed','retry'].includes(state))errors++
+    return {...p,aiKind:t?.kind||p.aiKind||'original',aiState:disabled&&!ready?'unavailable':state,
+      aiAfter:!working&&t&&m.quota?tomorrow(m):!working&&t?.due>now?t.due:undefined,aiPosition:state==='queued'?current.position:undefined}
+  })}))
+  return {...db.s,repos,translationPrefs:{...defaults,...db.s.translationPrefs},
+    translationStats:{translated:m.translated,summaries:m.summaries,waiting:q.length,errors,retries:m.retries,
+      calls:m.calls,averageMs:m.timed?Math.round(m.elapsed/m.timed):undefined,lastSuccess:db.lastTranslation,
+      lastError:db.lastTranslationError,neurons:m.neurons,remaining:Math.max(0,limit-m.reserved),
+      limit,resetAt:tomorrow(m),estimated:true,neuronBudget,lastReason:db.lastTranslationReason}}
+}
+function validate(value,parent){
+  need(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>Object.hasOwn(defaults,k)))
+  const v={...defaults,...parent,...value}
+  need(['auto','full','summary','original'].includes(v.mode)&&['short','balanced','long'].includes(v.detail))
+  need(Number.isSafeInteger(v.simpleAt)&&v.simpleAt>=200&&v.simpleAt<=10000&&Number.isSafeInteger(v.summaryAt)&&
+    v.summaryAt>=500&&v.summaryAt<=50000&&v.summaryAt>v.simpleAt)
+  for(const field of ['preferNew','preferStars','backfill','keepOriginal'])need(typeof v[field]==='boolean')
+  return v
+}
+const done=p=>p.summaryRevision===72||p.summaryRevision===5&&p.aiStatus==='ready'||p.summaryRevision===3&&p.aiStatus==='ready'
+export function queueTranslation(db,p,now,first=false,owner,manual=''){
+  if(!p.detail||p.withdrawn||!manual&&(done(p)||p.aiStatus==='failed'))return
+  const r=owner||find(db.s,p.id)?.r
+  if(!r?.active)return
+  const opt=options(db.s,r)
+  if(opt.mode==='original'||!manual&&!opt.backfill&&!first&&!fresh(p,now))return
+  const q=db.translationQueue??=[]
+  const i=q.findIndex(x=>x.id===p.id)
+  if(i>=0){
+    const row=q[i]
+    if(row.detail===p.detail&&!manual){
+      if(first&&!row.rounds)row.first=true
       return
     }
-    const original=get(sql,p.detail)
-    need(original!==undefined,'Notes indisponibles',503)
-    const budget=1
-    m.batches=(m.batches||0)+1
-    m.reserved+=budget
-    row.due=db.aiBusy=now+120000
-    return {id:p.id,detail:p.detail,tag:p.tag,original,budget,day:m.day,lease:row.due,attempt:row.tries||0}
+    if(!manual&&!row.detail&&row.tries){row.detail=p.detail;return}
+    q.splice(i,1)
+  }
+  // 20 dépôts x 100 publications + références conservées. Pas d'éviction par le rattrapage.
+  if(q.length>=2200&&!first&&!manual)return
+  const task={id:p.id,detail:p.detail,due:now,first,manual}
+  if(manual==='full'||manual==='summary')task.kind=manual
+  q.push(task)
+}
+export function translationAction(db,b,now,configured){
+  const {s}=db
+  if(b.kind==='translationSettings'){
+    const global=b.target==='global'
+    const owner=global?s:s.repos.find(r=>r.active&&r.id===b.target)
+    need(owner)
+    const previous=new Map(s.repos.map(r=>[r,options(s,r)]))
+    if(!global&&b.value===null)delete owner.translationPrefs
+    else {
+      validate(b.value,global?null:s.translationPrefs)
+      if(global)for(const r of s.repos)if(r.translationPrefs)validate(r.translationPrefs,b.value)
+      owner.translationPrefs={...b.value}
+    }
+    if(!global)owner.translate=true
+    const changed=new Set()
+    for(const r of s.repos){
+      if(!r.active||(!global&&r!==owner))continue
+      const opts=options(s,r),before=previous.get(r)
+      const treatment=['mode','detail','simpleAt','summaryAt'].some(k=>opts[k]!==before[k])
+      if(!treatment&&opts.backfill===before.backfill)continue
+      for(const p of r.releases){
+        if(!p.detail||p.withdrawn)continue
+        if(!treatment){
+          const task=db.translationQueue?.find(t=>t.id===p.id)
+          if(fresh(p,now)||task?.first||task?.manual||task?.lease>now||done(p))continue
+        }
+        changed.add(p.id)
+        if(opts.mode==='original')continue
+        if(p.aiKind&&p.aiLength&&p.aiKind===kindForSize(p.aiLength,opts)&&
+          (p.aiKind!=='summary'||p.aiDetail===opts.detail)&&done(p))continue
+        delete p.summaryRevision
+      }
+    }
+    db.translationQueue=(db.translationQueue||[]).filter(row=>!changed.has(row.id))
+    if(configured)for(const r of s.repos)for(const p of r.releases)
+      if(changed.has(p.id))queueTranslation(db,p,now,fresh(p,now),r)
+    return {message:'Réglages de traduction enregistrés'}
+  }
+  need(b.kind==='translationRequest'&&['summary','full','retry'].includes(b.value))
+  need(configured,'Traduction indisponible sur ce relais',503)
+  const {p,r}=find(s,b.target)||{}
+  need(r?.active&&p?.detail&&!p.withdrawn&&options(s,r).mode!=='original','Active la traduction pour ce dépôt.',409)
+  const current=db.translationQueue?.find(t=>t.id===p.id)
+  if(current?.lease>now||current?.manual&&current.manual===b.value&&current.due<=now)return {message:'Demande déjà en cours'}
+  need(!p.aiRequested||now-p.aiRequested>=30000,'Nouvelle demande déjà enregistrée.',429)
+  if(current?.quota&&current.due>now)return {message:'Reprise au renouvellement du budget'}
+  p.aiRequested=now
+  queueTranslation(db,p,now,true,r,b.value==='retry'?(p.aiFailedView||'retry'):b.value)
+  return {message:'Demande de traduction enregistrée'}
+}
+function kindForSize(n,opt){
+  return opt.mode==='auto'?(n>opt.summaryAt?'summary':n<opt.simpleAt?'full':'simple'):opt.mode
+}
+function ready(p,status,preview,key,kind,detail){
+  Object.assign(p,{aiStatus:status,summaryRevision:72,translated:true,aiKey:key,aiDetail:detail,aiKind:kind,
+    notes:[],preview71:preview||'',aiRevision:(p.aiRevision||0)+1})
+  delete p.aiAfter
+  delete p.aiFailedView
+}
+export function takeTranslation(sql,db,now,target){
+  const q=db.translationQueue||[],m=meter(db,now)
+  if(db.aiBusy>now)return
+  // Une réponse tardive ne peut plus imputer un lot périmé, même si le
+  // plafond empêche de réserver immédiatement le travail suivant.
+  delete db.aiBusy
+  const map=indexOf(db.s)
+  const cached=new Map()
+  function lookup(k){
+    if(!cached.has(k))cached.set(k,get(sql,k))
+    return cached.get(k)
+  }
+  // Une inférence interrompue est comptée prudemment jusqu'au changement de jour.
+  if(m.held){m.neurons+=m.held;m.held=0}
+  for(const row of sorted(db,now,map)){
+    if(row.due>now||target&&target!==row.id)continue
+    const {r,p}=map.get(row.id)||{}
+    const remove=()=>q.splice(q.indexOf(row),1)
+    if(!r?.active||p.withdrawn||!p.detail||done(p)&&!row.manual){remove();continue}
+    const opts=options(db.s,r)
+    if(opts.mode==='original'||!opts.backfill&&!row.manual&&!row.first&&!fresh(p,now)){remove();continue}
+    if(row.manual==='summary'||row.manual==='full')opts.mode=row.manual
+    if(row.lease){
+      row.tries=(row.tries||0)+1
+      delete row.lease
+      m.failed++
+      db.lastTranslationError=now
+      db.lastTranslationReason='interruption'
+      if(row.tries>=5){remove();p.aiStatus='failed';continue}
+    }
+    let original
+    if(!p.aiLength){
+      original=get(sql,p.detail)
+      if(original===undefined){remove();p.aiStatus='failed';continue}
+      p.aiLength=Array.from(original).length
+    }
+    const kind=kindForSize(p.aiLength,opts)
+    const key=keyOf(p,kind,opts.detail)
+    const result=lookup('done:'+key)
+    if(result&&row.manual!=='retry'){
+      const {status,preview}=JSON.parse(result)
+      ready(p,status,preview,key,kind,opts.detail)
+      remove()
+      continue
+    }
+    const urgent=row.manual||row.first||fresh(p,now)
+    const capped=m.reserved>=limit||m.neurons+maxBatch>neuronBudget||m.quota||
+      !urgent&&(m.reserved>=archiveCalls||m.neurons+maxBatch>neuronBudget-reserve)
+    if(capped||m.pause>now){
+      row.quota=!!capped
+      row.due=capped?tomorrow(m):m.pause
+      continue
+    }
+    original??=get(sql,p.detail)
+    if(original===undefined){remove();p.aiStatus='failed';continue}
+    if(kindFor(original,opts)==='original'){remove();continue}
+    m.batches++
+    m.reserved++
+    m.held=maxBatch
+    if(row.tries)m.retries++
+    row.due=row.lease=db.aiBusy=now+120000
+    row.kind=kind
+    row.quota=false
+    return {id:p.id,detail:p.detail,tag:p.tag,original,opts,key,kind,started:now,
+      day:m.day,lease:row.lease,attempt:row.tries||0}
   }
 }
 export async function runTranslation(relay,job){
   const {sql}=relay
-  // Une phrase réussie n’est plus facturée après une erreur, même dans une autre version.
-  const cache=new Map()
-  const partKey=part=>(/^[A-Z][A-Za-z0-9_-]+:\s/.test(part)?'label5:':'part5:')+hash(part)
-  const pending=new Map()
+  const cache=new Map(),pending=new Map()
+  const partKey=part=>'part72:'+hash(part)
   const memory={
     get(part){
       if(!cache.has(part))cache.set(part,get(sql,partKey(part)))
@@ -96,44 +249,66 @@ export async function runTranslation(relay,job){
     },
     set(part,value){cache.set(part,value);pending.set(partKey(part),value)}
   }
-  const answer=await translateBatch(relay.env.AI,job.original,job.tag,memory,job.attempt).catch(()=>null)
+  const answer=await translateBatch(relay.env.AI,job.original,job.tag,memory,job.attempt,job.opts).catch(()=>null)
   relay.update((db,now)=>{
     if(db.aiBusy!==job.lease)return
     delete db.aiBusy
     const q=db.translationQueue||[]
-    const index=q.findIndex(x=>x.id===job.id)
-    const row=index<0?{}:q.splice(index,1)[0]
+    const index=q.findIndex(x=>x.id===job.id&&x.lease===job.lease)
     const m=meter(db,now)
     if(job.day===m.day){
-      m.calls+=answer?.calls||0
-      if(answer){m.reserved-=job.budget-answer.calls;if(!answer.calls)m.batches--}
-      if(answer?.quota)m.pause=Math.min((m.day+1)*perDay,now+30*60000)
+      m.held=0
+      const calls=answer?.calls??1
+      m.calls+=calls
+      if(!calls){m.reserved--;m.batches--}
+      if(calls){
+        m.neurons+=answer?.neurons??maxBatch
+        m.elapsed+=Math.max(0,now-job.started)
+        m.timed++
+      }
+      if(answer?.quota)m.quota=true
     }
-    for(const [k,v] of pending)sql.exec('INSERT OR IGNORE INTO notes71(k,content) VALUES(?,?)',k,v)
+    if(index<0)return
+    const row=q.splice(index,1)[0]
     const entry=find(db.s,job.id)
-    if(!entry||entry.r.translate===false||entry.p.withdrawn)return
+    if(!entry||!entry.r.active||options(db.s,entry.r).mode==='original'||entry.p.withdrawn)return
     const p=entry.p
-    if(p.detail!==job.detail||p.tag!==job.tag){queueTranslation(db,p,now,true);return}
-    const key=keyOf(p)
+    if(p.detail!==job.detail||p.tag!==job.tag){queueTranslation(db,p,now,true,entry.r);return}
+    for(const [k,v] of pending)sql.exec('INSERT OR IGNORE INTO notes71(k,content) VALUES(?,?)',k,v)
     if(answer?.notes.length&&answer.done){
-      put(sql,key,answer.notes)
-      p.notes=[]
-      p.translated=true
-      p.aiRevision=(p.aiRevision||0)+1
-      p.preview71=answer.preview
+      put(sql,job.key,answer.notes)
+      Object.assign(p,{notes:[],translated:true,aiRevision:(p.aiRevision||0)+1,aiKey:job.key,
+        aiDetail:job.opts.detail,aiKind:job.kind,preview71:answer.preview})
     }
     if(answer&&!answer.failed&&!answer.more){
-      const status=answer.partial?'partial':'ready'
-      put(sql,'done:'+key,{status,preview:answer.preview})
-      ready(p,status,answer.preview)
-      m.translated++
+      const status=answer.partial||!answer.done?'partial':'ready'
+      put(sql,'done:'+job.key,{status,preview:answer.preview})
+      ready(p,status,answer.preview,job.key,job.kind,job.opts.detail)
+      if(status==='ready'){
+        if(job.kind==='summary')m.summaries++
+        else m.translated++
+        db.lastTranslation=now
+      }
       return
     }
     const failed=!answer||answer.failed>0
-    const tries=failed?(row.tries||0)+1:0
-    if(failed)m.failed++
+    const tries=failed&&!answer?.quota?(row.tries||0)+1:0
+    if(failed){
+      m.failed++
+      db.lastTranslationError=now
+      db.lastTranslationReason=answer?.error||'temporary'
+    }
+    const rounds=(row.rounds||0)+1
+    delete p.summaryRevision
+    if(tries>=5||rounds>=96){
+      p.aiStatus='failed'
+      p.aiFailedView=row.manual
+      delete p.aiAfter
+      return
+    }
     p.aiStatus=p.translated?'partial':'retry'
-    p.aiAfter=now+(failed?Math.min(6*3600000,60000*2**Math.min(9,tries-1)):500)
-    q.push({id:p.id,tries,due:Math.max(p.aiAfter,m.pause||0)})
+    const quota=!!answer?.quota&&job.day===m.day
+    p.aiAfter=quota?tomorrow(m):now+(failed?Math.min(900000,30000*2**tries):500)
+    q.push({id:p.id,detail:p.detail,manual:row.manual,tries,rounds,kind:job.kind,quota,due:p.aiAfter})
   })
 }

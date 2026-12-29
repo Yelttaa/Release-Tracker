@@ -203,6 +203,8 @@ body.typing dialog #toast{top:calc(6px + var(--shift,0px));bottom:auto}
 }
 .find select{flex:1 0 10.1em;background-color:#171a1e;border:1px solid #25292d;border-radius:14px;text-overflow:ellipsis}
 .find input{padding:0 4px;min-height:44px}
+.find #repo-filter{flex-basis:100%}
+form[data-form=delay] input{display:block;width:100%;margin-top:8px;min-height:48px}
 
 .day{margin-top:16px}
 .day h2{color:#acb5bf;font-size:14px;letter-spacing:0;font-weight:550;margin:0 3px 8px}
@@ -228,6 +230,21 @@ body.typing dialog #toast{top:calc(6px + var(--shift,0px));bottom:auto}
 .notes li{margin-block:4px}
 .notes summary{cursor:pointer;min-height:44px;line-height:44px;color:#bcc6d2;font-size:14px}
 .notes details p{white-space:pre-wrap;font-size:14px;margin:0 0 14px;color:#c5cdd7}
+.translationHead{padding:10px 13px;background:#1a1e23;border-radius:14px;margin:14px 0 5px}
+.translationHead strong{color:var(--a);font-size:14px}
+.translationHead .sub{margin:4px 0 0;line-height:1.45}
+.translationViews{display:flex;flex-wrap:wrap;gap:8px;margin:5px 0 8px}
+.translationViews .chip{flex:1 0 9em;padding:8px 4px;line-height:1.3}
+.notes button.row{min-height:44px;color:var(--a);padding-inline:0}
+.translationNumber input{width:5.7em;min-height:44px;margin:0;text-align:right;background:#232932;color:var(--a)}
+.translationNumber input::-webkit-inner-spin-button,.translationNumber input::-webkit-outer-spin-button{appearance:none;margin:0}
+dialog .status{min-height:44px}
+dialog .status:before{inset:0}
+.translationSwitch input{flex:none;width:47px;min-height:28px;height:28px;appearance:none;border-radius:16px;margin:0;
+  background:radial-gradient(circle at 14px center,#fff 10px,transparent 11px),#393e46}
+.translationSwitch input:checked{background:radial-gradient(circle at 33px center,#101718 10px,transparent 11px),var(--a)}
+.translationSwitch,.translationNumber{gap:10px;min-height:52px;padding-block:9px}
+.translationSwitch{cursor:pointer}
 .file{margin:8px 0 16px}
 #sheet-body .panel .row>strong{max-width:60%;text-align:right;overflow-wrap:anywhere}
 .handle h2,.split,.job,.row,code{overflow-wrap:anywhere}

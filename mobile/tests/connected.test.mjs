@@ -426,7 +426,9 @@ test('La vue Windows est réservée au client, les favoris sont partagés et les
   assert.throws(()=>t.act('desktop-star','x',true))
   const snap=t.pc({op:'desktop'})
   const target=snap.repos[0].id
-  for(const field of ['subscription','cookie','digest','endpoint','devices','device','asset','original'])assert.ok(!JSON.stringify(snap).includes('"'+field+'"'))
+  // « original » est aussi un mode de lecture. Interdire la clé à toute profondeur.
+  const privateFields=new Set(['subscription','cookie','digest','endpoint','devices','device','asset','original'])
+  JSON.stringify(snap,(key,value)=>{assert.ok(!privateFields.has(key),key);return value})
   const change={op:'desktop-action',kind:'change',target,value:{field:'star',before:false,next:true}}
   assert.throws(()=>t.call('pc',change))
   t.pc(change)

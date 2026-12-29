@@ -43,7 +43,7 @@ class Service(unittest.TestCase):
             self.mock(windows,"protect",side_effect=lambda b,*a:b)
         self.root=home/"Laboratoire-1.0"
         self.root.mkdir()
-        self.row=dict(id="demo",repo="exemple/orbite",active=True,approved=True,releases=[])
+        self.row=dict(id="demo",repo="exemple/orbite",repoType="mod",active=True,approved=True,releases=[])
         self.api=Relay(self.row)
         self.agent=windows.Agent(home/"client",self.api,[dict(repo=self.row["repo"])])
         self.addCleanup(self.agent.db.close)
@@ -88,11 +88,13 @@ class Service(unittest.TestCase):
     def approve(self):
         view=self.action("analyze","demo")
         sig=view["plan"]["signature"]
+        self.comparison=view["comparison"]
         self.assertEqual(self.action("approve","demo",signature=sig)["approvedMethod"],view["method"])
         return sig
 
     def install(self):
-        return self.action("install","demo",signature=self.approve())
+        sig=self.approve()
+        return self.action("install","demo",signature=sig,comparison=self.comparison)
 
     def request(self,kind):
         req=dict(kind=kind,id=str(uuid.uuid4()),target="demo",tag=self.row["tag"],method="plugins")
@@ -102,13 +104,15 @@ class Service(unittest.TestCase):
     def test_explicit_approval_and_rollback(self):
         sig=self.approve()
         self.assertFalse(self.file.exists())
-        self.assertTrue(self.action("install","demo",signature=sig)["verified"])
+        self.assertTrue(self.action("install","demo",signature=sig,comparison=self.comparison)["verified"])
         self.version(2)
-        self.assertEqual(self.action("install","demo",signature=sig)["version"],"v2")
+        comparison=self.action("analyze","demo")["comparison"]
+        self.assertEqual(self.action("install","demo",signature=sig,comparison=comparison)["version"],"v2")
         self.assertEqual(self.action("restore","demo")["version"],"v1")
         self.assertEqual(self.file.read_text(),"v1")
         self.assertNotIn(str(self.root),json.dumps(self.api.sent))
         self.assertNotIn("module.asi",json.dumps(self.api.sent))
+        self.assertNotIn(comparison,json.dumps(self.api.sent))
 
     def test_automatic_copy_preapproved_only(self):
         self.install()
@@ -170,10 +174,10 @@ class Service(unittest.TestCase):
     def test_reject_withdrawn_or_tampered(self):
         sig=self.approve()
         self.row["releases"][0]["withdrawn"]=True
-        with self.assertRaises(ValueError):self.action("install","demo",signature=sig)
+        with self.assertRaises(ValueError):self.action("install","demo",signature=sig,comparison=self.comparison)
         folder=self.version(2)
         (folder/"module.asi").write_text("autre")
-        with self.assertRaises(ValueError):self.action("install","demo",signature=sig)
+        with self.assertRaises(ValueError):self.action("install","demo",signature=sig,comparison=self.comparison)
         self.assertFalse(self.file.exists())
 
     def test_dependency_changes_stop_automation(self):
@@ -194,7 +198,7 @@ class Service(unittest.TestCase):
         self.action("rules","demo",rules=rules)
         sig=self.approve()
         self.action("root",path=sibling)
-        with self.assertRaises(ValueError):self.action("install","demo",signature=sig)
+        with self.assertRaises(ValueError):self.action("install","demo",signature=sig,comparison=self.comparison)
         self.assertFalse((sibling/"ailleurs").exists())
         self.assertEqual(self.action("analyze","demo")["rules"],rules)
         with self.assertRaises(ValueError):self.action("root",path=self.agent.root)
@@ -265,13 +269,31 @@ class Service(unittest.TestCase):
     def test_change_between_preview_and_local_click(self):
         sig=self.approve()
         self.version(2)
+        # Le plan en mémoire peut avoir été changé par la revue périodique
+        # pendant que l’utilisateur regarde encore le premier comparatif.
+        refreshed=self.action("analyze","demo")
+        self.assertEqual(refreshed["plan"]["signature"],sig)
+        self.assertNotEqual(refreshed["comparison"],self.comparison)
+        with self.assertRaises(ValueError):self.action("install","demo",signature=sig,comparison=self.comparison)
         with self.assertRaises(ValueError):self.action("install","demo",signature=sig)
+        self.assertFalse(self.file.exists())
+
+    def test_same_tag_new_bytes_invalidate_manual_comparison(self):
+        sig=self.approve()
+        job=next(iter(self.agent.jobs.values()))
+        path=self.agent.folder(job)/"module.asi"
+        path.write_text("vX")
+        job["fileHash"]=self.agent.file_hash(path)
+        refreshed=self.action("analyze","demo")
+        self.assertEqual(refreshed["plan"]["signature"],sig)
+        self.assertNotEqual(refreshed["comparison"],self.comparison)
+        with self.assertRaises(ValueError):self.action("install","demo",signature=sig,comparison=self.comparison)
         self.assertFalse(self.file.exists())
 
     def test_asset_withdrawal_after_download(self):
         sig=self.approve()
         self.doc.return_value.update(releaseId=17,published={"other.dll":[9,90]})
-        with self.assertRaises(ValueError):self.action("install","demo",signature=sig)
+        with self.assertRaises(ValueError):self.action("install","demo",signature=sig,comparison=self.comparison)
         self.assertFalse(self.file.exists())
 
     def test_game_path_stays_private_and_is_never_run(self):
@@ -323,9 +345,9 @@ class Service(unittest.TestCase):
     def test_windows_lock_retries_are_bounded(self):
         locked=PermissionError("Verrou temporaire")
         locked.winerror=5
-        with patch.object(mod.time,"sleep"),patch.object(mod,"save_private",side_effect=[locked,None]) as save:
+        with patch.object(mod.time,"sleep"),patch.object(Path,"replace",side_effect=[locked,None]) as save:
             self.service.save()
             self.assertEqual(save.call_count,2)
-        with patch.object(mod.time,"sleep"),patch.object(mod,"save_private",side_effect=locked) as save:
+        with patch.object(mod.time,"sleep"),patch.object(Path,"replace",side_effect=locked) as save:
             with self.assertRaises(PermissionError):self.service.save()
             self.assertEqual(save.call_count,5)

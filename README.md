@@ -8,7 +8,8 @@ Release Tracker suit les publications GitHub depuis Windows et une application w
 
 - **Dépôts** permet de rechercher un projet, gérer le suivi et les favoris, ajuster les préférences et distinguer les versions téléchargées, déclarées et vérifiées.
 - **Publications et alertes** donne accès aux notes originales et à leur traduction française lorsqu’elle est disponible. Les notifications peuvent être détaillées, compactes ou confidentielles.
-- **Téléchargements** prend en charge les fichiers ASI, DLL, INI, JSON, XML, ZIP, RAR et 7Z publiés avec une version. Les archives de code source générées par GitHub sont exclues. Une commande distante reste en attente si le PC est déconnecté, dans la limite de sa durée de validité.
+- **Téléchargements** prend en charge les fichiers ASI, DLL, INI, JSON, XML, Lua, Luau, PAK, TXT, ZIP, RAR et 7Z publiés avec une version. Les archives de code source générées par GitHub sont exclues. Une commande distante reste en attente si le PC est déconnecté, dans la limite de sa durée de validité.
+- **Installations** permet d’examiner l’inventaire local, d’adopter une installation vérifiée et de vérifier les destinations avant copie. Le type du dépôt sépare les mods, les extensions de navigateur et les autres projets.
 - **Paramètres** affiche la version active et permet de régler les transferts et le comportement de l’application.
 
 Windows vérifie les téléchargements. Un fichier individuel garde son nom dans un dossier « Nom - version ». L’extraction des archives dépend du format, des outils disponibles et des préférences. Choisir un dossier de réception distinct de tout dossier de jeu. Aucun fichier téléchargé ne doit être exécuté automatiquement.
@@ -16,6 +17,7 @@ Windows vérifie les téléchargements. Un fichier individuel garde son nom dans
 ## Documentation
 
 - [Installation, vérification et maintenance](docs/README.md)
+- [Types de dépôt, choix des fichiers et validation isolée en 7.2](docs/INSTALLATIONS-V72.md)
 - [Relais privé, association et notifications sur iPhone](docs/DEPLOIEMENT.md)
 - [Synchronisation, installation Windows et retour arrière](docs/UNIFIED.md)
 
@@ -32,7 +34,7 @@ Windows vérifie les téléchargements. Un fichier individuel garde son nom dans
 | [mobile/tools/](mobile/tools/) | Génération des ressources et laboratoire isolé |
 | [mobile/demos/](mobile/demos/) | Serveur local, données fictives et aperçu Qt |
 
-Les modules Windows à la racine et sous `mobile/` conservent leurs chemins pour les lanceurs déjà installés. Le [manifeste](mobile/release71.json) définit précisément les fichiers de la mise à jour Windows. Le [guide de maintenance](docs/README.md) explique cette contrainte.
+Les modules Windows à la racine et sous `mobile/` conservent leurs chemins pour les lanceurs déjà installés. Le [manifeste stable](mobile/release71.json) et le [manifeste de développement](mobile/release72.json) définissent les fichiers des deux paquets Windows. Le [guide de maintenance](docs/README.md) explique cette contrainte.
 
 ## Développement
 

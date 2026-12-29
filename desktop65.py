@@ -1041,6 +1041,7 @@ class Window(QMainWindow):
         running={"/".join(url.split("/")[3:5]).lower() for url in self.jobs()}
         def matches(row):
             name,star,active,m=row
+            if getattr(self,"type_filter",None) and m.get("source",{}).get("repoType","unknown")!=self.type_filter:return False
             cat=self.cfg.get("categories",{}).get(name.lower(),"")
             if self.category!="Toutes les catégories" and cat!=self.category:return False
             if self.query.strip().casefold() not in (name+" "+self.alias(name)+" "+cat).casefold():return False
@@ -1453,6 +1454,7 @@ class Window(QMainWindow):
         for i,title in enumerate(["File d’attente","Historique","Fichiers disponibles" if getattr(self,"unified",False) else "ZIP disponibles"]):
             h.addWidget(button(title,lambda idx=i:self.tab(idx),None,"active" if self.transfer_tab==i else "quiet"))
         h.addStretch()
+        if hasattr(self,"mods"):h.addWidget(self.toolbar_button(880,"Conservation",self.mods.retention,"time"))
         h.addWidget(self.toolbar_button(580,"Tout télécharger",self.archive_batch,"down","main"))
         self.canvas.addWidget(bar)
         self.job_area=None

@@ -23,18 +23,21 @@ export function downloaded(s,j,automatic=false){
 export function desktop(s){
   // Pas d’identité mobile, de cookie, de clé Web Push, d’identité de commande ni d’URL de fichier.
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
+    translationPrefs:s.translationPrefs,translationStats:s.translationStats,
     activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
     recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.filter(p=>!p.withdrawn).map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
     commands:s.commands.map(({target,kind,file})=>({target,kind,file})),installRequests:requests(s),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
+      repoType:r.repoType||'unknown',repoTypeManual:!!r.repoTypeManual,assetPolicy:r.assetPolicy,translationPrefs:r.translationPrefs,
       install72:r.install72,installState:r.installState,downloadOnly:r.downloadOnly,extracted:r.extracted,downloadRecycled:r.downloadRecycled,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
       releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,prerelease:preview(p),missing:!!p.missing,labOnly:!!p.labOnly,
+        aiState:p.aiState,aiKind:p.aiKind,aiAfter:p.aiAfter,aiPosition:p.aiPosition,
         read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
         detail:p.detail,aiRevision:p.aiRevision,aiStatus:p.aiStatus,notes:p.withdrawn?'Publication retirée.':(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,900)}))})),
-    jobs:s.jobs.map(({id,release,file,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled})=>
-      ({id,release,file,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled})),
+    jobs:s.jobs.map(({id,release,file,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled,cleanupAt})=>
+      ({id,release,file,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled,cleanupAt})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
       .map(({id,release,at,type,text})=>({id,release,at,type,text}))}
 }

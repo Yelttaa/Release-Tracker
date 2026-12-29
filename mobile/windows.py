@@ -37,7 +37,9 @@ ARCHIVES={"zip","rar","7z"}
 
 def asset_format(name):
     require(isinstance(name,str) and re.fullmatch(
-        r"[a-z0-9_+()-][a-z0-9_.+() -]{0,134}\.(asi|dll|zip|rar|7z|ini|json|xml)",name,re.ASCII|re.I))
+        r"[a-z0-9_+()-][a-z0-9_.+() -]{0,134}\.(asi|dll|zip|rar|7z|ini|json|xml|luau|lua|pak|txt)",name,re.ASCII|re.I))
+    require(not re.fullmatch(r"(?:sha(?:1|256|512)(?:sums?)?|checksums?|md5sums?|readme|license|changelog)(?:[-_.].*)?\.txt",
+                             name,re.ASCII|re.I))
     return archive.component(name).rsplit(".",1)[-1].lower()
 
 
@@ -604,7 +606,9 @@ class Agent:
                 for name, item in catalog.items()])
         with self.lock:
             # Le rapport reste publicable même si une future version ajoute des données locales.
-            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked","recycled")
+            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked","recycled","cleanupAt")
+            if fields.get("install72") and getattr(self,"retention_ack",None):
+                fields["retentionAck"]=list(self.retention_ack)[:40]
             reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]}
                        for key in list(self.dirty)[:24]]
         if self.ack:
@@ -621,6 +625,9 @@ class Agent:
         result = self.api.send(op="poll", reports=reports, **fields)
         if fields.get("install72"):self.install_requests=result.get("installRequests",[])
         with self.lock:
+            if fields.get("install72"):
+                self.retention_ack=getattr(self,"retention_ack",set())-set(fields.get("retentionAck",()))
+                self.retention_requests=result.get("retention72",[])
             self.ack = None
             for report in reports:
                 if report["seq"] == self.jobs[report["id"]]["seq"]:

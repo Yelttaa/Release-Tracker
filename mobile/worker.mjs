@@ -76,8 +76,12 @@ export class PrivateRelay extends DurableObject{
     return result
   }
   schedule(db){
+    // Sans liaison Workers AI, garder la file intacte jusqu'à la prochaine
+    // requête ou vérification équipée. Les autres alarmes restent indépendantes.
+    const translationDue=typeof this.env.AI?.run==='function'?
+      Math.max(db.aiBusy||0,Math.min(...(db.translationQueue||[]).map(x=>x.due))):Infinity
     const next=Math.max(Date.now()+250,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due),
-      db.s.digestDue||Infinity,Math.max(db.aiBusy||0,Math.min(...(db.translationQueue||[]).map(x=>x.due))),db.labTrial?.due||Infinity,db.labSeries?.due||Infinity,
+      db.s.digestDue||Infinity,translationDue,db.labTrial?.due||Infinity,db.labSeries?.due||Infinity,
       db.s.notices.some(n=>n.deferred)?Math.floor(Date.now()/60000)*60000+60000:Infinity))
     // Un lecteur fréquent ne doit jamais repousser l’alarme qui livre une notification.
     if(!Number.isFinite(next)||this.alarmAt&&this.alarmAt<=next)return
@@ -111,12 +115,13 @@ export class PrivateRelay extends DurableObject{
       collect(db,now)
       const entry=db.out.find(x=>x.due<=now)
       if(!entry){
+        if(typeof this.env.AI?.run!=='function')return null
         const job=takeTranslation(this.sql,db,now)
         return job?{translation:job}:null
       }
       const item=find(db.s,entry.release)
       let translation
-      if(this.env.AI&&entry.type==='release'&&item?.p.detail&&!item.p.translated&&item.r.translate!==false&&
+      if(typeof this.env.AI?.run==='function'&&entry.type==='release'&&item?.p.detail&&!item.p.translated&&item.r.translate!==false&&
         (!db.s.prefs.pushMode||db.s.prefs.pushMode==='detailed')){
         queueTranslation(db,item.p,now,true)
         translation=takeTranslation(this.sql,db,now,item.p.id)
@@ -136,16 +141,17 @@ export class PrivateRelay extends DurableObject{
       const work=runTranslation(this,batch.previewJob).catch(()=>{})
       this.ctx.waitUntil(work)
       await Promise.race([work,new Promise(resolve=>setTimeout(resolve,1500))])
-      const current=this.update(db=>{
-        const item=db.out.find(x=>x.id===id)
-        if(!item||!db.devices.find(d=>d.id===device)?.subscription)return
-        const src=find(db.s,item.release)
-        return {mode:db.s.prefs.pushMode,preview:src?.r.translate===false?'':src?.p.preview71}
+      const current=this.update((db,now)=>{
+        // Pendant l'attente le téléphone a pu renouveler son abonnement, le
+        // révoquer ou modifier ses réglages d'affichage.
+        collect(db,now)
+        const recipient=db.devices.find(d=>d.id===device)
+        if(!recipient?.subscription||!db.out.some(x=>x.id===id&&x.device===device))return
+        return {s:db.s,recipient}
       })
       if(!current)return
-      batch.s.prefs.pushMode=current.mode
-      const copy=find(batch.s,batch.out[0].release)
-      if(copy)copy.p.preview71=current.preview
+      batch.s=current.s
+      batch.devices=[current.recipient]
     }
     const endpoint=batch.devices.find(d=>d.id===device)?.subscription?.endpoint
     await dispatchPush(batch,this.env,Date.now())
@@ -244,7 +250,7 @@ export class PrivateRelay extends DurableObject{
         for(const p of r.releases){
           if(p.original)storeNotes(this.sql,p)
           if(this.env.AI&&r.translate!==false&&(!p.translated||p.aiStatus==='partial'||p.aiStatus==='retry'))
-            queueTranslation(db,p,now,p.detected===now)
+            queueTranslation(db,p,now,p.detected===now,r)
         }
       }
       db.scanning=0
@@ -269,7 +275,7 @@ export class PrivateRelay extends DurableObject{
         }
         if(this.env.LAB71==='isolated'&&answer.labReference){
           const {p}=find(db.s,'gh-710001')
-          if(p.summaryRevision!==5||p.original){
+          if(![5,72].includes(p.summaryRevision)||p.original){
             db.translationQueue=(db.translationQueue||[]).filter(x=>x.id!==p.id)
             delete p.aiAfter
           }
@@ -294,7 +300,7 @@ export class PrivateRelay extends DurableObject{
         }
         if(data.path==='/api/notes'||data.body?.op==='desktop-notes'&&data.path==='/api/pc'){
           const {r,p}=find(db.s,answer.id)
-          if(this.env.AI&&r.translate!==false)queueTranslation(db,p,now,true)
+          if(this.env.AI&&r.translate!==false)queueTranslation(db,p,now,false,r)
           return readNotes(this.sql,answer)
         }
         if(data.path==='/api/pc'&&data.body.op==='poll'&&answer.sources){

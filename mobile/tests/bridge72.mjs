@@ -12,7 +12,7 @@ function call(path,body,auth){
 const pc=body=>call('pc',body,'Bearer '+key)
 session=call('join',pc({op:'pair'})).cookie
 pc({op:'poll',sources:[{repo:'exemple/orbite',bootstrap:[{
-  id:1,tag_name:'v1',body:'Module de démonstration',published_at:new Date(now-30000).toISOString(),
+  id:1,tag_name:'v1',body:'Plugin LMB de démonstration',published_at:new Date(now-30000).toISOString(),
   assets:[{id:1,name:'module.asi',size:2}]}]}]})
 const r=db.s.repos[0]
 call('action',{kind:'download',target:r.releases[0].id,value:1})

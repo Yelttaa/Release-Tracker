@@ -1,5 +1,5 @@
 import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
-import {declareExtraction} from './public/install72.js'
+import {declareExtraction,repoTypes,typeOf} from './public/install72.js'
 // États partagés entre le relais et la démonstration. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
 export const id=()=>randomUUID()
@@ -45,7 +45,7 @@ const finished=j=>['done','cancelled','error'].includes(j.state)
 export function can(s,kind,target,repeat=false,asset) {
   if(['open','download'].includes(kind)){
     const item=find(s,target)
-    if(!item||item.p.labOnly||item.p.withdrawn||kind==='open'&&item.r.downloadOnly||item.r.approved===false||item.r.ignore===item.p.tag)return false
+    if(!item||item.p.labOnly||item.p.withdrawn||typeOf(item.r)==='watch'||kind==='open'&&item.r.downloadOnly||item.r.approved===false||item.r.ignore===item.p.tag)return false
     if(kind==='open')return true
     const a=filesFor(item.p).find(x=>x.asset===(asset??item.p.asset))
     return !!a&&allowedName(a.file)&&a.size>0&&a.size<=1024&&
@@ -53,7 +53,7 @@ export function can(s,kind,target,repeat=false,asset) {
   }
   const j=s.jobs.find(job=>job.id===target)
   if(kind==='folder')return j?.state==='done'&&!j.recycled&&(!!j.extracted||(!!j.zipOnly||!!j.fileOnly)&&!!j.verified)
-  if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)
+  if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)&&typeOf(find(s,j.release).r)!=='watch'
   if(!j||finished(j))return false
   if(kind==='pause')return ['queued','running'].includes(j.state)
   if(kind==='resume')return j.state==='paused'
@@ -198,15 +198,44 @@ function enqueueDownloads(s,target,value,device,now,repeat){
   else if(!s.pc&&device!=='pc')alert(s,target,'Commande en attente du PC',now,'pending',device,{command:commands[0].id})
   return repeat?'Nouvelle copie demandée':s.pc?'Téléchargement demandé':'Commande en attente du PC'
 }
+// Un réglage mobile ne vaut jamais autorisation Windows. Invalider les
+// approbations précédentes, y compris si l’utilisateur revient au type initial.
+export function revokePlan(s,r){
+  if(r.installState){
+    const {backups,bytes}=r.installState
+    r.installState={state:'changed',reason:'rules',approvedMethod:null,backups,bytes}
+  }
+  if(r.install72){
+    delete r.install72.method
+    delete r.install72.autoInstall
+  }
+  if(s.installRequests)s.installRequests=s.installRequests.filter(c=>c.target!==r.id)
+  s.commands=s.commands.filter(c=>c.sent||c.auto72!==r.id)
+}
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
-    const allowed=['star','active','category','followBeta','installAfter','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
+    const allowed=['star','active','category','repoType','followBeta','installAfter','zipOnly','silentHours','local','read','ignore','mute','transferAlert','translate']
     const preference=['pushMode','alerts','quiet','sync','installAfter','keepZip','zipOnly','confirmTransfer','notifyFailure','priority','digest','digestStars','digestEmpty','digestAt','color','start','end'].includes(field)&&target==='global'
     need(allowed.includes(field)||preference)
     const r=preference?s.prefs:field==='read'?find(s,target,false)?.p:s.repos.find(r=>r.id===target)
     need(r,'Élément introuvable',404)
     const equal=v=>field==='silentHours'?JSON.stringify(r[field]??null)===JSON.stringify(v):(r[field]??null)===v
+    if(field==='repoType'){
+      need(typeof next==='string'&&Object.hasOwn(repoTypes,next))
+      if(typeOf(r)===next&&r.repoTypeManual)return
+      need((r.repoType??null)===before||!r.repoType&&before==='unknown','Type déjà modifié, synchronise la fiche.',409)
+      need(r.installState?.state!=='installing','Une installation est en cours.',409)
+      if(typeOf(r)!==next){
+        revokePlan(s,r)
+        if(next==='watch')s.commands=s.commands.filter(c=>c.sent||!['download','open'].includes(c.kind)||
+          !r.releases.some(p=>p.id===c.target))
+      }
+      r.repoType=next
+      r.repoTypeManual=true
+      delete r.repoTypeConflict
+      return 'Type synchronisé'
+    }
     if(equal(next))return
     need(equal(before),'Conflit de synchronisation. Choisis la version à conserver.',409)
     if(preference)return act(s,{kind:'pref',target:field,value:next},device,now)
@@ -268,7 +297,7 @@ export function act(s,{kind,target,value},device,now){
     const [,owner,slug]=match
     need(!s.repos.some(r=>(r.owner+'/'+r.slug).toLowerCase()===(owner+'/'+slug).toLowerCase()),'Ce dépôt figure déjà dans la liste',409)
     need(s.repos.length<80,'Limite de démonstration atteinte')
-    s.repos.unshift({id:id(),name:slug,slug,owner,local:null,tag:null,art:'mountain',active:true,star:false,releases:[]})
+    s.repos.unshift({id:id(),name:slug,slug,owner,local:null,tag:null,art:'mountain',active:true,star:false,releases:[],repoType:'unknown',repoTypeManual:false})
     activity(s,s.live?'Dépôt ajouté au suivi':'Dépôt ajouté à la démonstration','repo',now)
     return s.live?'Suivi ajouté · Premier contrôle à la prochaine vérification':'Dépôt ajouté localement'
   }
