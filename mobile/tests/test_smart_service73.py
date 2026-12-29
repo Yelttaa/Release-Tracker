@@ -66,6 +66,53 @@ class Smart(unittest.TestCase):
         x.service.review()
         self.assertFalse(x.file.exists())
 
+    def test_smart_defer_has_no_profile_read_and_rejects_replaced_transfer(self):
+        x=self.x
+        job=self.receive(2)
+        x.game.return_value=True
+        with patch.object(x.service,"describe",side_effect=AssertionError("Lecture prématurée")):
+            x.service.review()
+            x.service.review()
+        self.assertIn("study73",x.service.local["demo"]["deferred"])
+        job["githubSha256"]="0"*64
+        x.game.return_value=False
+        x.service.review()
+        self.assertFalse(x.file.exists())
+        self.assertNotIn("deferred",x.service.local["demo"])
+
+    def guarded_archive(self):
+        from test_requirements73 import example,environment
+        record,names=example("plugins/demo.asi")
+        record["release"]+="\nBack up your game saves first."
+        x=self.x
+        x.version(2,tree={n:"fixture" for n in names},auto=True)
+        j=list(x.agent.jobs.values())[-1]
+        j["command"]["install72"]["smartInstall"]=True
+        j.update(archiveHash="a"*64,githubSha256="a"*64)
+        x.row["releases"][0]["tag"]=record["tag"]
+        x.row["tag"]=x.row["downloaded"]=j["command"]["tag"]=record["tag"]
+        x.doc.return_value=record
+        x.mock(x.service,"runtime",return_value=environment(hostClosed=True))
+
+    def test_profile_verified_twice_and_before_commit(self):
+        self.guarded_archive()
+        x=self.x
+        with patch.object(local72,"backup_profiles",return_value="b"*64) as protect:
+            x.service.review()
+        self.assertEqual(protect.call_count,2,x.api.sent)
+        self.assertEqual(protect.call_args.kwargs["expected"],"b"*64)
+        self.assertEqual((x.file.parent/"demo.asi").read_bytes(),b"fixture")
+        self.assertNotIn("b"*64,json.dumps(x.api.sent))
+
+    def test_backup_changed_while_rehearsing(self):
+        self.guarded_archive()
+        x=self.x
+        with patch.object(local72,"backup_profiles",side_effect=["b"*64,OSError()]) as protect:
+            x.service.review()
+        self.assertEqual(protect.call_count,2,x.api.sent)
+        self.assertFalse((x.file.parent/"demo.asi").exists())
+        self.assertEqual(x.api.sent[-1]["value"]["reason"],"backup")
+
     def test_missing_github_digest_and_modified_bytes(self):
         x=self.x
         self.receive(2,proof=False)

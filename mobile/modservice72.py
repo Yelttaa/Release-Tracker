@@ -206,13 +206,30 @@ class Service(local72.LocalActions):
             if any(j["command"].get("release")==publication and j.get("state") not in windows.END
                    for j in agent.jobs.values()):return None
         if not doc.get("published") or row.get("assetPolicy") or release.get("ambiguousAssets"):return None
-        key=guide.digest([row["repo"].lower(),publication,release["tag"],doc["published"],row.get("smartAsset")])
+        bundle=local72.bundle_study(self.data.get("root"),row,release,doc)
+        if bundle:row=bundle
+        variant=local72.variant_candidates(release,doc)
+        key=guide.digest(["catalogue-2",row["repo"].lower(),publication,release["tag"],doc["published"],row.get("smartAsset")])
         cache=az.safe_path(self.home/("study-"+key+".dpapi"))
         record=read_private(cache)
         if record is None:
-            record=local72.study_release(self.client.api,self.home,row,release,doc)
+            if variant:
+                choice=local72.windows_variant(self.client.api,self.home,row,release,doc)
+                if not choice:
+                    loc.pop("windows73",None)
+                    return None
+                record,marker=choice
+                record=dict(record,windows73=marker)
+            else:record=local72.study_release(self.client.api,self.home,row,release,doc)
             if not record:return None
             save_private(cache,record)
+        if bundle:
+            loc["runtimeRef73"]=dict(key=key,repo=row["repo"].lower(),release=publication)
+            return None
+        if variant:
+            loc["windows73"]=record["windows73"]
+            row=dict(row,smartAsset=dict(tag=release["tag"],file=record["file"],
+                                         asset=record["windows73"]["primary"]))
         if record["kind"]=="extension":
             loc["browserExtension72"]=True
             if record.get("suggestedExternal"):loc["suggestedExternal"]=record["suggestedExternal"]
@@ -223,7 +240,7 @@ class Service(local72.LocalActions):
             stored[publication]=dict(key=key,tag=release["tag"],repo=row["repo"].lower(),
                 method=method["method"],destination=" · ".join(sorted({
                     x["destination"] for x in method["proposedRules"] if x.get("destination")})),
-                reason=method["reason"])
+                reason=method["reason"],**local72.reference_rules(method))
             while len(stored)>3:del stored[next(iter(stored))]
         return record["kind"]
 
@@ -237,7 +254,19 @@ class Service(local72.LocalActions):
             study=read_private(path)
             if study and study.get("kind")=="mod" and study.get("tag")==item["tag"]:
                 yield dict(repo=item["repo"],tag=item["tag"],file=study["file"],
-                           proof=study["files"],catalogue73=True,rules=loc.get("rules"))
+                           proof=study["files"],catalogue73=True,**local72.study_rules(item,loc))
+
+    def runtime(self):
+        refs=list(local72.runtime_references(self.client.agent))
+        for loc in self.local.values():
+            ref=loc.get("runtimeRef73")
+            if not ref or not engine.SHA.fullmatch(ref["key"]):continue
+            study=read_private(az.safe_path(self.home/("study-"+ref["key"]+".dpapi")))
+            if not study:continue
+            slug=ref["repo"].split("/")[-1]
+            if any(Path(k).name.casefold()==slug+"-bundle.json" for k in study["files"]):
+                refs.append(study["files"])
+        return local72.runtime_evidence(self.data["root"],refs)
 
     def discover(self,snapshot):
         """Les analyses initiales ne créent ni commandes, ni approbations."""
@@ -256,7 +285,7 @@ class Service(local72.LocalActions):
             name,tag=row["repo"].lower(),release["tag"]
             if not guide.TAGS.fullmatch(tag) or ".." in tag:continue
             loc=self.local.setdefault(row["id"],{})
-            key=guide.digest([name,tag,release.get("id"),release.get("detail"),row.get("downloaded"),
+            key=guide.digest(["catalogue-2",name,tag,release.get("id"),release.get("detail"),row.get("downloaded"),
                               row.get("smartAsset"),row.get("assetPolicy")])
             if loc.get("catalogue73")==key or loc.get("retry73",0)>time.time():continue
             try:self.trusted(row)
@@ -275,8 +304,10 @@ class Service(local72.LocalActions):
                 names=guide.entries(src) if src else doc.get("files",[])
                 kind=local72.classify(doc,names,src)
                 pending=any(c.get("target")==release["id"] for c in snapshot.get("commands",[]))
-                if (not src and not pending and not row.get("repoTypeConflict")
-                        and row.get("repoType") not in ("windows","tools","other")
+                bundle=local72.bundle_study(self.data.get("root"),row,release,doc)
+                variant=local72.variant_candidates(release,doc) and not row.get("assetPolicy")
+                if ((not src or variant or bundle) and not pending and not row.get("repoTypeConflict")
+                        and (bundle or row.get("repoType") not in ("windows","tools","other"))
                         and row.get("ignore")!=tag and (not release.get("prerelease") or options(snapshot,row).get("allowBeta"))):
                     detected=self.study(row,release,doc,loc)
                     if detected=="extension" or kind=="unknown" and detected:kind=detected
@@ -285,8 +316,13 @@ class Service(local72.LocalActions):
                     if src and src.is_dir():
                         loc["suggestedExternal"]=local72.extension_destination(src)
                     self.save()
+                if bundle and row.get("repoType") in ("windows","tools","other"):
+                    kind="unknown"  # Une référence technique ne requalifie pas un outil en mod.
                 if kind!="unknown" and (kind=="extension" or not row.get("repoTypeManual")):
-                    self.client.api.send(op="classify73",target=row["id"],repoType=kind,tag=tag)
+                    proof=loc.get("windows73") or {}
+                    extra={"windows73":proof if proof.get("release")==release["id"] else None} if (
+                        variant and kind=="mod" and not pending) else {}
+                    self.client.api.send(op="classify73",target=row["id"],repoType=kind,tag=tag,**extra)
                 loc["catalogue73"]=key
                 loc.pop("retry73",None)
             except (OSError,ValueError,KeyError,TypeError,StopIteration):
@@ -355,14 +391,18 @@ class Service(local72.LocalActions):
         # Une version existante antérieure peut ne plus avoir de dossier
         # de téléchargement. Comparer les octets du paquet publié, jamais le nom seul.
         previous=row.get("local")
-        if previous and previous!=row.get("downloaded") and guide.TAGS.fullmatch(previous):
-            past=[p for p in row["releases"] if p["tag"]==previous and
-                  not any(p.get(k) for k in ("withdrawn","labOnly","missing"))]
-            if len(past)==1 and past[0]["id"].startswith("gh-") and not local72.chosen_jobs(agent,row,past[0]):
-                doc=guide.supplement(guide.fetch(name,previous),name)
+        past=[p for p in row["releases"] if guide.TAGS.fullmatch(p["tag"]) and ".." not in p["tag"]
+              and p["tag"]!=row.get("downloaded") and (not previous or p["tag"]==previous)
+              and forward_version(p["tag"],row.get("downloaded") or "")
+              and not any(p.get(k) for k in ("withdrawn","labOnly","missing","prerelease","beta"))]
+        for candidate in sorted(past,key=lambda x:x.get("at") or 0,reverse=True)[:2]:
+            if (candidate["id"].startswith("gh-") and candidate["id"] not in loc.get("studies73",{})
+                    and sum(p["tag"]==candidate["tag"] for p in past)==1
+                    and not local72.chosen_jobs(agent,row,candidate)):
+                doc=guide.supplement(guide.fetch(name,candidate["tag"]),name)
                 if (doc.get("complete") and not doc.get("withdrawn") and doc.get("wikiComplete")
-                        and past[0]["id"]=="gh-"+str(doc.get("releaseId"))):
-                    self.study(row,past[0],doc,loc)
+                        and candidate["id"]=="gh-"+str(doc.get("releaseId"))):
+                    self.study(row,candidate,doc,loc)
                     self.save()
         require(not cleanup72.excluded(self,row),"manual")
         rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
@@ -388,7 +428,7 @@ class Service(local72.LocalActions):
         if selected is not None:selected.extend(jobs)
         return src,proof,None
 
-    def describe(self,row,opts,*,refresh=False,rules=None):
+    def describe(self,row,opts,*,refresh=False,rules=None,checks=None):
         require(row.get("repoType")=="mod")
         rid=row["id"]
         loc=self.local.setdefault(rid,{})
@@ -430,16 +470,43 @@ class Service(local72.LocalActions):
         smart=opts.get("smartInstall") is True
         runtime={}
         if smart and self.data.get("root") and not self.demo:
-            agent=self.client.agent
-            runtime=local72.runtime_evidence(self.data["root"],local72.runtime_references(agent))
+            runtime=dict(self.runtime())
         if smart and src and any(Path(n).name.casefold()=="manifest.json" for n in names):
             if local72.classify(doc,names,src)=="extension":
                 loc["browserExtension72"]=True
                 self.save()
                 raise engine.Blocked("manual","Une extension ne peut pas être installée dans le jeu.")
             raise engine.Blocked("manual","Manifeste à identifier sur le PC.")
-        info=guide.analyze(doc,names,repo_type="mod",intermediate=intermediate,owned=owned,
-                           selection=selection,smart=smart,runtime=runtime)
+        payload={}
+        if smart and intermediate and owned and src and proof:
+            records,_,actual=engine._scan(src,proof=proof)
+            require(isinstance(proof,dict) or actual==proof,"integrity")
+            payload={k:v[0] for k,v in records.items()}
+        def analyze():
+            return guide.analyze(doc,names,repo_type="mod",intermediate=intermediate,owned=owned,
+                                 selection=selection,smart=smart,runtime=dict(runtime,payloadProof=payload))
+        info=analyze()
+        needs=info.get("requirements73") or {}
+        if smart and needs and checks is not None and not self.demo and src:
+            current=dict(runtime)
+            token=None
+            root=self.data["root"]
+            vault=self.home/"profiles73"
+            if (needs.get("backup") and current.get("hostClosed") and jobs
+                    and all(local72.verified_payload(j) for j in jobs)):
+                try:
+                    token=local72.backup_profiles(root,vault)
+                except local72._INCOMPLETE:
+                    raise engine.Blocked("backup","La sauvegarde n’a pas pu être vérifiée.") from None
+                runtime["backup"]=True
+                info=analyze()
+            def revalidate():
+                try:
+                    if token and local72.backup_profiles(root,vault,expected=token)!=token:return False
+                except local72._INCOMPLETE:
+                    raise engine.Blocked("backup","La sauvegarde n’est plus confirmée.") from None
+                return self.data["root"]==root and current==self.runtime() and current.get("hostClosed") is True
+            checks.append(revalidate)
         info["sourceJobs"]=[j["id"] for j in jobs]
         suggested=info["method"]
         manual=opts["method"]
@@ -705,9 +772,20 @@ class Service(local72.LocalActions):
                 return loc["result"]
         if automatic and params.get("smart73"):
             require(opts["smartInstall"],"unapproved")
+            # Ne pas lire les profils en cours d’écriture. Conserver l’identité du
+            # transfert, puis repartir du guide et des preuves après fermeture.
+            if not params.get("deferred") and self.data.get("root") and self.manager(loc).game_open():
+                release=next((p for p in row["releases"] if p["tag"]==row.get("downloaded")),None)
+                selected=local72.chosen_jobs(self.client.agent,row,release) if release else []
+                require(selected and all(local72.verified_payload(j) for j in selected),"integrity")
+                loc["deferred"]=dict(tag=release["tag"],study73=guide.digest(selected),release=release["id"])
+                self.client.recheck.set()
+                return self.report(row,dict(state="game",reason="game",tag=release["tag"]))
             if not params.get("deferred"):self.adopt_known(snapshot,row)
         previous=self.views.get(rid,{}).get("plan") or {}
-        view=self.describe(row,opts,refresh=op in ("analyze","install") or automatic or bool(request))
+        checks=[]
+        view=self.describe(row,opts,refresh=op in ("analyze","install") or automatic or bool(request),
+                           **({"checks":checks} if automatic and params.get("smart73") else {}))
         plan=view["plan"]
         if op=="analyze":return self.report(row,view,request)
         smart=bool(automatic and opts["smartInstall"] and params.get("smart73"))
@@ -785,7 +863,10 @@ class Service(local72.LocalActions):
         self.save()
         try:
             self.report(row,dict(view,state="installing",progress=0),request)
-            if smart:result=manager.install(plan,approved=signature,autonomous=view)
+            if smart:
+                require(not view.get("requirements73") or checks,"changed")
+                result=manager.install(plan,approved=signature,autonomous=view,
+                                       **({"preflight":checks[0]} if checks else {}))
             else:result=manager.install(plan,approved=signature)
         except engine.Blocked as err:
             if err.code!="game" or not opts["deferGame"]:
@@ -917,8 +998,16 @@ class Service(local72.LocalActions):
                     if row.get("downloaded")!=pending["tag"]:
                         loc.pop("deferred",None)
                         continue
-                    try:self.process(snapshot,row,"install",signature=pending["signature"],automatic=pending["automatic"],
-                                     deferred=pending["proof"],comparison=pending.get("comparison"),smart73=pending.get("smart73"))
+                    try:
+                        if pending.get("study73"):
+                            if self.manager(loc).game_open():continue
+                            release=next((p for p in row["releases"] if p["id"]==pending["release"]),None)
+                            require(release and guide.digest(local72.chosen_jobs(agent,row,release))==pending["study73"],"changed")
+                            loc.pop("deferred",None)
+                            self.process(snapshot,row,"install",automatic=True,smart73=True)
+                        else:
+                            self.process(snapshot,row,"install",signature=pending["signature"],automatic=pending["automatic"],
+                                         deferred=pending["proof"],comparison=pending.get("comparison"),smart73=pending.get("smart73"))
                     except (ValueError,OSError) as exc:
                         loc.pop("deferred",None)
                         self.failure(row,exc)

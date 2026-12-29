@@ -193,20 +193,63 @@ def _destinations(name, rules):
     return [None]
 
 
+def _library_pair(manager, ref, payload):
+    """Exception étroite pour un paquet Windows identifié par le guide local."""
+    if (ref.get("pairedLibrary73") is not True or not isinstance(ref.get("guide"), str)
+            or not engine.SHA.fullmatch(ref["guide"]) or not ref.get("rules")):
+        return None
+    names = [name for name in payload if Path(name).name.casefold() not in {
+        "readme.md", "license.txt", "install.txt"}]
+    if len(names) != 2 or len({Path(n).parent for n in payload}) != 1:
+        return None
+    dll, ini = sorted(names, key=lambda n: Path(n).suffix.casefold())
+    if (Path(dll).suffix.casefold() != ".dll" or Path(ini).suffix.casefold() != ".ini"
+            or _key(Path(dll).stem) != _key(Path(ini).stem)):
+        return None
+    targets = {"mods/" + Path(name).name: payload[name] for name in (dll, ini)}
+    for name in (dll, ini):
+        target = "mods/" + Path(name).name
+        if _key(target) in manager.game_files or _destinations(name, ref["rules"]) != [target]:
+            return None
+    # Un manifeste sélectif du dossier de téléchargement pourrait omettre
+    # un second binaire. Contrôler aussi le contenu complet s'il est disponible.
+    if ref.get("source") and isinstance(ref.get("proof"), dict):
+        records, _, _ = engine._scan(_safe(ref["source"]))
+        if {name: data[0] for name, data in records.items()} != payload:
+            return None
+    return targets
+
+
 def _references(manager, refs, out):
     groups = {}
     for ref in refs:
         repo, tag = _repo(ref["repo"]), ref["tag"]
         _check(isinstance(tag, str) and VERSION.fullmatch(tag), "version", "Version incorrecte.")
+        first = (repo, tag) not in groups
         group = groups.setdefault((repo, tag), dict(items={}, manual=False, failed=False))
+        group.pop("pair", None)
         try:
             payload = _payload(ref, manager)
+            if first and (pair := _library_pair(manager, ref, payload)):
+                group["pair"] = pair
         except (ValueError, OSError, KeyError, TypeError):
             group["failed"] = True
             out["skipped"] += 1
             continue
+        guide_hash = isinstance(ref.get("guide"), str) and engine.SHA.fullmatch(ref["guide"])
+        exclusions = set()
+        if guide_hash:
+            rules = ref.get("rules") or []
+            exclusions = {r["source"] for r in rules
+                          if set(r) == {"source", "exclude"} and r["exclude"] is True}
+            exclusions.difference_update(r.get("source") for r in rules if r.get("destination"))
         for name, digest in payload.items():
             ext = Path(name).suffix.casefold()
+            # Une exclusion s'applique à ce fichier précis et à cette archive
+            # attestée. Un répertoire exclu ou une ancienne règle ne suffit pas.
+            if name in exclusions and (ext in {".h", ".cpp", ".def", ".txt"} or
+                    (ext in engine.SCRIPT and ("ignoredInstallers" not in ref or name in ref["ignoredInstallers"]))):
+                continue
             if ext in engine.SCRIPT | engine.ARCHIVE or (ext == ".lua" and not ref.get("guide")):
                 group["manual"] = True
                 continue
@@ -218,12 +261,13 @@ def _references(manager, refs, out):
                 # Une adoption manuelle reste possible après examen du comparatif.
                 out["_incomplete"].add((repo,tag))
             for dest in targets:
-                group["items"][(name, dest, digest)] = engine.personal_role(name)
+                group["items"][(name, dest, digest)] = engine.personal_role(name) or (dest and engine.personal_role(dest))
     return groups
 
 
 def _analyse(manager, refs, declared, out):
-    state = manager._load()["installed"]
+    stored = manager._load()
+    state = stored["installed"]
     files = {f["path"]: f for f in out["files"]}
     by_digest = defaultdict(list)
     modules = defaultdict(set)
@@ -231,10 +275,13 @@ def _analyse(manager, refs, declared, out):
         by_digest[f["sha256"]].append(path)
         if f["role"] == "module":
             modules[_key(f["name"])].add(path)
-    owners = {_key(p): repo for repo, item in state.items() for p in item["owned"]}
+    owners = defaultdict(dict)
+    for repo,item in state.items():
+        for path, digest in item["owned"].items():
+            owners[_key(path)][repo] = (path, digest)
     groups = _references(manager, refs, out)
     candidates = defaultdict(list)
-    claims = defaultdict(set)
+    claims = defaultdict(lambda:defaultdict(set))
     for (repo, tag), group in groups.items():
         paths, missing, rules, ambiguous = [], [], [], False
         alternatives = set()
@@ -243,10 +290,10 @@ def _analyse(manager, refs, declared, out):
             # La présence d'un seul des deux hachages ne rend pas la DLL exclusive.
             if not personal:
                 if dest:
-                    claims[_key(dest)].add(repo)
+                    claims[_key(dest)][repo].add(digest)
                 elif "/" not in src and (prefix := {".asi":"bin/plugins",".luau":"bin/scripts"}.get(
                         Path(src).suffix.casefold())):
-                    claims[_key(prefix+"/"+src)].add(repo)
+                    claims[_key(prefix+"/"+src)][repo].add(digest)
             names = [p for p in by_digest[digest] if _key(Path(p).name) == _key(Path(src).name)]
             exact = [p for p in names if not dest or _key(p) == _key(dest)]
             if not personal and names:
@@ -260,6 +307,7 @@ def _analyse(manager, refs, declared, out):
                 continue
             path = exact[0]
             if not personal:
+                claims[_key(path)][repo].add(digest)
                 if path in paths:
                     ambiguous = True
                 paths.append(path)
@@ -270,10 +318,19 @@ def _analyse(manager, refs, declared, out):
         candidates[repo].append(dict(tag=tag, files=sorted(set(paths)), rules=rules, missing=missing,
                                      manual=group["manual"], failed=group["failed"], uncertain=ambiguous or bool(others),
                                      locations=others))
+    guarded = set(stored.get("shared", ()))
     for path, f in files.items():
-        owner = owners.get(_key(path))
-        f["owners"] = [owner] if owner else []
-        f["shared"] = len(set(f["candidates"] + f["owners"]) | claims[_key(path)]) > 1
+        key = _key(path)
+        f["owners"] = sorted(owners[key])
+        interested = set(owners[key]) | set(claims[key])
+        f["shared"] = len(interested) > 1 or key in guarded
+        # Tous les projets connus doivent accepter les octets effectivement
+        # installés. Un seul nom de bibliothèque ne prouve aucune compatibilité.
+        f["compatibleShared"] = bool(f["shared"] and f["extension"] == ".dll"
+            and key not in manager.game_files and (len(interested) > 1 or
+                stored.get("sharedProof73",{}).get(key) == f["sha256"])
+            and all(value == (path, f["sha256"]) for value in owners[key].values())
+            and all(f["sha256"] in candidates for candidates in claims[key].values()))
         f["unknown"] = not (f["owners"] or f["candidates"])
         f["obsolete"] = False
     for repo in sorted(set(candidates) | set(declared) | set(state)):
@@ -282,9 +339,11 @@ def _analyse(manager, refs, declared, out):
         out["matches"][repo] = match
         if repo in state:
             item = state[repo]
-            paths = [p for p in item["owned"] if not manager._personal(p)]
+            personal = manager._personal_paths(item)
+            paths = [p for p in item["owned"] if p not in personal]
             missing = [p for p in paths if p not in files]
-            conflict = any(p in files and (files[p]["shared"] or files[p]["sha256"] != item["owned"][p])
+            conflict = any(p in files and (files[p]["shared"] and not files[p]["compatibleShared"]
+                                           or files[p]["sha256"] != item["owned"][p])
                            for p in paths)
             if conflict:
                 match.update(state="conflict", reason="Composant géré modifié ou partagé.")
@@ -297,9 +356,12 @@ def _analyse(manager, refs, declared, out):
         items = candidates[repo]
         for item in items:
             paths = item["files"]
-            item["conflict"] = any(files[p]["shared"] or files[p]["owners"] or _key(p) in manager.game_files
-                                   for p in paths)
-            item["primary"] = any(files[p]["extension"] in MODULES for p in paths)
+            item["primary"] = any(files[p]["extension"] in MODULES and not files[p]["shared"] for p in paths)
+            # Une DLL commune identique n'est pas un conflit, mais ne prouve
+            # jamais à elle seule qu'une version du dépôt est déjà présente.
+            item["conflict"] = any(_key(p) in manager.game_files or
+                                   (files[p]["shared"] or files[p]["owners"]) and
+                                   not files[p]["compatibleShared"] for p in paths)
         complete = [i for i in items if i["primary"] and not any(
             i[k] for k in ("uncertain", "conflict", "missing", "manual", "failed"))]
         hits = [i for i in items if i["files"] or i["uncertain"]]
@@ -314,6 +376,11 @@ def _analyse(manager, refs, declared, out):
         elif len(complete) > 1:
             match.update(state="probable", ambiguous=sorted(i["tag"] for i in complete),
                          reason="Plusieurs versions correspondent aux mêmes fichiers ou coexistent.")
+        elif best["files"] and all(files[p]["compatibleShared"] for p in best["files"]):
+            match.update(state="probable", reason="Bibliothèque commune identique. Le mod reste à identifier.")
+            if best["locations"]:
+                match["locations"] = best["locations"]
+                match["reason"] += " Autre emplacement possible à vérifier."
         elif best["uncertain"] or best["manual"] or not best["primary"]:
             match.update(state="probable", reason="Méthode ou destination à confirmer sur le PC.")
             if best["locations"]:
@@ -324,6 +391,17 @@ def _analyse(manager, refs, declared, out):
         elif len(complete) == 1:
             match.update(state="verified", tag=best["tag"], adoptable=True,
                          reason="Tous les composants requis correspondent par empreinte.")
+            if len(hits) == 1 and (pair := groups[repo, best["tag"]].get("pair")):
+                # La configuration sert uniquement de témoin de la variante.
+                # Ne jamais l'ajouter aux fichiers possédés ou restaurables.
+                # Un autre dépôt avec le même nom et une destination inconnue
+                # reste ambigu même si son hachage ne correspond pas au disque.
+                names = {_key(Path(p).name) for p in pair}
+                destinations = {_key(p) for p in pair}
+                if not any(_key(Path(src).name) in names and (not dest or _key(dest) in destinations)
+                           for (other, _), group in groups.items() if other != repo
+                           for src, dest, _ in group["items"]):
+                    out.setdefault("_paired73", {})[repo] = pair
             for old in hits:
                 for path in set(old["files"]) - set(best["files"]):
                     if not files[path]["shared"]:
@@ -346,15 +424,19 @@ def _scan_locked(manager, references, full, declared):
     state = manager._load()
     shared = set(state.get("shared", ()))
     shared.update(_key(f["path"]) for f in out["files"] if f["shared"])
-    if shared != set(state.get("shared", ())):
-        state["shared"] = sorted(shared)
-        manager._save(state)
+    proofs = dict(state.get("sharedProof73", {}))
     for f in out["files"]:
-        if _key(f["path"]) in shared:
-            f["shared"] = True
-            for repo in f["owners"] + f["candidates"]:
-                out["matches"][repo].update(state="conflict", tag=None, adoptable=False,
-                                            reason="Composant partagé déjà signalé dans cet inventaire.")
+        if not f["shared"]:
+            continue
+        key = _key(f["path"])
+        if f["compatibleShared"]:
+            proofs[key] = f["sha256"]
+        else:
+            proofs.pop(key, None)
+    if shared != set(state.get("shared", ())) or proofs != state.get("sharedProof73", {}):
+        state["shared"] = sorted(shared)
+        state["sharedProof73"] = proofs
+        manager._save(state)
     try:
         engine._mkdir(manager.home)
         _store_cache(cache, entries)
@@ -368,6 +450,18 @@ def scan(manager, references, *, full=False, declared=None):
     """Les chemins de référence, même locaux, ne font jamais partie des données du relais."""
     with manager._lock():
         return _scan_locked(manager, references, full, declared)
+
+
+def _confirmed_pair(report, repo, paths, files):
+    pair = report.get("_paired73", {}).get(repo)
+    if not pair or len(paths) != 1 or paths[0] not in pair or not paths[0].lower().endswith(".dll"):
+        return False
+    for target, digest in pair.items():
+        f = files.get(target)
+        if (not f or f["shared"] or f["owners"] or f["sha256"] != digest or not f["size"]
+                or any(p != target and _key(other["name"]) == _key(f["name"]) for p, other in files.items())):
+            return False
+    return True
 
 
 def certain(report):
@@ -384,15 +478,16 @@ def certain(report):
             continue
         paths = item["files"]
         if (not paths or any(f["obsolete"] and repo in f["candidates"] for f in files.values()) or
-                any(p not in files or files[p]["shared"] or files[p]["owners"] or
-                    files[p]["candidates"]!=[repo] or engine.personal_role(p) or
+                any(p not in files or repo not in files[p]["candidates"] or
+                    (files[p]["shared"] or files[p]["owners"]) and not files[p]["compatibleShared"] or
+                    engine.personal_role(p) or
                     not any(Path(p).is_relative_to(root) for root in engine.DEFAULTS) for p in paths)):
             continue
         # Une DLL isolée ou un manifeste seul ne démontre pas à qui appartient le mod.
         if not any((p.casefold().startswith("bin/plugins/") and p.casefold().endswith(".asi"))
                    or (p.casefold().startswith("bin/scripts/") and p.casefold().endswith((".luau",".lua")))
                    or (p.casefold().startswith("mods/") and p.casefold().endswith((".asi",".luau")))
-                   for p in paths):
+                   for p in paths) and not _confirmed_pair(report, repo, paths, files):
             continue
         selected.append(repo)
     return selected
@@ -413,14 +508,15 @@ def adopt(manager, report, selected, *, autonomous=False):
         state = manager._load()
         hashes = {f["path"]:f["sha256"] for f in fresh["files"]}
         original = {f["path"]:f["sha256"] for f in report["files"]}
-        paths = []
+        paths = set()
+        shareable = {f["path"] for f in fresh["files"] if f["compatibleShared"]}
         for key in repos:
             match = fresh["matches"].get(key)
             _check(match and match["adoptable"] and match == report["matches"].get(key),
                    "changed", "Correspondance incertaine ou modifiée. Relance l’analyse.")
             for p in match["files"]:
-                _check(hashes[p] == original.get(p) and p not in paths, "changed")
-                paths.append(p)
+                _check(hashes[p] == original.get(p) and (p not in paths or p in shareable), "changed")
+                paths.add(p)
         manager._space([], [(manager._target(p), hashes[p]) for p in paths])
         for key in repos:
             match = fresh["matches"][key]
@@ -438,6 +534,10 @@ def adopt(manager, report, selected, *, autonomous=False):
                      repo=key, operation=uuid.uuid4().hex, adoption=True))
         for key in repos:
             manager._verify_item(state["installed"][key])
+            if autonomous and (pair := fresh.get("_paired73", {}).get(key)):
+                _check(pair == report.get("_paired73", {}).get(key)
+                       and all(engine._current(manager._target(p)) == digest for p, digest in pair.items()),
+                       "changed", "La bibliothèque ou ses réglages ont changé pendant le rattachement.")
         manager._closed()
         manager._save(state)
         return {key:manager.status(key) for key in repos}

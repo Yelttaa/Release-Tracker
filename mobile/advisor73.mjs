@@ -1,13 +1,15 @@
-// Avis facultatif. Les groupes et indices proviennent de la documentation et de
-// l'archive publiques. Aucun texte, chemin, nom ou identifiant du profil ne passe.
+// Avis facultatif. Groupes de l'archive, consignes publiques et états agrégés
+// de vérification. Aucun texte, chemin, nom ou identifiant du profil ne passe.
 import {createHash} from 'node:crypto'
 
 const model='@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 const structures=['manual','plugins','scripts','mods','bin','lib','resources','assets','config','root','nested','unknown']
 const kinds=['asi','luau','lua','dll','pak','config','data','resource','installer','mixed','unknown']
-const warnings=['clean','remove','reset','breaking','dependency','intermediate','conflict','installer']
+const warnings=['clean','remove','reset','breaking','intermediate','conflict','installer','layout_changed','prereqs_missing']
 const targets=['plugins','scripts','mods']
-const signals=[...warnings,...targets,'replace','merge','manual','preserve','unknown']
+const signals=[...warnings,...targets,'dependency','replace','merge','manual','preserve','unknown','prereqs_verified','layout_stable']
+const blockedBy=flags=>flags.some(f=>warnings.includes(f))
+const conditional=flags=>flags.includes('dependency')&&!flags.includes('prereqs_verified')
 const reasons=['structure','guide','type','preserve','ambiguity','dependency','installer','conflict']
 const dayMs=86400000
 const unavailable=reason=>({available:false,advisoryOnly:true,reason})
@@ -19,6 +21,10 @@ function project(v){
   if(!shape(v,['groups','signals'])||!Array.isArray(v.groups)||!Array.isArray(v.signals)||
     !v.groups.length||v.groups.length>8||v.signals.length>12||
     new Set(v.signals).size!==v.signals.length||![...v.signals].every(s=>signals.includes(s)))return
+  const flags=new Set(v.signals)
+  if((flags.has('prereqs_verified')||flags.has('prereqs_missing'))&&!flags.has('dependency')||
+    flags.has('prereqs_verified')&&flags.has('prereqs_missing')||
+    flags.has('layout_stable')&&flags.has('layout_changed'))return
   const groups=[]
   for(const g of v.groups){
     if(!shape(g,['id','structure','kind'])||g.id!==groups.length||
@@ -33,14 +39,13 @@ function checked(input,output){
   const plan=[]
   const flags=input.signals
   const guide=flags.filter(f=>targets.includes(f))
-  const prerequisite=flags.includes('dependency')
-  const blocked=flags.some(f=>warnings.includes(f)&&f!=='dependency')
+  const blocked=blockedBy(flags)
   for(const g of input.groups){
     const row=output.plan[g.id]
     if(!shape(row,['id','target','reason'])||row.id!==g.id||!reasons.includes(row.reason))return
     const {id,target,reason}=row
     const installer=g.kind==='installer'
-    if(reason==='dependency'&&!flags.includes('dependency')||
+    if(reason==='dependency'&&!conditional(flags)||
       reason==='conflict'&&!flags.includes('conflict')||
       reason==='installer'&&!installer&&!flags.includes('installer'))return
     // Un dossier assorti d'un doute explicite ne constitue pas un conseil
@@ -51,6 +56,13 @@ function checked(input,output){
     }
     if(target==='manual'){
       if(!['dependency','ambiguity','installer','conflict'].includes(reason))return
+      // Une consigne générique ne doit pas masquer un prérequis que le PC
+      // a déjà identifié comme manquant pour les composants de l'archive.
+      if(reason==='ambiguity'&&flags.includes('prereqs_missing')&&
+        ['asi','dll','luau','lua','pak'].includes(g.kind)){
+        plan.push({id,target,reason:'dependency'})
+        continue
+      }
     }else if(target==='preserve'){
       if(installer||reason!=='preserve')return
     }else{
@@ -64,8 +76,9 @@ function checked(input,output){
       if(guide.length>1&&!folder&&!type)return
       // Une suggestion conditionnelle peut expliquer la destination sans jamais
       // valider le prérequis. Exiger le guide ET un autre indice indépendant.
-      if(prerequisite){
-        if(reason!=='dependency'||!guide.includes(target)||!(type||folder))return
+      if(flags.includes('dependency')&&(!guide.includes(target)||!(type||folder)))return
+      if(conditional(flags)){
+        if(reason!=='dependency')return
       }else if(!(reason==='guide'&&flags.includes(target)||reason==='structure'&&g.structure===target||
                 reason==='type'&&type===target))return
     }
@@ -78,23 +91,25 @@ function checked(input,output){
 }
 
 const instructions=[
-  'Advise on public archive groups. Return one JSON row per group in order, same integer id. Signals come from public guides and updates.',
+  'Advice only. Return one JSON row per archive group in order, same integer id. Apply first matching rule.',
   'Priority: installer files => manual/installer. Config or data => preserve/preserve. Unknown or mixed => manual/ambiguity.',
-  'Conflicting evidence or clean/remove/reset/breaking/intermediate/conflict/installer signals => manual/ambiguity.',
+  'prereqs_missing => manual/dependency. layout_changed, conflicting evidence or clean/remove/reset/breaking/intermediate/conflict/installer signals => manual/ambiguity.',
+  'layout_stable only describes structure. prereqs_verified only confirms prerequisites. Neither overrides warnings.',
   'For remaining groups, evidence for a target is a matching structure, guide signal or type (asi=>plugins, lua/luau=>scripts).',
-  'If dependency is signaled, suggest the target with reason dependency ONLY if both a matching guide signal and matching structure or type support it. Otherwise manual/dependency.',
-  'Without a dependency, give the supported target and reason structure, guide or type. If uncertain use manual/ambiguity.'
+  'With dependency require both a matching guide signal and matching structure or type. Else manual/ambiguity. Use reason dependency unless prereqs_verified.',
+  'Otherwise give the supported target and reason structure, guide or type. If uncertain use manual/ambiguity.'
 ].join(' ')
 
 // Le schéma limite la génération. La validation indépendante reste obligatoire
 // même si le fournisseur renvoie du JSON conforme au schéma demandé.
 function outputFormat(input){
   const count=input.groups.length
-  const allowed=input.signals.includes('dependency')?
-    reasons.filter(v=>!['type','structure','guide'].includes(v)):reasons
+  const blocked=blockedBy(input.signals)
+  const allowed=reasons.filter(v=>v==='dependency'?conditional(input.signals):
+    !['type','structure','guide'].includes(v)||!blocked&&!conditional(input.signals))
   const items={type:'object',additionalProperties:false,required:['id','target','reason'],
     properties:{id:{type:'integer',minimum:0,maximum:count-1},
-      target:{type:'string',enum:[...targets,'manual','preserve']},reason:{type:'string',enum:allowed}}}
+      target:{type:'string',enum:[...(blocked?[]:targets),'manual','preserve']},reason:{type:'string',enum:allowed}}}
   return {type:'json_schema',json_schema:{type:'object',additionalProperties:false,required:['plan'],
     properties:{plan:{type:'array',minItems:count,maxItems:count,items}}}}
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import configparser
 from contextlib import contextmanager
+from copy import deepcopy
 import ctypes
 import hashlib
 import json
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import time
 import unicodedata
 import uuid
@@ -443,10 +445,12 @@ class Manager:
             else:
                 size += _stamp(dest)[2]
         blobs = {c["sha256"] for c in item.get("configs", [])}
+        blobs.update(item.get("protected73", {}).values())
         for record in receipts:
             blobs.update(before for _, before, _ in record["files"] if before)
             blobs.update(digest for _, digest in record.get("preserved", []))
             blobs.update(c["sha256"] for c in record["prior"].get("configs", []))
+            blobs.update(record["prior"].get("protected73", {}).values())
         allocated = sum(_stamp(self._blob(d))[2] for d in blobs if self._blob(d).exists())
         return dict(version=item.get("version"), verified=verified and matched, files=len(owned), bytes=size,
                     backups=len(receipts), previous=receipts[-1]["prior"]["version"] if receipts else None,
@@ -535,8 +539,12 @@ class Manager:
             name in excluded and name in manifest and name not in mappings and
             Path(name).suffix.casefold() in SCRIPT for name in ignored_installers),
             "rules", "L’installateur annexe doit être exclu de toute copie.")
-        owners = {_key(dest): mod for mod, item in state["installed"].items() for dest in item["owned"]}
+        owners = {}
+        for mod, item in state["installed"].items():
+            for dest, sha in item["owned"].items():
+                owners.setdefault(_key(dest), {})[mod] = (dest, sha)
         shared = set(state.get("shared", ()))
+        proofs = state.get("sharedProof73", {})
         owned = previous.get("owned", {})
         personal = self._personal_paths(previous)
         targets = set()
@@ -576,14 +584,21 @@ class Manager:
                 _check(not any(p.exists() and not p.is_dir() for p in path.parents),
                        "conflict", f"{rel} · un fichier bloque la création du dossier.")
                 was = _current(path)
-                owner = owners.get(token)
+                holders = owners.get(token, {})
+                owner = key in holders
+                common = token in shared or any(mod != key for mod in holders)
                 reason = ""
                 if token in self.game_files:
                     reason = "fichier du jeu protégé"
-                elif token in shared:
-                    reason = "composant partagé entre plusieurs dépôts"
-                elif owner and owner != key:
-                    reason = "fichier appartenant à un autre dépôt"
+                elif common:
+                    # Autoriser une référence supplémentaire, jamais une écriture.
+                    # Une ancienne alerte de partage sans preuve reste bloquante.
+                    if (extension == ".dll" and was == digest and not self._personal(rel)
+                            and (token not in shared or proofs.get(token) == digest)
+                            and all(v == (rel, digest) for v in holders.values())):
+                        action = "same"
+                    else:
+                        reason = "composant partagé absent, modifié ou incompatible"
                 elif owner and rel not in owned:
                     reason = "casse ou orthographe de la destination modifiée"
                 elif was is not None and (rel in personal or self._personal(rel) or self._personal(name)):
@@ -603,6 +618,8 @@ class Manager:
                     action = "conflict"
                 files.append(dict(source=name, destination=rel, action=action, sha256=digest,
                                   before=was, size=size))
+                if common:
+                    files[-1]["shared"] = True
         # Une ancienne ressource n'est retirée qu'après nouvelle validation de la
         # structure et uniquement si le contenu correspond encore à notre inventaire.
         for rel, digest in owned.items():
@@ -616,7 +633,18 @@ class Manager:
                         files.append(dict(source=None, destination=rel, action="keep", sha256=was, before=was, size=0))
                 continue
             was = _current(self._target(rel))
-            if was != digest or _key(rel) in self.game_files | shared:
+            token = _key(rel)
+            if token in shared or len(owners.get(token, {})) > 1:
+                # Si une version retire sa référence, ne pas retirer la DLL
+                # commune du disque ni toucher aux propriétaires restants.
+                if not (was == digest and token not in self.game_files and rel.lower().endswith(".dll")
+                        and all(v == (rel, digest) for v in owners[token].values())
+                        and (token not in shared or proofs.get(token) == digest)):
+                    conflicts.append(f"{rel} · composant partagé incompatible.")
+                elif keep_other:
+                    files.append(dict(source=None, destination=rel, action="same", sha256=digest,
+                                      before=was, size=0, shared=True))
+            elif was != digest or token in self.game_files:
                 conflicts.append(f"{rel} · ancien fichier modifié ou protégé, retrait suspendu.")
             elif keep_other:
                 files.append(dict(source=None, destination=rel, action="same", sha256=digest, before=was, size=0))
@@ -628,6 +656,11 @@ class Manager:
                "conflict", "Un fichier occuperait un dossier de destination.")
         if not any(f["source"] for f in files):
             conflicts.append("Aucun fichier à installer avec ces règles.")
+        if any(f.get("shared") for f in files) and not any(
+                f["source"] and not f.get("shared") and f["action"] in ("copy", "replace", "same")
+                and Path(f["destination"]).suffix.casefold() in COMPONENTS
+                and not self._personal(f["destination"]) for f in files):
+            conflicts.append("Un fichier d’un autre dépôt ne suffit pas à identifier ce mod.")
         method = {
             "instructions": _hash(guide), "dépendances": _hash(dependencies),
             "structure": sorted(manifest) + [name + "/" for name in folders],
@@ -754,11 +787,123 @@ class Manager:
             if shape := guide.classify(source):
                 if _key(item["destination"])!=_key(guide.DEST[shape[0]]+"/"+shape[1]):
                     return False
-            if ext in COMPONENTS and not self._personal(source) and not self._personal(destination):
+            if item.get("shared") and (item["action"] != "same" or item["before"] != item["sha256"]):
+                return False
+            if ext in COMPONENTS and not item.get("shared") and not self._personal(source) and not self._personal(destination):
                 primary = True
         return primary
 
-    def install(self, plan, *, approved, autonomous=None):
+    def rehearse(self, plan):
+        """Essayer le plan et son retour arrière sur des copies indépendantes.
+
+        Aucune autorisation n'est issue du résultat. Le moteur de copie ne reçoit
+        que des chemins reconstruits sous la racine temporaire.
+        """
+        fresh = self.plan(**plan["_request"])
+        _check(fresh == plan, "changed", "Le plan a changé avant l’essai.")
+        _check(not (fresh["conflicts"] or fresh["adoption"] or fresh["locations"] or fresh["scripts"]),
+               "conflict", "Le plan présente encore des conflits ou des ambiguïtés.")
+        state = self._load()
+        repo = fresh["repo"]
+        previous = state["installed"].get(repo)
+        paths = {f["destination"] for f in fresh["files"]} | set((previous or {}).get("owned", {}))
+        before = {name: _current(self._target(name)) for name in sorted(paths)}
+        expected = dict(before)
+        for item in fresh["files"]:
+            name = item["destination"]
+            _check(before[name] == item["before"], "changed")
+            if item["action"] != "keep":
+                expected[name] = item["sha256"]
+            if item.get("shared") or self._personal(name) and before[name]:
+                _check(before[name] == expected[name], "conflict",
+                       "Le plan modifierait un fichier personnel ou partagé.")
+        request = fresh["_request"]
+        base = _safe(request["source"])
+        records, folders, proof = _scan(base, proof=request["proof"])
+        _check(proof == fresh["proof"], "changed")
+        # Aucune jonction ni lien physique. Les modèles antérieurs nécessaires
+        # à la relecture de l'inventaire sont dupliqués eux aussi.
+        models = {c["sha256"] for c in (previous or {}).get("configs", [])}
+        models.update((previous or {}).get("protected73", {}).values())
+        volume = sum(size for _, size in records.values())
+        volume += sum(_stamp(self._target(name))[2] for name, digest in before.items() if digest)
+        volume += sum(_stamp(self._blob(d))[2] for d in models)
+        parent = _safe(Path(tempfile.gettempdir()))
+        _check(not any(parent.is_relative_to(p) for p in (self.root, self.storage, base)))
+        _check(shutil.disk_usage(parent).free >= volume + az.RESERVE, "space",
+               "Espace insuffisant pour l’essai d’installation.")
+        with tempfile.TemporaryDirectory(prefix="rt-check-", dir=parent) as work:
+            isolated = _safe(work)
+            for path in (self.root, self.storage, base):
+                _disjoint(isolated, path)
+            game, payload = isolated / "target", isolated / "package"
+            _mkdir(game)
+            _mkdir(payload)
+            trial = Manager(game, isolated / "receipts", allowed=self.allowed, game_open=lambda: False,
+                            game_files=self.game_files, keep=self.keep)
+            for directory in folders:
+                _mkdir(payload / directory)
+            for name, (digest, _) in records.items():
+                _copy(_safe(base / name) if base.is_dir() else base, payload / name, digest)
+            for name, digest in before.items():
+                if digest:
+                    dest = trial._target(name)
+                    _mkdir(dest.parent)
+                    _copy(self._target(name), dest, digest)
+            _mkdir(trial.home)
+            for digest in models:
+                trial._stash(self._blob(digest), digest)
+            # Ne réutiliser ni le magasin d'objets ni les sauvegardes réelles.
+            seed = dict(root=trial.identity, installed=deepcopy(state["installed"]), backups={},
+                        shared=state.get("shared", []), sharedProof73=state.get("sharedProof73", {}))
+            trial._save(seed)
+            source = payload if base.is_dir() else payload / base.name
+            test = trial.plan(**dict(request, source=str(source)))
+            for key, value in fresh.items():
+                if key not in ("signature", "_request"):
+                    _check(test[key] == value, "changed", "L’essai ne reproduit pas le plan initial.")
+
+            def verify_tree(snapshot):
+                actual = {}
+                def failed(error):
+                    raise error
+                for directory, subdirs, names in os.walk(game, onerror=failed):
+                    for child in subdirs:
+                        _safe(Path(directory) / child)
+                    for name in names:
+                        path = _safe(Path(directory) / name)
+                        actual[path.relative_to(game).as_posix()] = _digest(path)
+                _check(actual == {p:h for p,h in snapshot.items() if h}, "integrity",
+                       "Les fichiers contrôlés ne correspondent pas aux empreintes attendues.")
+
+            verify_tree(before)
+            result, receipt = trial._apply(test, capture=True, protect=True)
+            _check(result["verified"] and result["version"] == fresh["version"] and receipt, "integrity",
+                   "L’installation d’essai n’a pas pu être vérifiée.")
+            verify_tree(expected)
+            hashes = {b for _, b, _ in receipt["files"] if b}
+            hashes.update(d for _, d in receipt["preserved"])
+            for digest in hashes:
+                _check(_current(trial._blob(digest)) == digest, "backup", "Sauvegarde d’essai incomplète.")
+            if previous:
+                restored = trial.restore(repo)
+                _check(restored["verified"] and restored["version"] == previous["version"], "backup")
+            else:
+                # Sans version précédente, tester le vrai journal de reprise
+                # d'une première installation interrompue après la dernière copie.
+                trial._save(dict(seed, pending=receipt))
+                _check(trial.recover(), "backup", "Le retour à l’état initial a échoué.")
+            verify_tree(before)
+            _check(trial._load()["installed"] == seed["installed"], "backup",
+                   "L’inventaire d’origine n’a pas été restauré.")
+        _check(state == self._load() and fresh == self.plan(**request)
+               and all(_current(self._target(name)) == sha for name,sha in before.items()), "changed",
+               "Les fichiers ou le plan ont changé pendant l’essai.")
+        return dict(verified=True, backupVerified=True, restored=True, initial=previous is None,
+                    files=len(fresh["files"]), bytes=fresh["bytes"], before=_hash(before), after=_hash(expected),
+                    preserved=len(receipt["preserved"]), shared=sum(bool(f.get("shared")) for f in fresh["files"]))
+
+    def install(self, plan, *, approved, autonomous=None, preflight=None):
         _check(isinstance(approved, str) and approved == plan.get("signature"),
                "changed", "La méthode doit être validée sur ce PC.")
         self._closed()
@@ -771,33 +916,58 @@ class Manager:
                        "Les preuves actuelles ne permettent pas cette installation automatique.")
             _check(not fresh["conflicts"], "conflict", "Résous les conflits avant l’installation.")
             _check(not fresh["adoption"], "unapproved", "Analyse puis adopte les fichiers identiques sur ce PC.")
-            state, repo = self._load(), fresh["repo"]
-            base = _safe(fresh["_request"]["source"])
-            def source(name):
-                return _safe(base / _rel(name)) if base.is_dir() else base
-            new = dict(version=fresh["version"], signature=approved, method=fresh["method"],
-                       configs=fresh["configs"], owned={})
-            owned = state["installed"].get(repo, {}).get("owned", {})
-            steps, templates = [], []
-            for item in fresh["files"]:
-                rel, digest = item["destination"], item["sha256"]
-                action = item["action"]
-                if action == "keep":
-                    if rel in owned:
-                        new["owned"][rel] = owned[rel]
-                    if digest != item["before"]:
-                        templates.append((source(item["source"]), digest))
-                    continue
-                if digest:
-                    new["owned"][rel] = digest
-                if action == "same":
-                    continue
-                steps.append((rel, item["before"], digest, source(item["source"]) if digest else None))
-            self._retain_personal(state["installed"].get(repo, {}), new)
-            if not steps and state["installed"].get(repo) == new:
-                return self.status(repo)
-            self._commit(state, repo, new, steps, templates)
-            return self.status(repo)
+            report = None
+            if autonomous is not None:
+                report = self.rehearse(fresh)
+                _check(all(report.get(k) is True for k in ("verified", "restored", "backupVerified")),
+                       "backup", "Essai d’installation ou de restauration non confirmé.")
+            if preflight is not None:
+                _check(preflight() is True, "changed", "Les prérequis ou la sauvegarde ne sont plus confirmés.")
+            if autonomous is not None or preflight is not None:
+                self._closed()
+                _check(fresh == self.plan(**fresh["_request"])
+                       and (autonomous is None or self.autonomous(fresh, autonomous)),
+                       "changed", "Le plan a changé pendant l’essai.")
+            result, _ = self._apply(fresh, protect=autonomous is not None)
+            if report:
+                result["rehearsal"] = report
+            return result
+
+    def _apply(self, fresh, *, capture=False, protect=False):
+        """Chaîne de copie commune. L'essai ne rappelle jamais install()."""
+        state, repo = self._load(), fresh["repo"]
+        base = _safe(fresh["_request"]["source"])
+        def source(name):
+            return _safe(base / _rel(name)) if base.is_dir() else base
+        new = dict(version=fresh["version"], signature=fresh["signature"], method=fresh["method"],
+                   configs=fresh["configs"], owned={})
+        owned = state["installed"].get(repo, {}).get("owned", {})
+        steps, templates, preserved = [], [], []
+        for item in fresh["files"]:
+            rel, digest = item["destination"], item["sha256"]
+            action = item["action"]
+            if action == "keep":
+                if protect:
+                    preserved.append((rel, item["before"]))
+                if rel in owned:
+                    new["owned"][rel] = owned[rel]
+                if digest != item["before"]:
+                    templates.append((source(item["source"]), digest))
+                continue
+            if digest:
+                new["owned"][rel] = digest
+            if action == "same":
+                continue
+            steps.append((rel, item["before"], digest, source(item["source"]) if digest else None))
+        self._retain_personal(state["installed"].get(repo, {}), new)
+        if preserved:
+            # La première installation n'a pas d'ancienne version. Relier tout
+            # de même les copies personnelles au registre privé et à sa rétention.
+            new["protected73"] = dict(preserved)
+        if not capture and not steps and state["installed"].get(repo) == new:
+            return self.status(repo), None
+        receipt = self._commit(state, repo, new, steps, templates, preserved=preserved)
+        return self.status(repo), receipt
 
     def reinstall_plan(self, plan, info):
         """Consentement local lié à une transition précise et aux données à conserver."""
@@ -897,13 +1067,25 @@ class Manager:
             record = receipts[-1]
             prior = record["prior"]
             personal = self._personal_paths(state["installed"][key])
-            others = {_key(p) for name, item in state["installed"].items() if name != key for p in item["owned"]}
-            others.update(state.get("shared", ()))
-            _check(not any(_key(p) in others for p in prior["owned"]), "conflict",
-                   "Un autre dépôt utilise un ancien fichier. Restauration suspendue.")
+            holders = {}
+            for name, item in state["installed"].items():
+                if name != key:
+                    for p, sha in item["owned"].items():
+                        holders.setdefault(_key(p), set()).add((p, sha))
+            shared = set(state.get("shared", ()))
+            others = shared | holders.keys()
+            for rel, digest in prior["owned"].items():
+                token = _key(rel)
+                if token in others:
+                    _check(rel.casefold().endswith(".dll") and _current(self._target(rel)) == digest
+                           and holders.get(token, set()) <= {(rel, digest)}
+                           and (token not in shared or state.get("sharedProof73", {}).get(token) == digest),
+                           "conflict", "Un autre dépôt utilise une version différente de ce fichier.")
             steps = []
             for rel, before, after in record["files"]:
                 actual = _current(self._target(rel))
+                if _key(rel) in others and before == after == actual:
+                    continue
                 if actual != after and before is None and rel in personal:
                     # Ce modèle a été personnalisé après sa création. Ne jamais le retirer.
                     continue
@@ -967,6 +1149,7 @@ class Manager:
                 self._undo(self._load(recovery=True))
             raise
         self._prune(state, obsolete)
+        return receipt
 
     def _verify_item(self, item):
         personal = self._personal_paths(item)
@@ -977,6 +1160,8 @@ class Manager:
         for entry in item.get("configs", []):
             _check(_current(self._blob(entry["sha256"])) == entry["sha256"],
                    "integrity", "Copie de configuration non conforme.")
+        for digest in set(item.get("protected73", {}).values()):
+            _check(_current(self._blob(digest)) == digest, "backup", "Sauvegarde personnelle non conforme.")
 
     def _stage(self, rel, operation, digest):
         # Nom déterministe par opération, sens et fichier pour retrouver un
@@ -1056,7 +1241,7 @@ class Manager:
         # Déduplication de contenu. Aucun balayage ni suppression récursive :
         # seuls les objets explicitement expirés et sans autre référence sont éligibles.
         def templates(item):
-            return {c["sha256"] for c in item.get("configs", [])}
+            return {c["sha256"] for c in item.get("configs", [])} | set(item.get("protected73", {}).values())
 
         def blobs(receipt):
             return ({b for _, b, _ in receipt["files"] if b} | templates(receipt["prior"]) |

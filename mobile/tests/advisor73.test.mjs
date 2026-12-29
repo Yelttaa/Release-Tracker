@@ -174,3 +174,56 @@ test('Ambiguïté • une destination incertaine disparaît de la réponse et du
   const invalid=fake(async()=>({response:{plan:[{...row,target:'unlisted',reason:'ambiguity'},plan[1]]}}))
   assert.deepEqual(await invalid.send(),refuse('unavailable'))
 })
+
+test('Indices agrégés • refuser les états incompatibles avant toute réservation',async()=>{
+  const {db,send}=fake(async()=>{throw Error()})
+  for(const signals of [
+    ['prereqs_missing'],['prereqs_verified'],['dependency','prereqs_missing','prereqs_verified'],
+    ['layout_stable','layout_changed'],['private'],['dependency','prereqs_missing:private']
+  ])assert.deepEqual(await send({...input,signals}),refuse('invalid'))
+  assert.equal(db.advisor73,undefined)
+})
+
+test('Indices agrégés • prérequis manquants et changement de structure interdisent toute cible',async()=>{
+  for(const [status,layout,reason] of [
+    ['prereqs_missing','layout_stable','dependency'],['prereqs_verified','layout_changed','ambiguity']
+  ]){
+    const value={...input,signals:['scripts','dependency',status,layout]}
+    const manual=[{id:0,target:'manual',reason},plan[1]]
+    const {db,send}=fake(async(_,params)=>{
+      const schema=params.response_format.json_schema.properties.plan.items.properties
+      assert.deepEqual(schema.target.enum,['manual','preserve'])
+      assert.ok(params.messages[0].content.includes(status))
+      assert.ok(params.messages[0].content.includes(layout))
+      return {response:{plan:manual}}
+    })
+    assert.deepEqual(await send(value),{...expected,plan:manual})
+    assert.deepEqual(db.advisor73.cache[0].plan,manual)
+    const unsafe=fake(async()=>({response:{plan:[{...row,reason:status==='prereqs_missing'?'dependency':'guide'},plan[1]]}}))
+    assert.deepEqual(await unsafe.send(value),refuse('unavailable'))
+    assert.deepEqual(unsafe.db.advisor73.cache,[])
+  }
+})
+
+test('Indices agrégés • vérification et structure stables ne suffisent jamais à autoriser une action',async()=>{
+  const value={...input,signals:['dependency','prereqs_verified','layout_stable','scripts']}
+  const {db,send}=fake(async()=>({response:{plan}}))
+  assert.deepEqual(await send(value),expected)
+  assert.deepEqual(await send({...value,groups:[{...group,kind:'resource'},value.groups[1]]}),refuse('unavailable'))
+  assert.deepEqual(await send({...value,signals:[...value.signals,'conflict']}),refuse('unavailable'))
+  for(const flag of ['layout_changed','prereqs_missing']){
+    const signals=value.signals.map(f=>f.startsWith(flag.split('_')[0])?flag:f)
+    assert.deepEqual(reserveAdvice(db,now,{...value,signals},false),refuse('unsupported'))
+  }
+  assert.deepEqual(db.s.commands,[])
+})
+
+test('Indices agrégés • un motif générique ne masque pas un prérequis manquant',async()=>{
+  const {db,send}=fake(async()=>({response:{plan:[{id:0,target:'manual',reason:'ambiguity'},plan[1]]}}))
+  const value={...input,signals:['scripts','dependency','prereqs_missing','layout_stable']}
+  const detailed=[{id:0,target:'manual',reason:'dependency'},plan[1]]
+  assert.deepEqual(await send(value),{...expected,plan:detailed})
+  assert.deepEqual(db.advisor73.cache[0].plan,detailed)
+  assert.deepEqual(await send(value),{...expected,plan:detailed})
+  assert.equal(db.advisor73.calls,1)
+})

@@ -89,41 +89,226 @@ def auto_asset(row,release):
     return dict(selected=[name],ready=True,changed=False,missing=[],ambiguous=[])
 
 
-def runtime_evidence(root, references=()):
-    """Un manifeste sans preuve des octets du moteur ne prouve aucune version."""
-    if not root:return {}
-    found={}
-    def metadata(path):
-        stamp=engine._stamp(path)
-        if stamp[2]>1024**2:raise ValueError()
-        data=json.loads(path.read_bytes().decode("utf-8-sig"))
-        if engine._stamp(path)!=stamp or not isinstance(data,dict):raise ValueError()
-        return data
+def _read_stable(path,limit=1024**2):
+    stamp=engine._stamp(path)
+    check(stamp[2]<=limit,"size")
+    data=path.read_bytes()
+    check(engine._stamp(path)==stamp and len(data)==stamp[2],"changed")
+    return data
+
+
+def _metadata(path):
+    data=json.loads(_read_stable(path).decode("utf-8-sig"))
+    check(isinstance(data,dict))
+    return data
+
+
+def _host(root):
+    import tomllib
+    meta=tomllib.loads(_read_stable(root/"lmb.toml").decode("utf-8-sig"))["meta"]
+    ver=_metadata(root/"bin/version.json")["version"]
+    session=_metadata(root/"logs/session.json")
+    check(re.fullmatch(r"\d+(?:\.\d+){1,3}",ver) and meta["last_version"]==session["build"]==ver
+          and session["sha256"]==engine._digest(root/"bin/larp.exe")
+          and session["exit_code"]==0 and session["pending"] is False
+          and session["mods_active"] is True and session["clean_launch"] is False
+          and session["custom_binary_bypass"] is False)
+    return ver,engine._safe(Path(meta["game_dir"]))
+
+
+def _launcher_env(root):
+    """Ne pas inférer un réglage de l'absence du fichier de configuration."""
+    import tomllib
+    config=tomllib.loads(_read_stable(root/"lmb.toml").decode("utf-8-sig"))
+    overrides=config.get("overrides",{})
+    check(isinstance(overrides,dict) and not any(
+        k.upper() in {"LARP_MODS_DIR","LARP_WEATHER_FIX"} for k in overrides))
+    check("LARP_MODS_DIR" not in os.environ and os.getenv("LARP_WEATHER_FIX","0")=="0")
+    check(config.get("mods",{}).get("clean_launch",False) is False)
+    if engine._safe(root/"env.ini").exists():
+        lines=_read_stable(root/"env.ini").decode("utf-8-sig").splitlines()
+        values=[line.strip() for line in lines if re.search(r"(?i)LARP_WEATHER_FIX",line)]
+        check(len(values)==1 and re.fullmatch(r"LARP_WEATHER_FIX\s*=\s*0",values[0])
+              and not any("LARP_MODS_DIR" in line.upper() for line in lines))
+    else:
+        # Le lanceur moderne produit lui-même la variable. Recouper la valeur
+        # actuelle, la dernière session terminée et le journal de CETTE session.
+        check(config["graphics"]["weather_fix"] is False and not engine._safe(root/"options.ini").exists())
+        session=root/"logs/session.json"
+        play=root/"logs/play.log"
+        start=_metadata(session)["start"]
+        log=_read_stable(play,8*1024**2).decode("utf-8-sig")
+        check(type(start) is int and start<=play.stat().st_mtime<=session.stat().st_mtime+1
+              and (root/"bin/larp.exe").stat().st_mtime<=start
+              and (root/"larp-launcher.exe").stat().st_mtime<=start)
+        settings=[s for s in log.splitlines() if re.search(r"(?i)LARP_(WEATHER_FIX|MODS_DIR)",s)]
+        check(len(settings)==1 and re.fullmatch(r"settings\s+lmb\.toml:\s+LARP_WEATHER_FIX=0",settings[0]))
+    return {"LARP_WEATHER_FIX":"0"}
+
+
+_INCOMPLETE=(OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError)
+
+
+def _environment(root,name,entry,hashes,game):
+    """Le profil officiel doit décrire les octets du jeu, pas seulement le nom de l'exécutable."""
+    base=root/"bin"
+    build=entry["target_build"]
+    check(re.fullmatch(r"\d+(?:\.\d+){1,3}",build))
+    def matches(rel):
+        return rel in hashes and engine._digest(base/rel)==hashes[rel]
+    rel=f"profiles/{build}.json"
+    blob=_read_stable(base/rel)
+    check(sha256(blob).hexdigest()==hashes.get(rel))
+    profile=json.loads(blob.decode("utf-8-sig"))
+    executable=profile["executable"]
+    check(profile["build"]==build and re.fullmatch(r"[\w .-]+\.exe",executable,re.I))
+    image=game/executable
+    check(engine._digest(image)==profile["sha256"])
+    core,proxy=entry["core_library"],entry["entry_proxy"]
+    check(re.fullmatch(r"[\w.-]+\.dll",proxy,re.I) and matches(proxy))
+    proof={core.lower():True,proxy.lower():True}
+    active={}
     try:
-        base=az.safe_path(Path(root)/"bin")
-        for path in base.glob("*-bundle.json"):
-            try:
-                name=path.name[:-len("-bundle.json")].casefold()
-                if not re.fullmatch(r"[a-z0-9_-]{1,60}",name):continue
-                entry=metadata(path)
-                core=entry["core_library"]
-                if not re.fullmatch(r"[\w.-]+\.dll",core,re.I):continue
-                ver=entry["version"].removeprefix("v")
-                if not re.fullmatch(r"\d+(?:\.\d+){1,3}",ver):continue
-                core_sha,bundle_sha=engine._digest(base/core),engine._digest(path)
-                for hashes in references:
-                    if not isinstance(hashes,dict):continue
-                    if any(Path(rel).name==path.name and digest==bundle_sha and
-                           hashes.get(Path(rel).with_name(core).as_posix())==core_sha
-                           for rel,digest in hashes.items()):
-                        found[name]=ver
-                        break
-                if name not in found:
-                    hashes=metadata(base/("."+name+"-install-manifest.json"))["file_hashes"]
-                    if core_sha==hashes[core] and bundle_sha==hashes[path.name]:found[name]=ver
-            except (OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError):continue
-    except (OSError,ValueError):pass
-    return found
+        log=_read_stable(base/(name+".log"),8*1024**2).decode("utf8")
+        last=log.rsplit("matched target image: ",1)
+        check(len(last)==2 and last[1].startswith(f"build='{build}' executable='{executable}'"))
+        log=last[1]
+    except _INCOMPLETE:log=""
+    ini=name+".ini"
+    try:
+        # Le guide utilise le fichier de réglages pour repérer le dossier.
+        # Un réglage personnel est accepté uniquement s'il ne peut couper le chargeur.
+        settings=_read_stable(base/ini).decode("utf-8-sig")
+        allowed={"tick_hz","game_tick","log_level","enable_luau_watch","hide_cursor",
+                 "auto_skip_intro","enable_overlay","frame_gen_compat","max_storage_bytes","skip_intro_videos"}
+        lines=[s.strip() for s in settings.splitlines() if s.strip() and not s.lstrip().startswith(("#",";"))]
+        keys=[s.split("=",1)[0].strip().lower() for s in lines if not s.startswith("[")]
+        proof[ini]=matches(ini) or bool(ini in hashes and set(keys)<=allowed and
+            all(s.lower() in {"["+name+"]","[luau]"} or re.fullmatch(r"[\w]+\s*=\s*[^=]+",s)
+                for s in lines) and len(set(keys))==len(keys) and "tick_hz" in keys)
+    except _INCOMPLETE:proof[ini]=False
+    for lib in entry.get("compat_libraries",[])+entry.get("bundled_plugins",[]):
+        if not re.fullmatch(r"(?:plugins/[\w.-]+\.asi|[\w.-]+\.dll)",lib,re.I):continue
+        key=Path(lib).name.lower()
+        try:
+            proof[key]=matches(lib)
+            if key.endswith(".asi"):
+                # L'activation est une propriété de l'arborescence et des
+                # réglages actuels. Le journal seul n'atteste pas un nouveau binaire.
+                active[key]=bool(proof[key] and proof.get(ini) and
+                    not any(engine._safe(base/"plugins"/sub/key).exists() for sub in ("disabled",".disabled")) and
+                    f"loaded plugin '{key}'" in log.lower() and
+                    not re.search(rf"(?i)(?:disabled|unloaded|failed).{{0,64}}{re.escape(key)}",log))
+        except _INCOMPLETE:proof[key]=False
+    try:
+        receipt=_metadata(base/("."+name+"-install-manifest.json"))["file_hashes"]
+        state=_metadata(base/(name+"-install-state.json"))
+        managed=(state.get("version")==entry["version"] and
+                 all(receipt.get(f)==hashes[f] for f in (core,proxy,name+"-bundle.json")))
+    except _INCOMPLETE:managed=False
+    try:env=_launcher_env(root)
+    except _INCOMPLETE:env={}
+    return dict(game=build,loader=True,components=proof,enabled=active,managed=managed,env=env,
+                hostClosed=not engine.game_running(root,image))
+
+
+def runtime_evidence(root,references=()):
+    if not root:return {}
+    root=engine._safe(Path(root))
+    result={}
+    try:result["lmb"],game=_host(root)
+    except _INCOMPLETE:game=None
+    try:
+        mf=_metadata(root/"release-manifest.json")
+        if (mf["files"]["larp-launcher.exe"]["sha256"]==engine._digest(root/"larp-launcher.exe")
+                and re.fullmatch(r"\d+(?:\.\d+){1,3}",mf["version"])):result["launcher"]=mf["version"]
+    except _INCOMPLETE:pass
+    base=engine._safe(root/"bin")
+    refs=list(references)
+    bundles=list(base.glob("*-bundle.json"))
+    if len(bundles)!=1:return result
+    path=bundles[0]
+    name=path.name[:-len("-bundle.json")].lower()
+    if name in {"lmb","game","launcher","loader","managed","backup","enabled","components"}:return result
+    try:
+        check(re.fullmatch(r"[a-z0-9_-]{1,60}",name))
+        blob=_read_stable(path)
+        entry=json.loads(blob.decode("utf-8-sig"))
+        core=entry["core_library"]
+        ver=entry["version"].removeprefix("v")
+        check(re.fullmatch(r"[\w.-]+\.dll",core,re.I) and re.fullmatch(r"\d+(?:\.\d+){1,3}",ver))
+        bundle_sha,core_sha=sha256(blob).hexdigest(),engine._digest(base/core)
+        for ref in refs:
+            if not isinstance(ref,dict):continue
+            entries=[key for key,v in ref.items() if Path(key).name==path.name and v==bundle_sha]
+            if len(entries)!=1:continue
+            prefix=entries[0][:-len(path.name)]
+            hashes={k[len(prefix):]:v for k,v in ref.items() if k.startswith(prefix)}
+            if hashes.get(core)!=core_sha:continue
+            result[name]=ver
+            if game:result.update(_environment(root,name,entry,hashes,game))
+            return result
+        # Un ancien reçu local peut indiquer la version, jamais attester le profil GitHub.
+        receipt=_metadata(base/("."+name+"-install-manifest.json"))["file_hashes"]
+        if receipt[core]==core_sha and receipt[path.name]==bundle_sha:result[name]=ver
+    except _INCOMPLETE:pass
+    return result
+
+
+def _profile_sources(root):
+    text=_read_stable(root/"logs/play.log",8*1024**2).decode("utf-8-sig")
+    titles=set(re.findall(r"(?m)^title\s+([A-Fa-f0-9]{8}),\s+storage\s+(.+?)\s+\(\d+ MB\)",text))
+    check(len(titles)==1,"backup")
+    title,storage=titles.pop()
+    data=root/"data"/title
+    check(Path(storage)==data/"storage","backup")
+    files={}
+    def fail(_):raise ValueError()
+    for folder in (data/"saves",data/"storage",root/"bin/scripts",root/"bin/plugins"):
+        check(engine._safe(folder).is_dir(),"backup")
+        before=len(files)
+        for current,dirs,names in os.walk(folder,onerror=fail,followlinks=False):
+            for sub in dirs:engine._safe(Path(current)/sub)
+            for filename in names:
+                path=Path(current)/filename
+                if folder.name=="plugins" and path.suffix.lower() not in {
+                        ".json",".dat",".data",".save",".sav",".ini",".cfg",".xml",".toml",".txt",".yaml",".yml"}:continue
+                files[path.relative_to(root).as_posix()]=engine._stamp(path)
+                check(len(files)<=10000,"size")
+        if folder.name=="saves":check(len(files)>before,"backup")
+    check(sum(v[2] for v in files.values())<=512*1024**2,"size")
+    return files
+
+
+def backup_profiles(root,vault,expected=None):
+    """Instantané chiffré et relu. En phase de validation, ne recréer aucun objet manquant."""
+    root,vault=engine._safe(Path(root)),engine._safe(Path(vault))
+    engine._disjoint(root,vault)
+    check(not engine.game_running(root),"game")
+    files=_profile_sources(root)
+    if expected is None:vault.mkdir(parents=True,exist_ok=True)
+    def verify(path,blob):
+        if expected is None and not engine._safe(path).exists():
+            with path.open("xb") as stream:
+                stream.write(windows.protect(blob))
+                stream.flush()
+                os.fsync(stream.fileno())
+        try:
+            check(windows.protect(_read_stable(path,len(blob)+65536),True)==blob,"backup")
+        except OSError:
+            raise engine.Blocked("backup","Copie de sécurité absente ou illisible.") from None
+    manifest={}
+    for rel in sorted(files):
+        blob=_read_stable(root/rel,64*1024**2)
+        digest=sha256(blob).hexdigest()
+        verify(vault/(digest+".dpapi"),blob)
+        manifest[rel]=digest
+    payload=json.dumps(manifest,sort_keys=True).encode()
+    key=sha256(payload).hexdigest()
+    check(expected is None or expected==key,"changed")
+    verify(vault/("index-"+key+".dpapi"),payload)
+    check(_profile_sources(root)==files and not engine.game_running(root),"changed")
+    return key
 
 
 def verified_payload(job):
@@ -143,7 +328,9 @@ def runtime_references(agent):
             base=az.safe_path(agent.folder(job))
             if not base.is_dir() or not any(base.rglob("*-bundle.json")):continue
             records,_,actual=engine._scan(base)
-            if actual==job["proof"]:yield {k:v[0] for k,v in records.items()}
+            slug=job["command"]["repo"].split("/")[-1].casefold()
+            if actual==job["proof"] and any(Path(k).name.casefold()==slug+"-bundle.json" for k in records):
+                yield {k:v[0] for k,v in records.items()}
         except (ValueError,OSError):continue
 
 
@@ -156,6 +343,26 @@ def abstract_plan(info):
     if info.get("dependencies"):signals.add("dependency")
     if info.get("ignoredInstallers"):signals.add("manual")
     if info.get("method") in guide.DEST:signals.add(info["method"])
+    # Un seul état agrégé. Les noms de prérequis, leur version et les
+    # observations du PC ne doivent jamais quitter le client.
+    needs=info.get("requirements73")
+    if isinstance(needs,dict):
+        missing,verified=needs.get("missing"),needs.get("verified")
+        if isinstance(missing,list) and missing:
+            signals.update(("dependency","prereqs_missing"))
+        elif missing==[] and isinstance(verified,list) and verified:
+            signals.update(("dependency","prereqs_verified"))
+    plan=info.get("plan")
+    if isinstance(plan,dict):
+        if plan.get("conflicts"):signals.add("conflict")
+        old,current=plan.get("previousMethod"),plan.get("method")
+        previous=old.get("structure") if isinstance(old,dict) else None
+        layout=current.get("structure") if isinstance(current,dict) else None
+        changes=plan.get("changes")
+        if isinstance(changes,list) and "structure" in changes:
+            signals.add("layout_changed")
+        elif isinstance(previous,list) and previous and isinstance(layout,list) and layout:
+            signals.add("layout_stable" if previous==layout else "layout_changed")
     groups=[]
     seen=set()
     if not isinstance(info.get("files"),list):return None
@@ -359,6 +566,75 @@ def _study_zip(path,stage,tick):
     return hashes
 
 
+def reference_rules(method):
+    if not method.get("proposedRules") or method.get("scripts"):return {}
+    proof=method.get("requirements73") or {}
+    return dict(guide=method["guideHash"],rules=method["proposedRules"],
+                pairedLibrary73=proof.get("kind")=="environment" and "variant" in proof.get("verified",[]),
+                ignoredInstallers=method.get("ignoredInstallers",[]))
+
+
+def study_rules(item,loc):
+    if loc.get("rules") or not item.get("guide"):return dict(rules=loc.get("rules"))
+    return {k:item[k] for k in ("guide","rules","ignoredInstallers","pairedLibrary73") if k in item}
+
+
+def bundle_study(root,row,release,doc):
+    """Ne proposer qu'un paquet de référence du moteur déjà présent. Jamais un transfert."""
+    if not root or row.get("assetPolicy"):return None
+    try:
+        slug=windows.validate_repo(row["repo"].lower()).split("/")[-1]
+        version=_metadata(Path(root)/"bin"/(slug+"-bundle.json"))["version"].removeprefix("v")
+        check(re.fullmatch(r"\d+(?:\.\d+){1,3}",version) and release["tag"].removeprefix("v")==version)
+        expected=f"{slug}-runner-bundle-{version}-windows-x64.zip"
+        matches=[dict(tag=release["tag"],asset=val[0],file=k)
+                 for k,val in doc["published"].items() if k.casefold()==expected]
+        if len(matches)==1:return dict(row,smartAsset=matches[0])
+    except _INCOMPLETE:pass
+    return None
+
+
+def _variant_assets(doc):
+    return {k:v for k,v in (doc.get("published") or {}).items() if not re.fullmatch(
+        r"(?i)(?:sha(?:1|256|512)(?:sums?)?|checksums?|md5sums?)(?:[-_.].*)?\.txt",k)}
+
+
+def variant_candidates(release,doc):
+    files=_variant_assets(doc)
+    if len(files)!=3 or len(release.get("archives",[]))!=3:return False
+    return sorted(Path(n).suffix.lower() for n in files)==[".dll",".zip",".zip"]
+
+
+def windows_variant(api,home,row,release,doc):
+    """Deux ZIP de plateformes différentes, plus une DLL également publiée seule."""
+    if not variant_candidates(release,doc) or row.get("assetPolicy"):return None
+    candidates={}
+    for file,(asset,size) in _variant_assets(doc).items():
+        hint=dict(file=file,asset=asset,tag=release["tag"])
+        study=study_release(api,home,dict(row,smartAsset=hint),release,doc)
+        if not study or study["kind"]=="extension":return None
+        files=study["files"]
+        if not all(engine.SHA.fullmatch(v) for v in files.values()):return None
+        if any(Path(n).name.lower()=="manifest.json" for n in files):return None
+        libs=[n for n in files if Path(n).suffix.lower() not in (".ini",".txt",".md",".license")]
+        meta=[n for n in libs if Path(n).name.lower()=="mod.toml"]
+        if meta:
+            if len(meta)!=1 or not any(n.lower().endswith(".so") for n in libs):return None
+            libs.remove(meta[0])
+        if len(libs)!=1:return None
+        lib=Path(libs[0])
+        if file.lower().endswith(".dll") and libs==[file]:key="duplicate"
+        elif lib.suffix.lower()==".dll" and lib.with_suffix(".ini").as_posix() in files:key="primary"
+        elif lib.suffix.lower()==".so":key="other"
+        else:return None
+        candidates[key]=(asset,size,lib.name.lower(),files[libs[0]],study)
+    if set(candidates)!={"primary","other","duplicate"}:return None
+    first,other,raw=(candidates[k] for k in ("primary","other","duplicate"))
+    if first[2:4]!=raw[2:4] or other[2]!="lib"+Path(first[2]).stem+".so":return None
+    return first[4],dict(release=release["id"],primary=first[0],other=other[0],duplicate=raw[0],
+                         sizes=[first[1],other[1],raw[1]])
+
+
 def study_release(api,home,row,release,doc):
     """Étudier un seul paquet attesté, sans créer de tâche, d'autorisation ou d'historique."""
     try:
@@ -496,8 +772,19 @@ class LocalActions:
                     try:
                         src,proof=source_for(agent,j,history=True)
                         if not proof:break
+                        rules=dict(rules=loc.get("rules"))
+                        if not rules["rules"] and len(jobs)==1 and verified_payload(j):
+                            from unified71 import read_private
+                            doc=read_private(self.home/(guide.digest([repo,release["tag"]])+".dpapi"))
+                            if (doc and doc.get("complete") and not doc.get("withdrawn")
+                                    and release["id"]=="gh-"+str(doc.get("releaseId"))
+                                    and doc.get("published",{}).get(j["command"]["file"])==
+                                        [j["command"].get("asset"),j["command"].get("total")]):
+                                names=list(proof) if isinstance(proof,dict) else [j["command"]["file"]]
+                                method=guide.analyze(doc,names,repo_type="mod",smart=True,selection=selection(row,release))
+                                rules=reference_rules(method)
                         group.append(dict(repo=repo,tag=release["tag"],source=str(src) if src else None,
-                            file=j["command"]["file"],proof=proof,rules=loc.get("rules")))
+                            file=j["command"]["file"],proof=proof,**rules))
                     except (ValueError,OSError):break
                 if len(group)==len(jobs):refs.extend(group)
             known={ref["tag"] for ref in refs[start:]}

@@ -106,6 +106,9 @@ def fetch(repo, tag, reader=read_public):
                 if isinstance(filename,str) and 0 < len(filename) <= 255 and "/" not in filename and "\\" not in filename:
                     result["files"].append(filename)
                     result["published"][filename]=[asset.get("id"),asset.get("size")]
+                    checksum=asset.get("digest")
+                    if isinstance(checksum,str) and re.fullmatch(r"(?i)sha256:[0-9a-f]{64}",checksum):
+                        result.setdefault("digests",{})[filename]=checksum[7:].lower()
                 else: result["complete"] = False
     else: result["complete"] = False
     tree = document(api+"/git/trees/"+ref+"?recursive=1", 2500000)
@@ -1189,6 +1192,574 @@ def _published_folder(record, names, scripts):
     return included
 
 
+_NUMBER = r"\d{1,5}(?:\.\d{1,5}){1,3}"
+_GAME_VERSION = re.compile(
+    rf"(?i)\b(?:game (?:version|build)|version du jeu)\s+v?({_NUMBER})\b"
+    rf"|\bv?({_NUMBER})\s*,\s*played on PC\b"
+    rf"|\bneeds?\s+[\w -]{{1,35}}?\s+v?({_NUMBER})\s+with\b"
+    rf"|\bwindows\s*·\s*[\w -]{{1,40}}?\s+v?({_NUMBER})\s*·")
+_RUNNER = re.compile(r"(?i)\b(?:runner|host)\s+that loads\s+([a-z][\w-]{0,40})\b")
+_FULL_RUNNER = re.compile(rf"(?i)\bfull\s+([a-z][\w-]{{0,40}})\s+v?({_NUMBER})\s+runner\b")
+_MIN_RUNNER = re.compile(rf"(?i)\brequires\s+([a-z][\w-]{{0,40}})\s+v?({_NUMBER})\s+or (?:later|newer)\b")
+_LOADER_VERSION = re.compile(rf"(?i)\b([a-z][\w-]{{0,40}})\s+loader\b.{{0,64}}?\bv?({_NUMBER})\+\s+minimum\b")
+_VERSION_CHOICES = re.compile(rf"(?i)\bneeds?\s+[\w -]{{1,35}}?\s+v?({_NUMBER})\s+and\s+([a-z][\w-]{{0,40}})"
+                              rf"\s+v?({_NUMBER})\s+or\s+v?({_NUMBER})(?:[.]|$)")
+_MANUAL_BLOCK = re.compile(r"(?ims)^\s*(?:by hand|manual installation|à la main|installation manuelle)\s*:\s*"
+                           r"(.+?)(?=^#{1,6}\s|\Z)")
+_EXPLICIT_FILES = re.compile(r"(?i)\b((?:plugins|scripts|mods)/(?:[\w.-]+/)*[\w.-]+\.(?:asi|dll|ini|txt|luau|lua|json|xml))\b")
+_HARD_OPERATION = re.compile(
+    r"(?i)\b(?:must|mandatory|indispensable|obligatoire|do not copy|never copy|must not|do not install|"
+    r"never install|ne pas (?:installer|copier)|incompatible with|incompatib\w* avec|"
+    r"not compatible with|conflicts? with|before upgrading|only if|only via|installateur requis|"
+    r"installer required|required installer|fresh install only|cannot be installed|no manual installation|"
+    r"not supported|unsupported|install only|obsolete|incompatible builds?|upgrade your|"
+    r"(?:please |then )?(?:delete|remove|disable) (?:all|your|any|each|existing)|"
+    r"ne fonctionne pas|uniquement sur|obsolète|supprim\w* (?:les|vos|tous)|"
+    r"use [\w -]{1,32} instead|install [\w .-]{1,42} first|check [\w.-]+\.exe|"
+    r"(?:also|then|additionally) (?:copy|install|move|run|execute)|execute|invoke|symlink|"
+    r"(?:run|launch|call|start|double.click)\s+(?:the )?[^.\n]{1,90}\.(?:ps1|exe|msi|vbs|sh|com|py)|"
+    r"disable (?:other|the|your)|uninstall (?:the|other|your)|new dependency|additional dependency)\b")
+
+
+def _plain_proof(text):
+    line = re.sub(r"\[([^\]\n]+)\]\([^)]+\)",r"\1",text)
+    return re.sub(r"[\x60*]","",line).replace("\\","/")
+
+
+def _version_tuple(value):
+    if not isinstance(value,str) or not re.fullmatch(_NUMBER,value):
+        return None
+    return tuple(int(v) for v in value.split(".")) + (0,)*(3-value.count("."))
+
+
+def _proof_text(record):
+    # Une liste de fichiers ou de prérequis s'arrête à la fin de son document,
+    # même si le document suivant ne commence pas par un titre Markdown.
+    return _plain_proof("\n## ---\n".join([*record.get("docs",{}).values(),record.get("release","")]))
+
+
+def _checksum_conflict(record):
+    """Un SHA explicitement attribué à une archive doit concorder avec GitHub.
+
+    Les sommes de fichiers extraits ou de sources sont distinctes. Le moteur
+    vérifie aussi l'archive téléchargée contre le SHA de l'asset avant copie.
+    """
+    digests=record.get("digests",{})
+    if not isinstance(digests,dict):
+        return True
+    announced={}
+    for name,value in re.findall(r"(?im)^\s*SHA-?256 of ([^/\n]{1,255}\.zip)\s*:\s*([0-9a-f]{64})\b",
+                                 _plain_proof(record.get("release",""))):
+        if (name not in record.get("files",()) or announced.setdefault(name,value.lower())!=value.lower()
+                or name in digests and digests[name]!=value.lower()):
+            return True
+    return False
+
+
+def _host_profile(record,names,runtime,selection):
+    """Profil Windows documenté pour une DLL et son INI au premier niveau de mods.
+
+    Il faut à la fois un chemin explicite, une variante ZIP sélectionnée et
+    un réglage de l'hôte vérifié. Aucun chemin ou ordre lu dans un guide
+    n'est transmis au système. Une valeur attendue ne sera jamais écrite.
+    """
+    if len(record.get("docs",{}))!=1 or not names or not record.get("complete"):
+        return None
+    docs=record["docs"]
+    text=_plain_proof(next(iter(docs.values())))
+    parts=re.split(r"(?im)^##[ \t]+Install[ \t]*$",text)
+    if len(parts)!=2 or _HARD_OPERATION.search(re.split(r"(?im)^## Build\s*$",text,maxsplit=1)[0]):
+        return None
+    header,tail=parts
+    installation,*other=re.split(r"(?m)^## ",tail,maxsplit=1)
+    generic,*hosts=re.split(r"(?m)^### ",installation)
+    specific=[section for section in hosts if re.match(
+        r"(?i)^Under (?:lmb|larp[-_ ]more[-_ ]better)[ \t]*\n",section)]
+    if len(specific)!=1:
+        return None
+    if any(not re.match(r"(?i)^Under [\w -]+ \((?:Linux|untested[^)\n]*)\)[ \t]*\n",section)
+           for section in hosts if section!=specific[0]):
+        return None
+    # Refuser tout avertissement d'installation extérieur aux voies
+    # explicitement réservées à d'autres plateformes ou à la compilation.
+    rest=header+"\n"+(re.split(r"(?im)^## Build\s*$",other[0],maxsplit=1)[0] if other else "")
+    if re.search(r"(?i)\b(?:install\w*|mandatory|require\w*|disable|conflict\w*|remove|copy|back up|"
+                 r"backup|warning|important|critical|prereq\w*|build \d+|known issue|incompatib\w*)\b",rest):
+        return None
+    steps=" ".join(generic.split()).split("To uninstall,",1)
+    common=re.fullmatch(
+        r"(?i)1\. (Copy ([\w.-]+)\.dll and \2\.ini into [\w-]+'s mods folder\.) That is the "
+        r"folder beside bin, [\w.-]+\.cmd and options\.ini \(create it if it isn't there\)\. "
+        r"[\w-]+ loads every DLL in it at start\. 2\. Start the game as usual\.",steps[0].strip())
+    if not common or len(steps)>1 and re.search(
+            r"(?i)\b(?:install\w*|also|upgrade|update|before|copy|run|move|mandatory|replace)\b",steps[1]):
+        return None
+    section=" ".join(specific[0].split("\n",1)[1].split())
+    option=re.fullmatch(
+        r"The mods folder is the usual one, beside bin and options\.ini\. Turn off its built-in "
+        r"([\w ]{1,32}) fix: [\w '\-.,()]{1,180}\. ([a-z0-9_]+)_fix = off in options\.ini "
+        r"[\w '\-.,()]{1,200}this line in env\.ini, beside options\.ini \(create the file if it isn't there\): "
+        r"([A-Z0-9_]+_FIX) = 0",section)
+    if (not option or option[1].casefold().replace(" ","_")!=option[2]
+            or not option[3].endswith("_"+option[2].upper()+"_FIX")
+            or re.search(r"(?i)\b(?:install\w*|disable|turn on|copy|replace|delete|move|run|execute|reboot|enable|"
+                         r"before|after installing|additionally|also|extract|require\w*|download|backup|other mods?)\b",section)):
+        return None
+    paths=[PurePosixPath(n) for n in names]
+    allowed={common[2].casefold()+suffix for suffix in (".dll",".ini")}
+    if (len({p.parent for p in paths})!=1 or len(paths[0].parts)>2
+            or sorted(p.name.casefold() for p in paths if not _document(p.as_posix()))!=sorted(allowed)
+            or any(p.name.casefold() not in allowed|{"install.txt","license.txt","readme.md"} for p in paths)
+            or any(classify(n) or OPTIONAL.search(n) for n in names)):
+        return None
+    rules=[dict(source=n,destination=DEST["mods"]) if PurePosixPath(n).name.casefold() in allowed
+           else dict(source=n,exclude=True) for n in names]
+    runtime=runtime if isinstance(runtime,dict) else {}
+    env=runtime.get("env")
+    selected=selection.get("selected") if isinstance(selection,dict) and selection.get("ready") is True else []
+    checks=dict(game=bool(_version_tuple(runtime.get("game"))),host=bool(_version_tuple(runtime.get("lmb"))),
+                env=isinstance(env,dict) and env.get(option[3])=="0",
+                variant=bool(selected and len(selected)==1 and selected[0] in record.get("files",[])
+                             and selected[0].lower().endswith(".zip")))
+    proof=dict(kind="environment",verified=sorted(k for k,v in checks.items() if v),
+               missing=sorted(k for k,v in checks.items() if not v),backup=False)
+    return common[1],rules,proof
+
+
+def _requirements(record, names, runtime):
+    """Reconnaître des prérequis attestables. Aucune preuve ne vient d'une consigne distante."""
+    runtime = runtime if isinstance(runtime,dict) else {}
+    text = _proof_text(record)
+    runner, full = _RUNNER.search(text), _FULL_RUNNER.search(text)
+    minimum, loader = _MIN_RUNNER.search(text), _LOADER_VERSION.search(text)
+    alternatives = _VERSION_CHOICES.search(text)
+    game = {next(x for x in found if x) for found in _GAME_VERSION.findall(text)}
+    checked, missing = set(),set()
+    def need(key, valid):
+        (checked if valid else missing).add(key)
+    kind = None
+    if runner and _MANUAL_BLOCK.search(text):
+        kind = "folders"
+    elif full and re.search(r"(?i)\bmerge .{0,30}scripts folder into the game root",text):
+        kind = "merge"
+    elif minimum and re.search(r"(?i)\bwith its own installer\b",text):
+        kind = "single"
+    elif loader and re.search(r"(?i)\bsupported title build\b",text):
+        kind = "host"
+    elif alternatives:
+        kind = "alternatives"
+        game.add(alternatives[1])
+    if not kind:
+        return None
+    engine_name = (alternatives[2] if kind=="alternatives" else
+                   {"folders":runner,"merge":full,"single":minimum,"host":loader}[kind][1]).casefold()
+    engine_ver = _version_tuple(runtime.get(engine_name))
+    need("loader",runtime.get("loader") is True)
+    need("engine",bool(engine_ver) and engine_name not in {"game","launcher","components","lmb","env","enabled"})
+    # Une version de pilote « testée avec » n'est ni un minimum ni une limite haute.
+    # En revanche, tout numéro de jeu explicite doit coïncider exactement.
+    if kind=="host":
+        need("testedTag",bool(record.get("tag")) and runtime.get("testedTag")==record["tag"])
+        need("game",bool(_version_tuple(runtime.get("game"))) and (not game or game=={runtime["game"]}))
+        if re.search(r"(?i)\bdoes not already ship a native\b",text):
+            need("nativeConflict",runtime.get("nativeConflict") is False)
+    else:
+        need("game",bool(_version_tuple(runtime.get("game"))) and game=={runtime["game"]})
+    for engine,version in _MIN_RUNNER.findall(text)+_LOADER_VERSION.findall(text):
+        need("minimum",engine.casefold()==engine_name and bool(engine_ver) and engine_ver>=_version_tuple(version))
+    for engine, version in _FULL_RUNNER.findall(text):
+        need("exact",engine.casefold()==engine_name and engine_ver==_version_tuple(version))
+    if kind=="single":
+        need("managed",runtime.get("managed") is True)
+    if kind=="alternatives":
+        need("versionList",engine_ver in (_version_tuple(alternatives[3]),_version_tuple(alternatives[4])))
+        if re.search(r"(?i)\bremove [\w -]{1,60} if you have it\b",text):
+            need("removal",False)
+    if kind=="merge":
+        need("hostClosed",runtime.get("hostClosed") is True)
+    backup = bool(re.search(r"(?i)\b(?:back up|backup|sauvegarde[rz]?)\b.{0,85}\b(?:scripts|save\w*|profile\w*|progress\w*)\b",text))
+    if backup:
+        need("backup",runtime.get("backup") is True or (kind!="merge" and runtime.get("saveBackup") is True
+             and not re.search(r"(?i)\b(?:back up|backup)\b.{0,100}\b(?:scripts|profiles?|hidden)\b",text)))
+    if kind=="folders":
+        for value in _RUNNER.findall(text):
+            need("engine",value.casefold()==engine_name)
+        need("host",bool(_version_tuple(runtime.get("lmb"))))
+        proof = runtime.get("components",{})
+        enabled = runtime.get("enabled",{})
+        if not isinstance(proof,dict) or not isinstance(enabled,dict):
+            need("component",False)
+            proof,enabled={},{}
+        requires = re.findall(r"(?ims)^#{1,6}\s*(?:requirements?|prérequis)\s*$"
+                              r"(.+?)(?=^#{1,6}\s|\Z)", text)
+        need("requirements",bool(requires))
+        for body in requires:
+            for name in re.findall(r"(?i)\b([\w.-]+\.(?:dll|asi|ini))\b",body):
+                need("component",proof.get(name.casefold()) is True)
+            for name in re.findall(r"(?i)\b([\w.-]+\.asi)\)?\s+enabled\b",body):
+                need("enabled",enabled.get(name.casefold()) is True)
+            for version in re.findall(rf"(?i)\b{re.escape(engine_name)}\s+v?({_NUMBER})\s+or (?:newer|later)\b",body):
+                need("minimum",bool(engine_ver) and engine_ver>=_version_tuple(version))
+        route = _MANUAL_BLOCK.search(text)[1]
+        for name in re.findall(r"(?i)\b([\w.-]+\.(?:dll|ini))\b",route):
+            need("hostFiles",proof.get(name.casefold()) is True)
+        for name in re.findall(r"(?i)\band its ([\w.-]+\.dll)\b",text):
+            need("component",proof.get(name.casefold()) is True)
+        need("root",bool(re.search(r"(?i)\blmb\s*:\s*(?:the\s+)?bin\s+(?:directory|folder)\b",route)))
+    return dict(kind=kind,verified=sorted(checked-missing),missing=sorted(missing),backup=backup)
+
+
+def _manual_files(text, names, proposed, ignored):
+    """Confronter la liste de copie de l'auteur à chaque fichier, y compris les réglages."""
+    blocks = _MANUAL_BLOCK.findall(text)
+    if len(blocks)!=1 or not re.search(r"(?i)\bcopy the .{0,55}folders? from this zip\b",blocks[0]):
+        return []
+    counts = re.findall(r"(?i)\bcopies the (?:(\d{1,4}) )?files? below, nothing else\b",text)
+    expected = [n.casefold() for n in _EXPLICIT_FILES.findall(blocks[0])]
+    if (len(counts)!=1 or len(expected)!=int(counts[0] or 1) or len(set(expected))!=len(expected)
+            or not any(name.endswith(".asi") for name in expected)):
+        return []
+    if re.search(r"(?i)\b(?:run|execute|edit|rename|reboot|enable|disable|install|"
+                 r"delete|remove|move|reset|update|also copy|then copy)\b",blocks[0]):
+        return []
+    result = []
+    sources = []
+    by_name = {r["source"]:r.get("destination") for r in proposed}
+    for name in names:
+        shape = classify(name)
+        if not shape:
+            if (name not in ignored and not _document(name) and
+                    PurePosixPath(name).suffix.casefold() not in {".txt",".h",".c",".hpp",".cpp",".def",".rs"}):
+                return []
+            if by_name.get(name):
+                return []
+            result.append(dict(source=name,exclude=True))
+            continue
+        method,rest = shape
+        rel = (method+"/"+rest).casefold()
+        ext=PurePosixPath(rel).suffix
+        if (rel not in expected or ext not in {".asi",".luau",".txt",".ini"} or
+                any(part.endswith(".data") for part in rel.split("/"))):
+            return []
+        dest=(PurePosixPath(DEST[method])/PurePosixPath(rest).parent).as_posix()
+        # Le mot « profils » dans un nom de composant n'autorise jamais la
+        # copie de sauvegardes. Seul un modèle homonyme du module et listé
+        # explicitement dans le guide est accepté. Le moteur le conserve sur place.
+        if by_name.get(name)!=dest and not (ext==".txt" and rel[:-4]+".asi" in expected
+                                           and by_name.get(name) is None):
+            return []
+        sources.append(rel)
+        result.append(dict(source=name,destination=dest))
+    return result if sorted(sources)==sorted(expected) else []
+
+
+def _extra_constraints(record, text, requirements, citations):
+    """Ne pas confondre une voie alternative documentée avec une levée de restriction."""
+    known = requirements["kind"]
+    body = text
+    if known=="merge":
+        body = re.sub(r"(?i)see the upgrade and rollback instructions before upgrading a customized copy\.", "",body)
+    if known=="host":
+        body=re.sub(r"(?i)\bbyte prechecks safely disable the plugin\b","",body)
+    if known=="single":
+        body=re.sub(r"(?i)\band install it first, with its own installer:", "",body)
+    if _HARD_OPERATION.search(body) or re.search(
+            r"(?i)\b(?:[a-z]:[/\\]|regedit|run as admin|change permissions|chmod|visit a website|"
+            r"paste.{0,30}terminal|do not merge|remove old|disable other|manually edit)\b",body):
+        return True
+    for line in body.splitlines():
+        if (re.search(r"(?i)\bback up\b",line) and (not requirements["backup"] or not re.search(
+                r"(?i)\bback up (?:your )?(?:entire )?(?:game )?(?:saves?|scripts|profiles?)\b",line))):
+            return True
+        if re.match(r"(?i)^[\s#\-0-9.:>]*(?:delete|remove|upgrade|update|move|enable|disable|"
+                    r"execute|launch|call|changer|effacer|déplacer|supprimer|désactiver)\b",line):
+            return True
+        if re.search(r"(?i)\brun\s+[\w.-]+",line) and known!="folders":
+            if known=="host" and re.search(r"(?i)\brun (?:native code inside the host|cargo build)\b",line):
+                continue
+            if known=="merge" and re.search(r"(?i)\brun (?:Get-FileHash|this command from the repository root)\b",line):
+                continue
+            if known=="single" and re.search(r"(?i)\bdoes not run without\b",line):
+                continue
+            return True
+        if known!="environment" and re.match(r"(?i)^[\s#\-0-9.:>]*(?:copy|copie[rz]?)\b",line) and not (
+                known=="folders" and re.search(r"(?i)\bcopy the .{0,55}folders? from this zip\b",line)):
+            return True
+    if known in {"host","merge","single"}:
+        # Une dépendance de compilation n’est pas un prérequis du binaire.
+        # Tout autre prérequis doit avoir une preuve identifiée ci-dessus.
+        engine,minimum=_MIN_RUNNER.search(text).groups() if known=="single" else ("","")
+        for doc in [*record.get("docs",{}).values(),record.get("release","")]:
+            content=re.sub(r"(?ims)^#{1,6}\s*Build(?: from source)?[ \t]*\n.*?(?=^#{1,6}\s|\Z)","",_plain_proof(doc))
+            for line in content.splitlines():
+                if not DEPS.search(line):
+                    continue
+                if known=="host" and re.fullmatch(r"(?i)#+ compatibility & requirements",line):
+                    continue
+                if known=="merge" and (re.fullmatch(
+                         r"(?i)(?:\d+\. download [\w.-]+\.zip and SHA256SUMS\.txt from the release assets\. "
+                         r"The automatic source archives are for development\. )?No installer is required\.",line.strip()) or
+                         re.fullmatch(rf"(?i)Windows · [\w -]{{1,40}} v?{_NUMBER} · Full [\w-]+ v?{_NUMBER} "
+                                      r"runner required separately",line.strip())):
+                    continue
+                if known=="single" and (re.fullmatch(rf"(?i)#+ requires {re.escape(engine)}",line)
+                        or re.fullmatch(
+                        rf"(?i)requires {re.escape(engine)} {re.escape(minimum)} or (?:later|newer), "
+                        rf"installed with its own installer\. game build {_NUMBER} only\.", line.strip())
+                        or re.fullmatch(
+                        rf"(?i)\d+\. required: install {re.escape(engine)} {re.escape(minimum)} or (?:later|newer), "
+                        r"with its own installer\.(?: It goes in the folder of [\w \-.,']+)?",line.strip())):
+                    continue
+                return True
+    if known=="folders":
+        name = _RUNNER.search(text)[1]
+        text=re.sub(rf"(?i)(needs version {_NUMBER} or)\n[ \t]+(newer of this mod\b)",r"\1 \2",text)
+        # La voie de copie doit être autonome. Le code de compilation et
+        # l'outil d'installation peuvent rester dans l'archive pour lecture.
+        # Tout autre ordre de copie ou d'exécution dans le guide est suspect.
+        for doc in record.get("docs",{}).values():
+            plain=_plain_proof(doc)
+            for block in _MANUAL_BLOCK.findall(plain):
+                plain=plain.replace(block,"\n")
+            for line in plain.splitlines():
+                if (re.search(r"(?i)\bcopy\b",line) and not re.fullmatch(
+                        r"(?i)[\s-]*your own copy of the game\.",line)):
+                    return True
+                if re.search(r"(?i)\b(?:run|double.click)\b",line) and not re.search(
+                        r"(?i)\b(?:close the game, run(?: [\w.-]+\.cmd, pick your install.*)?$|"
+                        r"double.click [\w.-]+\.cmd\b|run src/[\w.-]+\.bat, which produces\b)",line):
+                    return True
+                if re.search(r"(?i)\b(?:setup|command|cmd|powershell|\.ps1|\.bat)\b.{0,50}\b(?:before|first|run|execute)\b",line):
+                    return True
+        for line in text.splitlines():
+            if not re.search(r"(?i)\b(?:needs?|requires?|required|prerequisite|dependency|"
+                             r"necessary|requis\w*|dépendance\w*|nécessit\w+)\b",line):
+                continue
+            lower = line.strip()
+            if re.search(r"(?i)\bneeds version\s+("+_NUMBER+r") or newer of this mod\b",lower):
+                requested=re.search(r"(?i)\bneeds version\s+("+_NUMBER+r") or newer of this mod\b",lower)[1]
+                version=_version_tuple(str(record.get("tag","")).lstrip("vV"))
+                if (version and version>=_version_tuple(requested) and len(re.findall(
+                        r"(?i)\b(?:needs?|requires?|required|prerequisite|dependency)\b",lower))==1):
+                    continue
+            if re.search(rf"(?i)\bneeds (?:[\w -]{{1,32}}) v?{_NUMBER} with {re.escape(name)}"
+                         r"(?: and its [\w.-]+\.dll)?[.]?$",lower) and len(re.findall(
+                         r"(?i)\b(?:needs?|requires?|required|prerequisite|dependency)\b",lower))==1:
+                continue
+            return True
+        for line in _plain_proof(record.get("release","")).splitlines():
+            if re.search(r"(?i)\bcopy\b",line) and not (
+                    len(re.findall(r"(?i)\bcopy\b",line))==1 and
+                    re.search(r"(?i)\bor copy (?:plugins/[\w.-]+\.asi by hand|the plugins folder|the files by hand)\b",line)):
+                return True
+        for section in re.findall(r"(?ims)^#{1,6}\s*(?:requirements?|prérequis)\s*$"
+                                  r"(.+?)(?=^#{1,6}\s|\Z)",text):
+            for line in section.splitlines():
+                val = line.strip(" *-")
+                if not val:
+                    continue
+                if (re.fullmatch(rf"(?i)[\w -]{{1,35}} v?{_NUMBER}, played on PC with a runner that loads "
+                                 rf"{re.escape(name)}(?: \([\w ,.]+\))?[.]?",val)
+                        or re.fullmatch(rf"(?i){re.escape(name)} with its [\w.-]+\.dll(?: \(it is in the "
+                                        rf"{re.escape(name)} package\))?[.]?(?: Tested with {re.escape(name)} "
+                                        rf"{_NUMBER}[,.]?)?",val)
+                        or re.fullmatch(rf"(?i){re.escape(name)} {_NUMBER} or newer, with its "
+                                        r"Luau runtime \((?:plugins/)?[\w.-]+\.asi\) enabled\.",val)
+                        or re.fullmatch(rf"(?i)(?:{_NUMBER} )?and {_NUMBER}\.(?: The Luau runtime is not needed\.)?",val)
+                        or re.fullmatch(r"(?i)(?:The Luau runtime is not needed|Your own copy of the game|"
+                                        r"A keyboard, to type names)\.",val)
+                        or re.fullmatch(r"(?i)(?:feedback )?welcome\.",val)
+                        or re.match(r"(?i)^tested in game on\b|^haven't tested\b",val)):
+                    continue
+                return True
+    for entry in citations:
+        code = entry["reason"]
+        clause = _plain_proof(entry["excerpt"])
+        if code in {"merge","replace","asi","dependency"}:
+            continue
+        if code=="backup" and requirements["backup"]:
+            continue
+        if code=="uncertain" and re.fullmatch(r"(?i)the luau runtime is not needed\.",clause):
+            continue
+        if known=="single" and code=="uncertain" and re.match(
+                rf"(?i)^this mod does not run without [\w-]+, version {_NUMBER} or later\.",clause):
+            continue
+        if known=="merge" and code=="uncertain" and re.fullmatch(r"(?i)no installer is required\.",clause):
+            continue
+        if known=="host" and (
+                code=="uncertain" and "byte prechecks safely disable the plugin" in clause.lower()
+                or code=="config" and re.fullmatch(r"(?i)#+ option \d+: edit the ini \(all ports\)",clause)):
+            continue
+        if code=="uncertain" and COSMETIC.match(clause) and not re.search(
+                r"(?i)\b(?:install\w*|upgrade|replace|delete|reset|move|rename|run)\b",clause):
+            continue
+        if code=="config" and re.fullmatch(r"(?i)on update it keeps your settings[.]?",clause):
+            continue
+        if code=="destination" and re.search(r"(?i)\binstead of fixed positions\b",clause) and not COPY.search(clause):
+            continue
+        if code=="remove" and re.fullmatch(
+                r"(?i)if you want [\w ]{1,75}, close the game and delete plugins/[\w.-]+\.txt[.]?",clause):
+            continue
+        return True
+    return False
+
+
+def _validated_route(record, names, proposed, ignored, requirements, citations, owned):
+    """Ne sélectionner que des destinations calculées localement, jamais le texte d'un chemin."""
+    text = _proof_text(record)
+    if _extra_constraints(record,text,requirements,citations):
+        return [],False
+    notes = _plain_proof(record.get("release",""))
+    instructions = re.sub(r"(?im)^\s*>.*\bclone the source\b.*\bbuild\b.*$", "", notes)
+    if requirements["kind"]=="merge":
+        instructions=re.sub(r"(?i)\brun Get-FileHash -Algorithm SHA256 -LiteralPath "
+                            r"'[./\w-]+\.zip' in PowerShell\.", "", instructions)
+    if re.search(r"(?i)\b(?:install [\w .-]{1,42} first|setup|powershell|execute|launch|rename (?:the |your )?(?:file|folder|directory|\S+\.\w+)|"
+                 r"move|chmod|delete existing|uninstall first|install first|requires? a new|symlink|reboot|enable|disable)\b",
+                 instructions):
+        return [],False
+    active=[r for r in proposed if r.get("destination")]
+    kind=requirements["kind"]
+    if kind!="folders":
+        if ignored or not active:
+            return [],False
+        if kind=="environment":
+            relevant=re.sub(r"(?i)\bthere is no need to update if you don't use [\w -]{1,32}\.","",notes)
+            if (_TECHNICAL.search(relevant) or DEPS.search(relevant) or WARN.search(relevant)
+                    or MANUAL.search(relevant) or INSTRUCTION.search(relevant) or citations):
+                return [],False
+            return proposed,False
+        if kind in {"single","host"}:
+            if not all(r["destination"]=="bin/plugins" and PurePosixPath(r["source"]).suffix.lower()
+                       in {".asi",".ini"} and _mentions(r["source"],notes) for r in active):
+                return [],False
+            if sum(r["source"].lower().endswith(".asi") for r in active)!=1:
+                return [],False
+            if not re.search(r"(?i)\b(?:copy|extract)\b.{0,135}\binto\b.{0,60}\bplugins\b",notes):
+                return [],False
+            return proposed,False
+        if kind=="merge":
+            if (owned or not re.search(r"(?i)\bmerge .{0,30}scripts folder into the game root",notes)
+                    or not re.search(r"(?i)\bkeep scripts/\.data\b",notes)
+                    or not re.search(r"(?i)\bonly matching\b",notes)):
+                return [],False
+            for rule in active:
+                shape=classify(rule["source"])
+                if not shape or shape[0]!="scripts" or _role(rule["source"])=="progress":
+                    return [],False
+            return proposed,False
+        return [],False
+    if any(n.casefold().endswith((".exe",".msi",".sh",".py",".vbs")) for n in ignored):
+        return [],False
+    tools={PurePosixPath(n).name.casefold() for n in ignored}
+    for line in notes.splitlines():
+        if re.search(r"(?i)\b(?:run|execute|launch|invoke)\b",line):
+            called=re.findall(r"(?i)\brun\s+([\w.-]+\.(?:bat|cmd))\b",line)
+            if (len(called)!=1 or called[0].casefold() not in tools or
+                    len(re.findall(r"(?i)\brun\b",line))!=1 or
+                    not re.search(r"(?i)\bto (?:install|update)\b",line)):
+                return [],False
+    routes = _manual_files(text,names,proposed,ignored)
+    if not routes:
+        return [],False
+    # Pour une mise à jour limitée à un ASI, la voie documentée est plus
+    # restrictive que l'installation initiale. Garder les autres fichiers gérés.
+    only = re.findall(r"(?i)\bto update\b.{0,135}?\bor copy (plugins/[\w.-]+\.asi) by hand\b",notes)
+    if only and owned:
+        if len(only)!=1:
+            return [],False
+        allowed = "bin/"+only[0].casefold()
+        destinations = {(r["destination"]+"/"+PurePosixPath(r["source"]).name).casefold()
+                        for r in routes if r.get("destination")}
+        programs = {n for n in destinations if n.endswith((".asi",".luau"))}
+        if allowed not in programs or not programs.issubset({p.casefold() for p in _owned_paths(owned)}):
+            return [],False
+        for rule in routes:
+            if rule.get("destination") and (rule["destination"]+"/"+PurePosixPath(rule["source"]).name).casefold()!=allowed:
+                rule.pop("destination")
+                rule["exclude"]=True
+        return routes,True
+    return routes,False
+
+
+def _intermediate_copy(record, names, prior, owned, selection, runtime):
+    """Prouver que chaque étape sautée se réduit à la même mise à jour ASI.
+
+    On ne déduit jamais la compatibilité des numéros de version. On relit
+    indépendamment les consignes de chaque tag avec les fichiers effectivement
+    disponibles dans le paquet cible. Les composants laissés sur place doivent
+    être identiques à leur version gérée. Le moteur recontrôle leur présence
+    et leurs empreintes au moment de la simulation et de la copie.
+    """
+    if not (isinstance(owned,dict) and owned and isinstance(runtime,dict) and 0<len(prior)<=12):
+        return None
+    if any(entry["reason"] in {"missing","migration","step","clean","reset","remove"}
+           for entry in _find_steps(record,prior)):
+        return None
+    proof=runtime.get("payloadProof")
+    if not isinstance(proof,dict) or set(proof)!=set(names):
+        return None
+    if any(not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{64}",sha)
+           for sha in [*proof.values(),*owned.values()]):
+        return None
+    existing={k.casefold():v for k,v in owned.items() if isinstance(k,str)}
+    if len(existing)!=len(owned):
+        return None
+    target=analyze(record,names,repo_type="mod",owned=owned,selection=selection,smart=True,runtime=runtime)
+    if (not target["smartEligible"] or not target["update"]["asiOnly"]
+            or target.get("requirements73",{}).get("kind")!="folders"):
+        return None
+    copied=[r for r in target["proposedRules"] if r.get("destination")]
+    if len(copied)!=1 or not copied[0]["source"].casefold().endswith(".asi"):
+        return None
+    module=copied[0]["source"]
+    programs=set()
+    for path in names:
+        shape=classify(path)
+        if not shape or PurePosixPath(path).suffix.casefold() not in {".asi",".luau"}:
+            continue
+        rel=(DEST[shape[0]]+"/"+shape[1]).casefold()
+        if rel in programs or rel not in existing or path!=module and existing[rel]!=proof[path]:
+            return None
+        programs.add(rel)
+    if not programs or programs!={k for k in existing if PurePosixPath(k).suffix.casefold() in SIMPLE-CONFIG}:
+        return None
+    tags=set()
+    policy=[]
+    # Une étape ancienne requérant une manipulation, une migration ou un
+    # installateur n'est jamais couverte par l'autorisation de la dernière.
+    for step in [*prior,record]:
+        tag=step.get("tag")
+        notes=_plain_proof(step.get("release") or "")
+        if (not isinstance(tag,str) or not TAGS.fullmatch(tag) or ".." in tag or tag in tags
+                or step.get("complete") is not True or step.get("default") or step.get("withdrawn")
+                or step.get("missing") or step.get("wiki") or step.get("wikiComplete") is False
+                or not re.search(r"(?i)\bto update\b.{0,135}\bor copy (?:plugins/[\w.-]+\.asi|the files) by hand\b",notes)
+                or re.search(r"(?i)\b(?:intermediate|migration|before updating|install first|"
+                             r"previous release|previous version|in order|mandatory|first update|"
+                             r"version intermédiaire|étape obligatoire|avant de mettre à jour)\b",notes)):
+            return None
+        tags.add(tag)
+        info=analyze(step,names,repo_type="mod",smart=True,runtime=runtime,
+                     selection=selection if step is record else None)
+        if (not info["smartEligible"] or info.get("requirements73",{}).get("kind")!="folders"
+                or info["update"]["blockAuto"] or info["update"]["codes"]):
+            return None
+        # La voie de mise à jour est parfois plus restrictive que
+        # l'installation initiale et doit cibler le même composant.
+        only=re.findall(r"(?i)\bor copy (plugins/[\w.-]+\.asi) by hand\b",notes)
+        if only and (len(only)!=1 or "bin/"+only[0].casefold() not in programs
+                     or PurePosixPath(only[0]).name.casefold()!=PurePosixPath(module).name.casefold()):
+            return None
+        policy.append((tag,info["guideHash"],info["proposedRules"]))
+    if any(rules!=policy[-1][2] for _,_,rules in policy):
+        return None
+    target["requirements73"]["verifiedSteps"]=len(prior)
+    target["instructionHash"]=digest([target["instructionHash"],policy,sorted(existing.items()),sorted(proof.items())])
+    target["guideHash"]=smart_hash(target)
+    return target
+
+
 def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), selection=None, smart=False,
             runtime=None):
     names = sorted("/".join(_parts(n)) for n in names)
@@ -1198,9 +1769,18 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
     original = dict(record.get("docs",{}))
     if record.get("release"):
         original["Notes de publication"] = record["release"]
+    profile=None
     if smart:
+        intermediate=list(intermediate)
+        if intermediate and owned:
+            verified=_intermediate_copy(record,names,intermediate,owned,selection,runtime)
+            if verified:
+                return verified
         record = _procedure_record(record)
         intermediate = [_procedure_record(prior) for prior in intermediate]
+        profile=_host_profile(record,names,runtime,selection)
+        if profile:
+            record=dict(record,docs={next(iter(record["docs"])):profile[0]})
     docs = dict(record.get("docs", {}))
     if record.get("release"):
         docs["Notes de publication"] = record["release"]
@@ -1210,6 +1790,10 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
     signals = {c["reason"] for c in citations}
     alerts = set()
     if smart:
+        if _checksum_conflict(record):
+            alerts.add("conflict")
+        if profile:
+            evidence.add("mods")
         if record.get("wikiComplete") is False:
             alerts.add("missing")
         if wiki := record.get("wiki"):
@@ -1357,7 +1941,9 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
     proposed = []
     anchored = False
     if method not in ("download","script"):
-        if smart:
+        if profile:
+            proposed,issues,anchored=profile[1],set(),True
+        elif smart:
             proposed, issues, anchored = _smart_rules(sorted(manual_subset) if manual_subset else names,
                                                        method, evidence, owned, lua, "asi" in signals,
                                                        text_files, ignored)
@@ -1418,6 +2004,7 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
                     re.sub(r"(?i)\b(?:replace|overwrite|remplac\w*)\b", "", line))) for line in steps)):
         confidence="high"
     eligible = False
+    requirements = None
     if smart:
         destinations = {k for rule in proposed for k,dst in DEST.items()
                         if rule.get("destination")==dst or rule.get("destination","").startswith(dst+"/")}
@@ -1440,6 +2027,32 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
                         and (kind=="mod probable" or repo_type=="mod")
                         and (anchored or actionable)
                         and (len(payloads)<=1 or confirmed))
+        if complete and not record.get("default") and method in (*DEST,"multi") and not browser_tool:
+            requirements = profile[2] if profile else _requirements(record,names,runtime)
+        if requirements:
+            routes, asi_only = _validated_route(record,names,proposed,ignored,requirements,citations,owned)
+            if not routes:
+                requirements["missing"].append("procedure")
+            if intermediate:
+                requirements["missing"].append("history")
+            if (not requirements["missing"] and not (alerts-{"uncertain"})
+                    and not (record.get("wiki") or script_assets or scripted or independent)
+                    and not (len(payloads)>1 and not confirmed)
+                    and (not selection or confirmed) and not record.get("withdrawn")):
+                proposed=routes
+                policy.append(("requirements73",requirements))
+                # Conserver le texte d'origine et les indices dans le diagnostic
+                # local. Une opération désormais prouvée n'est plus un blocage.
+                requirements["resolved"]=sorted(signals)
+                citations=[c for c in citations if c["reason"] in ("replace","merge","asi")]
+                if asi_only:
+                    alerts.add("asi")
+                alerts.discard("uncertain")
+                deps,warnings=[],[]
+                eligible=True
+            else:
+                alerts.add("uncertain")
+                eligible=False
         if eligible:
             confidence, reason, kind = "high","structure","mod probable"
             explanation = ("Le guide et les composants locaux concordent. Les fichiers personnels sont conservés."
@@ -1476,6 +2089,8 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
         result["guideHash"] = digest([signature, update["alerts"], chosen,
             [(e["reason"],e["excerpt"]) for e in citations if e["reason"] not in ("replace","merge")]])
     if smart:
+        if requirements:
+            result["requirements73"]=requirements
         result.update(smartEligible=eligible and result["safe"], ignoredInstallers=ignored)
         # Lier le résultat de l'analyse à ses règles exactes. Une suggestion ou
         # un ajustement manuel fabriqué ensuite reste soumis au contrôle du PC.

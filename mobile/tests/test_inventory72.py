@@ -35,6 +35,73 @@ class InventoryTests(unittest.TestCase):
         path = self.source / rel if rel else self.source
         return dict(repo=repo or self.repo, tag=tag, source=str(path), proof=engine._scan(path)[2])
 
+    def library_pair(self):
+        for name, content in (("unit.dll", b"v1"), ("unit.ini", b"active=1")):
+            self.put("release/" + name, content, src=True)
+            self.put("mods/" + name, content)
+        for name in ("INSTALL.txt", "LICENSE.txt", "README.md"):
+            self.put("release/" + name, b"guide", src=True)
+        return dict(self.ref(), pairedLibrary73=True, guide="a"*64,
+                    rules=[dict(source="release", destination="mods")])
+
+    def test_library_pair_never_owns_or_backups_the_settings(self):
+        ref = self.library_pair()
+        report = inv.scan(self.pc, [ref])
+        self.assertEqual(inv.certain(report), [self.repo])
+        self.assertEqual(report["matches"][self.repo]["files"], ["mods/unit.dll"])
+        receipt = inv.adopt(self.pc, report, [self.repo], autonomous=True)
+        self.assertTrue(receipt[self.repo]["verified"])
+        data = self.pc._load()
+        self.assertEqual(list(data["installed"][self.repo]["owned"]), ["mods/unit.dll"])
+        self.assertEqual([x[0] for x in data["backups"][self.repo][0]["files"]], ["mods/unit.dll"])
+        self.put("mods/unit.ini", b"personal")
+        self.assertTrue(self.pc.verify(self.repo)["verified"])
+
+    def test_library_pair_exact_metadata_and_unambiguous_root_required(self):
+        ref = self.library_pair()
+        proof = {f.relative_to(self.source).as_posix():engine._digest(f)
+                 for f in self.source.rglob("*") if f.is_file()}
+        signed = dict(ref, proof=proof, catalogue73=True, source=None)
+        def certain(*refs):
+            return inv.certain(inv.scan(self.pc, refs))
+        self.assertEqual(certain(signed), [self.repo])
+        for changes in (dict(pairedLibrary73=1), dict(guide=True), dict(guide="partial"), dict(rules=[]),
+                        dict(rules=[dict(source="release/unit.dll", destination="mods")]),
+                        dict(proof=dict(proof, **{"release/setup.exe":"c"*64}))):
+            self.assertFalse(certain(dict(signed, **changes)))
+        self.assertFalse(certain(signed, ref))
+        self.assertFalse(certain(signed, dict(signed,tag="v2")))
+        unresolved = dict(repo="demo/other", tag="v1", file="unit.dll", proof="f"*64)
+        self.assertFalse(certain(signed, unresolved))
+        self.assertFalse(inv.certain(inv.scan(self.pc, [ref], declared={self.repo:"v2"})))
+        for name in ("unit.ini", "unit.dll"):
+            duplicate = self.put("mods/other/" + name, b"ambiguous")
+            self.assertFalse(certain(ref))
+            duplicate.unlink()
+        self.pc.game_files.add("mods/unit.ini")
+        self.assertFalse(certain(ref))
+        self.pc.game_files.clear()
+        self.put("release/hidden.dll", b"different", src=True)
+        self.assertFalse(certain(dict(ref,proof=proof)))
+        self.assertFalse(certain(signed,dict(signed,repo="test/other")))
+
+    def test_library_pair_settings_checked_during_and_after_scan(self):
+        ref = self.library_pair()
+        report = inv.scan(self.pc, [ref])
+        personal = self.put("mods/unit.ini", b"mine")
+        self.assertFalse(inv.certain(inv.scan(self.pc, [ref])))
+        with self.assertRaises(engine.Blocked):
+            inv.adopt(self.pc, report, [self.repo], autonomous=True)
+        personal.write_bytes(b"active=1")
+        original = self.pc._stash
+        def mutate(*args):
+            original(*args)
+            personal.write_bytes(b"mine")
+        with patch.object(self.pc, "_stash", side_effect=mutate), self.assertRaises(engine.Blocked):
+            inv.adopt(self.pc, report, [self.repo], autonomous=True)
+        self.assertFalse(self.pc._load()["installed"])
+        self.assertEqual(personal.read_bytes(), b"mine")
+
     def test_scoped_incremental_scan_and_metadata(self):
         self.put("bin/plugins/module.asi")
         self.put("bin/scripts/lib/a.luau", b'local m = require("module/lib")\n-- v0.2.0')
@@ -130,7 +197,12 @@ class InventoryTests(unittest.TestCase):
         ref = self.ref()
         report = inv.scan(self.pc, [ref, dict(ref, repo="demo/lune")])
         self.assertTrue(report["files"][0]["shared"])
-        self.assertEqual(report["matches"][self.repo]["state"], "conflict")
+        self.assertTrue(report["files"][0]["compatibleShared"])
+        self.assertEqual(report["matches"][self.repo]["state"], "probable")
+        self.assertFalse(report["matches"][self.repo]["adoptable"])
+        self.assertFalse(inv.certain(report))
+        with self.assertRaises(engine.Blocked):
+            inv.adopt(self.pc, report, [self.repo])
         self.assertFalse(inv.scan(self.pc, [ref])["matches"][self.repo]["adoptable"])
         self.pc.game_files.add("mods/common.dll")
         self.assertEqual(inv.scan(self.pc, [self.ref("common.dll")])["matches"][self.repo]["state"], "conflict")
