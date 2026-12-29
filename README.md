@@ -1,6 +1,6 @@
-# Release Tracker 7.2 Unified · Développement
+# Release Tracker 7.2 Unified
 
-La version stable reste la 7.1.5. La branche 7.2 introduit les installations gérées sur Windows et les demandes depuis l’iPhone. Lire le [guide des installations et du retour arrière](docs/INSTALLATIONS.md) avant tout essai. Cette branche ne doit pas remplacer directement le paquet stable.
+La version stable 7.2.0 ajoute les installations gérées sur Windows et les demandes depuis l’iPhone. Pour passer de la 7.1.5 à la 7.2, suivre le [guide de transition et de retour arrière](docs/RETOUR-ARRIERE-V72.md). Le changement de lanceur nécessite une préparation distincte.
 
 Release Tracker suit les publications GitHub depuis Windows et une application web installable sur iPhone. Les deux interfaces partagent le même catalogue. Le relais Cloudflare contrôle les dépôts toutes les 30 minutes, y compris lorsque le PC est éteint.
 
@@ -34,7 +34,7 @@ Windows vérifie les téléchargements. Un fichier individuel garde son nom dans
 | [mobile/tools/](mobile/tools/) | Génération des ressources et laboratoire isolé |
 | [mobile/demos/](mobile/demos/) | Serveur local, données fictives et aperçu Qt |
 
-Les modules Windows à la racine et sous `mobile/` conservent leurs chemins pour les lanceurs déjà installés. Le [manifeste stable](mobile/release71.json) et le [manifeste de développement](mobile/release72.json) définissent les fichiers des deux paquets Windows. Le [guide de maintenance](docs/README.md) explique cette contrainte.
+Les modules Windows à la racine et sous `mobile/` conservent leurs chemins pour les lanceurs déjà installés. Le [manifeste 7.1.5](mobile/release71.json) et le [manifeste stable 7.2](mobile/release72.json) définissent les fichiers des deux paquets Windows. Le [guide de maintenance](docs/README.md) explique cette contrainte.
 
 ## Développement
 

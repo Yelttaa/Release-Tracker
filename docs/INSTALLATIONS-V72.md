@@ -1,6 +1,6 @@
 # Comprendre et valider une installation en 7.2
 
-Ce guide concerne la branche de développement. Pour un premier essai, préparer un profil Windows de test, une racine vide et des téléchargements fictifs. Laisser le profil stable, les dossiers de jeu et le navigateur habituel en dehors de cet essai.
+Pour un premier essai, préparer un profil Windows de test, une racine vide et des téléchargements fictifs. Laisser le profil stable, les dossiers de jeu et le navigateur habituel en dehors de cet essai.
 
 ## Choisir le type de dépôt
 

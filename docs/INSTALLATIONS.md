@@ -1,6 +1,6 @@
-# Installations gérées dans la branche 7.2
+# Installations gérées en 7.2
 
-**Version de développement.** L’application stable reste sur le canal 7.1.5. Le nouveau gestionnaire est conçu pour travailler sur des fichiers déjà téléchargés et contrôlés. Aucun dépôt n’est autorisé à installer automatiquement à la première analyse.
+**Version stable 7.2.0.** Le gestionnaire travaille sur les fichiers déjà téléchargés et contrôlés. Aucun dépôt n’est autorisé à installer automatiquement à la première analyse. Vérifier les règles sur Windows avant chaque première autorisation.
 
 ## Première utilisation sur un profil de test
 
@@ -38,9 +38,9 @@ Dans la fiche Windows, examiner le nombre de sauvegardes et l’espace occupé, 
 
 Avant une future migration, effectuer une copie intégrale chiffrée du profil, des journaux, des téléchargements gérés, des associations, des réglages et du relais. Vérifier la lisibilité et les empreintes sur une copie de travail. Répéter d’abord la restauration de cette copie et le redémarrage avec un profil fictif. Conserver séparément le paquet stable et son lanceur.
 
-La liste fermée de la version 7.1.5 reste dans `mobile/release71.json`. Le manifeste de développement `mobile/release72.json` inclut les modules liés aux installations. Avant toute diffusion, valider une transition signée du lanceur sur un profil isolé. Un ancien lanceur ne doit pas recevoir un paquet dont il ignore des modules. Aucune bascule de production ne découle d’un envoi sur la branche de développement.
+La liste fermée de la version 7.1.5 reste dans `mobile/release71.json`. Le manifeste stable `mobile/release72.json` inclut les modules liés aux installations. Avant toute diffusion, valider une transition signée du lanceur sur un profil isolé. Un ancien lanceur ne doit pas recevoir un paquet dont il ignore des modules. Aucune bascule de production ne découle d’un envoi sur la branche de développement.
 
-En cas d’échec de la future migration, interrompre les demandes d’installation, fermer le client de test, conserver ses journaux et restaurer le paquet et le profil précédents sur la même session Windows. Revenir à la révision sauvegardée du Worker et à son état compatible avant de réactiver un seul client. Vérifier le catalogue, les commandes en attente et les notifications. Ne pas réactiver les anciens déclencheurs. Restaurer les fichiers gérés séparément si nécessaire.
+En cas d’échec de la migration, interrompre les demandes d’installation, fermer le client de test, conserver ses journaux et restaurer le paquet et le profil précédents sur la même session Windows. Revenir à la révision sauvegardée du Worker et à son état compatible avant de réactiver un seul client. Vérifier le catalogue, les commandes en attente et les notifications. Ne pas réactiver les anciens déclencheurs. Restaurer les fichiers gérés séparément si nécessaire.
 
 ## Vérification hors production
 
