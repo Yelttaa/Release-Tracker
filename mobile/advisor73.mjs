@@ -33,6 +33,8 @@ function checked(input,output){
   const plan=[]
   const flags=input.signals
   const guide=flags.filter(f=>targets.includes(f))
+  const prerequisite=flags.includes('dependency')
+  const blocked=flags.some(f=>warnings.includes(f)&&f!=='dependency')
   for(const g of input.groups){
     const row=output.plan[g.id]
     if(!shape(row,['id','target','reason'])||row.id!==g.id||!reasons.includes(row.reason))return
@@ -41,12 +43,18 @@ function checked(input,output){
     if(reason==='dependency'&&!flags.includes('dependency')||
       reason==='conflict'&&!flags.includes('conflict')||
       reason==='installer'&&!installer&&!flags.includes('installer'))return
+    // Un dossier assorti d'un doute explicite ne constitue pas un conseil
+    // exploitable. Ne jamais le renvoyer ni le conserver comme destination.
+    if(reason==='ambiguity'&&targets.includes(target)){
+      plan.push({id,target:'manual',reason})
+      continue
+    }
     if(target==='manual'){
       if(!['dependency','ambiguity','installer','conflict'].includes(reason))return
     }else if(target==='preserve'){
       if(installer||reason!=='preserve')return
     }else{
-      if(!targets.includes(target)||flags.some(f=>warnings.includes(f))||
+      if(!targets.includes(target)||blocked||
         ['config','data','installer','unknown','mixed'].includes(g.kind)||g.structure==='config')return
       // Une correspondance doit être explicable avec les seuls indices fournis.
       const type={asi:'plugins',luau:'scripts',lua:'scripts'}[g.kind]
@@ -54,8 +62,12 @@ function checked(input,output){
       if(type&&type!==target||folder&&folder!==target||guide.length&&!guide.includes(target))return
       // Si le guide mentionne plusieurs destinations, exiger un indice propre au groupe.
       if(guide.length>1&&!folder&&!type)return
-      if(!(reason==='guide'&&flags.includes(target)||reason==='structure'&&g.structure===target||
-          reason==='type'&&type===target))return
+      // Une suggestion conditionnelle peut expliquer la destination sans jamais
+      // valider le prérequis. Exiger le guide ET un autre indice indépendant.
+      if(prerequisite){
+        if(reason!=='dependency'||!guide.includes(target)||!(type||folder))return
+      }else if(!(reason==='guide'&&flags.includes(target)||reason==='structure'&&g.structure===target||
+                reason==='type'&&type===target))return
     }
     plan.push({id,target,reason})
   }
@@ -66,13 +78,26 @@ function checked(input,output){
 }
 
 const instructions=[
-  'Give non-binding advice about public archive groups. Signals are public guide and release flags.',
-  'Return JSON only: {"plan":[{"id":0,"target":"manual","reason":"ambiguity"}]}. One row per group, in order.',
-  'Target plugins, scripts or mods only with unique evidence for each group. Reason structure if target matches structure, guide for matching signals, type for asi=plugins or lua/luau=scripts.',
-  'Prefer target preserve with reason preserve for configs and data. For installers always use manual with reason installer.',
-  'If evidence conflicts, kind unknown/mixed or flags include clean/remove/reset/breaking/dependency/intermediate/conflict/installer, choose manual.',
-  'For manual use reason ambiguity unless a specific flag supports reason installer, dependency or conflict. No other fields.'
+  'Advise on public archive groups. Return one JSON row per group in order, same integer id. Signals come from public guides and updates.',
+  'Priority: installer files => manual/installer. Config or data => preserve/preserve. Unknown or mixed => manual/ambiguity.',
+  'Conflicting evidence or clean/remove/reset/breaking/intermediate/conflict/installer signals => manual/ambiguity.',
+  'For remaining groups, evidence for a target is a matching structure, guide signal or type (asi=>plugins, lua/luau=>scripts).',
+  'If dependency is signaled, suggest the target with reason dependency ONLY if both a matching guide signal and matching structure or type support it. Otherwise manual/dependency.',
+  'Without a dependency, give the supported target and reason structure, guide or type. If uncertain use manual/ambiguity.'
 ].join(' ')
+
+// Le schéma limite la génération. La validation indépendante reste obligatoire
+// même si le fournisseur renvoie du JSON conforme au schéma demandé.
+function outputFormat(input){
+  const count=input.groups.length
+  const allowed=input.signals.includes('dependency')?
+    reasons.filter(v=>!['type','structure','guide'].includes(v)):reasons
+  const items={type:'object',additionalProperties:false,required:['id','target','reason'],
+    properties:{id:{type:'integer',minimum:0,maximum:count-1},
+      target:{type:'string',enum:[...targets,'manual','preserve']},reason:{type:'string',enum:allowed}}}
+  return {type:'json_schema',json_schema:{type:'object',additionalProperties:false,required:['plan'],
+    properties:{plan:{type:'array',minItems:count,maxItems:count,items}}}}
+}
 
 // Réservation atomique avant tout appel. La traduction conserve ses 8 500 neurones.
 // Quatre tentatives par jour UTC, échecs compris. Estimation majorée de 200 chacune
@@ -83,7 +108,7 @@ export function reserveAdvice(db,now,value,configured){
   if(input.groups.length===1&&targets.includes(input.groups[0].structure)&&
     !['mixed','unknown','installer'].includes(input.groups[0].kind)&&
     input.signals.every(s=>s==='replace'||s===input.groups[0].structure))return unavailable('simple')
-  const content=JSON.stringify(input)
+  const content=JSON.stringify(input)+JSON.stringify(outputFormat(input))
   if(content.length+instructions.length>2600)return unavailable('invalid')
   const key=createHash('sha256').update(model+instructions+content).digest('hex')
   const day=Math.floor(now/dayMs)
@@ -110,7 +135,7 @@ async function propose(ai,input){
   try{
     const reply=await Promise.race([
       ai.run(model,{messages:[{role:'system',content:instructions},{role:'user',content:JSON.stringify(input)}],
-        temperature:0,max_tokens:320,response_format:{type:'json_object'}}),
+        temperature:0,max_tokens:320,response_format:outputFormat(input)}),
       new Promise(resolve=>{timer=setTimeout(resolve,8000)})
     ])
     const raw=reply?.response

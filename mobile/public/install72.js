@@ -73,6 +73,35 @@ export function citedAsset(files,original){
   return cited
 }
 const development=file=>/(^|[-_. ])(sources?|source[-_. ]?code|src|build[-_. ]?assets|sdk|symbols|debug|installer|setup|linux|macos)(?:[-_. ]|$)/i.test(file)
+// Un trio de noms peut justifier une étude sur le PC, jamais un choix de
+// plateforme. Seule la preuve du client authentifié permet de choisir le ZIP.
+export function windowsBundle(r,p){
+  if(!p||r.assetPolicy||p.ambiguousAssets||p.missing||p.withdrawn||p.labOnly||
+    !/^v?\d+(?:\.\d+){0,3}$/i.test(p.tag))return
+  const files=filesFor(p)
+  if(files.length!==3||!files.every(a=>Number.isSafeInteger(a.asset)&&a.asset>0)||
+     new Set(files.map(a=>a.asset)).size!==3)return
+  const libraries=files.filter(a=>/\.dll$/i.test(a.file))
+  const zipped=files.filter(a=>/\.zip$/i.test(a.file))
+  if(libraries.length!==1||zipped.length!==2)return
+  const [duplicate]=libraries
+  const normalize=name=>name.toLowerCase().replace(/[-_. ]+/g,'')
+  const project=normalize(r.slug||'')
+  const library=normalize(duplicate.file.slice(0,-4))
+  if(library.length<3||!project.startsWith(library)||development(duplicate.file))return
+  const tag=p.tag.toLowerCase().replace(/^v/,'')
+  const main=zipped.filter(a=>{
+    const m=/^(.+?)[-_. ]v?(\d+(?:\.\d+){0,3})\.zip$/i.exec(a.file)
+    return m&&!development(a.file)&&normalize(m[1])===project&&m[2]===tag
+  })
+  if(main.length!==1)return
+  const [primary]=main
+  const other=zipped.find(a=>a!==primary)
+  const variant=/^(.+?)[-_. ]v?(\d+(?:\.\d+){0,3})[-_. ]([a-z][a-z0-9]{1,31})\.zip$/i.exec(other.file)
+  if(!variant||normalize(variant[1])!==library||variant[2]!==tag)return
+  return [primary,other,duplicate]
+}
+
 // Un lot explicitement choisi reste indivisible. Les suffixes de compilations
 // et les sources sont exclus, sans hiérarchiser des variantes d'usage.
 export function smartSelection(r,p){
@@ -82,6 +111,13 @@ export function smartSelection(r,p){
   if(r.assetPolicy){
     const chosen=selectedAssets(r,p)
     return chosen.length&&payload(chosen.at(-1))&&chosen.every(a=>!development(a.file))?chosen:[]
+  }
+  const bundle=windowsBundle(r,p)
+  if(bundle){
+    const [main,other,dll]=bundle,proof=p.windows73
+    return proof&&proof.release===p.id&&proof.tag===p.tag&&/^[a-f0-9]{64}$/.test(p.fingerprint)&&
+      proof.fingerprint===p.fingerprint&&proof.primary===main.asset&&proof.other===other.asset&&
+      proof.duplicate===dll.asset?[main]:[]
   }
   if(files.length<2)return files.filter(payload)
   if(!files.every(a=>isArchive(a.file)))return []

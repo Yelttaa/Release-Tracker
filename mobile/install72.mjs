@@ -1,7 +1,7 @@
 import {activity,alert,can,id,need,revokePlan} from './domain.mjs'
 import {filesFor,isArchive} from './public/assets.js'
 import {preview} from './public/versions.js'
-import {approvedCopy,assetRoles,defaults,installCandidate,installLabels,installOptions,methods,reasons,selectedAssets,simpleMethods,smartSelection,typeOf,versionBlock} from './public/install72.js'
+import {approvedCopy,assetRoles,defaults,installCandidate,installLabels,installOptions,methods,reasons,selectedAssets,simpleMethods,smartSelection,typeOf,versionBlock,windowsBundle} from './public/install72.js'
 
 const week=7*86400000
 const data=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
@@ -55,14 +55,30 @@ function classify(s,r,type,extension){
   }
   r.repoTypeManual??=false
 }
-export function classify73(s,{target,repoType,tag},now){
+export function classify73(s,{target,repoType,tag,windows73},now){
   const r=source(s,target)
   need(trusted(s,r),'Dépôt non autorisé',403)
   need(['mod','extension','windows','tools','other'].includes(repoType))
   const latest=r.releases.find(p=>!p.withdrawn&&!p.labOnly)
   need(latest&&!latest.missing&&latest.tag===tag,'La publication a changé.',409)
+  let proof
+  if(windows73!=null){
+    // Le PC a vérifié la plateforme, la présence de la DLL dans l'archive
+    // et son empreinte. Refuser toute réponse portant sur un autre lot.
+    const files=windowsBundle(r,latest)
+    need(repoType==='mod'&&['mod','unknown'].includes(typeOf(r))&&!r.repoTypeConflict&&!r.browserExtension72&&
+      s.prefs.install72?.smartInstall===true&&!r.assetPolicy,'Étude non autorisée.',403)
+    need(files&&data(windows73)&&Object.keys(windows73).length===5&&windows73.release===latest.id&&
+      /^[a-f0-9]{64}$/.test(latest.fingerprint)&&Array.isArray(windows73.sizes)&&windows73.sizes.length===3&&
+      ['primary','other','duplicate'].every((key,i)=>windows73[key]===files[i].asset&&
+        Number.isSafeInteger(windows73.sizes[i])&&windows73.sizes[i]>0&&windows73.sizes[i]===files[i].size*1048576),
+      'Le lot a changé. Relance l’analyse sur Windows.',409)
+    proof={release:latest.id,tag,fingerprint:latest.fingerprint,primary:files[0].asset,other:files[1].asset,duplicate:files[2].asset}
+  }
   classify(s,r,repoType,repoType==='extension')
-  resumeSmart(s,r,now)
+  if(proof)latest.windows73=proof
+  else if(windows73===null)delete latest.windows73
+  resumeSmart(s,r,now,windows73!==undefined)
   reconcile(s,now)
   return {ok:true,repoType:typeOf(r),browserExtension72:!!r.browserExtension72}
 }
@@ -354,7 +370,7 @@ function blocked(s,r,p,reason,now){
 export function newSource73(s,r){
   if(s.prefs.install72?.smartInstall===true)(s.pending73??={})[r.id]={added:true}
 }
-export function resumeSmart(s,r,now){
+export function resumeSmart(s,r,now,reviewed=false){
   const pending=s.pending73?.[r.id]
   if(!pending)return
   const release=currentRelease(r,installOptions(s,r))
@@ -367,10 +383,11 @@ export function resumeSmart(s,r,now){
     return
   }
   if(typeOf(r)!=='mod'||!trusted(s,r))return
+  if(pending.platform&&!reviewed)return
   delete s.pending73[r.id]
-  if(installOptions(s,r).smartInstall)scheduleDownload(s,r,[release],now)
+  if(installOptions(s,r).smartInstall)scheduleDownload(s,r,[release],now,reviewed)
 }
-export function scheduleDownload(s,r,fresh,now){
+export function scheduleDownload(s,r,fresh,now,reviewed=false){
   if(!r.active||!fresh.length)return
   const prefs=installOptions(s,r)
   const p=currentRelease(r,prefs)
@@ -387,6 +404,10 @@ export function scheduleDownload(s,r,fresh,now){
   const reason=smart&&versionBlock(r,p)
   if(reason)return blocked(s,r,p,reason,now)
   const chosen=smart?automaticFiles(s,r,p):selectedAssets(r,p)
+  if(smart&&!chosen.length&&!reviewed&&!r.repoTypeManual&&windowsBundle(r,p)){
+    ;(s.pending73??={})[r.id]={id:p.id,tag:p.tag,fingerprint:p.fingerprint,platform:true}
+    return
+  }
   if(smart&&!chosen.length)return blocked(s,r,p,filesFor(p).length?'assets':'unavailable',now)
   if(!smart&&!autoAllowed(s,r,p)){
     if(r.assetPolicy)activity(s,'Fichiers requis à vérifier · '+r.name+' '+p.tag,'warning',now)

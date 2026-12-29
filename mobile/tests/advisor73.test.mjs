@@ -46,6 +46,13 @@ test('Avis • projection canonique, cache après redémarrage, expiration et au
   assert.equal(requests.length,1)
   assert.equal(requests[0].temperature,0)
   assert.equal(requests[0].max_tokens,320)
+  assert.equal(requests[0].response_format.type,'json_schema')
+  const schema=requests[0].response_format.json_schema.properties.plan
+  assert.equal(schema.minItems,2)
+  assert.equal(schema.maxItems,2)
+  assert.equal(schema.items.additionalProperties,false)
+  assert.deepEqual(schema.items.required,['id','target','reason'])
+  assert.ok(schema.items.properties.reason.enum.includes('structure'))
   assert.deepEqual(JSON.parse(requests[0].messages[1].content),{groups:input.groups,signals:['manual','scripts']})
   assert.ok(!JSON.stringify(requests).includes('private'))
   assert.ok(!JSON.stringify(advisor73).includes('nested'))
@@ -134,4 +141,36 @@ test('Validation • le guide peut viser deux groupes différents si chacun a sa
   const {send}=fake(async()=>({response:{plan:result}}))
   assert.deepEqual(await send({groups,signals}),{...expected,plan:result})
   assert.deepEqual(await send({groups:[{...group,kind:'resource'},groups[1]],signals}),refuse('unavailable'))
+})
+
+test('Prérequis • un dossier suggéré reste conditionnel et exige deux indices indépendants',async()=>{
+  const result=[{...row,reason:'dependency'}]
+  const value={groups:[group],signals:['merge','scripts','dependency']}
+  const {send}=fake(async(_,params)=>{
+    const schema=params.response_format.json_schema.properties.plan
+    assert.ok(schema.items.properties.reason.enum.includes('dependency'))
+    assert.ok(!schema.items.properties.reason.enum.includes('guide'))
+    return {response:{plan:result}}
+  })
+  assert.deepEqual(await send(value),{...expected,plan:result})
+  const attempts=[
+    {...value,signals:['dependency']},
+    {...value,groups:[{...group,kind:'resource'}]},
+    {...value,groups:[{...group,structure:'plugins'}]},
+    ...['remove','clean','intermediate','conflict','reset','installer','breaking'].map(s=>(
+      {...value,signals:[...value.signals,s]}))
+  ]
+  for(const payload of attempts){
+    const invalid=fake(async()=>({response:{plan:result}}))
+    assert.deepEqual(await invalid.send(payload),refuse('unavailable'))
+  }
+})
+
+test('Ambiguïté • une destination incertaine disparaît de la réponse et du cache',async()=>{
+  const {db,send}=fake(async()=>({response:{plan:[{...row,reason:'ambiguity'},plan[1]]}}))
+  const expectedPlan=[{id:0,target:'manual',reason:'ambiguity'},plan[1]]
+  assert.deepEqual(await send(),{...expected,plan:expectedPlan})
+  assert.deepEqual(db.advisor73.cache[0].plan,expectedPlan)
+  const invalid=fake(async()=>({response:{plan:[{...row,target:'unlisted',reason:'ambiguity'},plan[1]]}}))
+  assert.deepEqual(await invalid.send(),refuse('unavailable'))
 })

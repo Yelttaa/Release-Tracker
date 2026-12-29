@@ -608,6 +608,74 @@ test('Mode intelligent • projets distincts, même publication et nom exact, ja
   assert.deepEqual(smartSelection(t.r,p).map(a=>a.file),['nuage.zip'])
   assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
 })
+
+const trio=()=>packed('Ate-v2-alternative.zip','Ate.dll','Atelier-2.zip')
+const verifiedBundle=()=>({release:'gh-2',primary:202,other:200,duplicate:201,sizes:[256,256,256]})
+test('Plateforme • un trio ne vaut pas preuve, seule l’étude du PC authentifié débloque la commande',()=>{
+  const t=make()
+  enable(t)
+  t.merge([trio(),release(1)])
+  const reply={target:t.r.id,repoType:'mod',tag:'v2',windows73:verifiedBundle()}
+  assert.deepEqual(smartSelection(t.r,t.r.releases[0]),[])
+  assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
+  assert.throws(()=>t.mobile('classify73',reply))
+  assert.throws(()=>t.call('pc',{op:'classify73',...reply}))
+  assert.equal(smart(t).command,null)
+  t.pc('classify73',{target:t.r.id,repoType:'mod',tag:'v2'})
+  assert.equal(smart(t).command,null)
+  t.pc('classify73',reply)
+  assert.deepEqual(t.pc('desktop').repos[0].smartAsset,{file:'Atelier-2.zip',tag:'v2',asset:202})
+  const command=smart(t).command
+  assert.equal(command.asset,202)
+  assert.equal(command.install72.smartInstall,true)
+  t.pc('classify73',reply)
+  assert.equal(smart(t).command.id,command.id)
+  assert.equal(t.s.commands.length,1)
+  assert.equal(t.s.notices.filter(n=>n.type==='installation').length,0)
+  const updated=trio()
+  updated.assets[0].digest='sha256:'+'1'.repeat(64)
+  t.merge([updated,release(1)])
+  assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
+  assert.equal(smart(t).command,null)
+})
+test('Plateforme • aucun choix par défaut si la variante, le tag ou la DLL sont incertains',()=>{
+  const t=make()
+  enable(t)
+  t.merge([trio(),release(1)])
+  const send=windows73=>t.pc('classify73',{target:t.r.id,repoType:'mod',tag:'v2',windows73})
+  for(const field of [{primary:201},{other:202},{duplicate:200},{release:'gh-1'},{sizes:[256,257,256]},
+    {sizes:['256',256,256]},{sizes:[256,256]},{extra:'no'},{primary:'202'}]){
+    assert.throws(()=>send({...verifiedBundle(),...field}))
+    assert.equal(smart(t).command,null)
+  }
+  send(null)
+  assert.equal(smart(t).command,null)
+  assert.equal(t.r.smartIssue.reason,'assets')
+  assert.equal(t.s.notices.filter(n=>n.type==='installation').length,1)
+  for(const names of [['Ate-v3-alternative.zip','Ate.dll','Atelier-2.zip'],
+      ['Ate-v2-alternative.zip','Other.dll','Atelier-2.zip'],
+      ['Ate-v2-alternative.zip','Ate.dll','Autre-2.zip'],
+      ['Ate-v2-alternative.zip','Ate.dll','Atelier-2.zip','Autre.zip']]){
+    t.merge([packed(...names),release(1)])
+    assert.throws(()=>send(verifiedBundle()))
+    assert.equal(t.pc('desktop').repos[0].smartAsset,undefined)
+    assert.equal(smart(t).command,null)
+  }
+})
+test('Plateforme • pas de réactivation historique ni de perte d’un choix explicite',()=>{
+  const t=make()
+  t.merge([trio(),release(1)])
+  const send=()=>t.pc('classify73',{target:t.r.id,repoType:'mod',tag:'v2',windows73:verifiedBundle()})
+  assert.throws(send)
+  enable(t)
+  send()
+  assert.equal(t.pc('desktop').repos[0].smartAsset.asset,202)
+  assert.equal(smart(t).command,null)
+  t.mobile('asset-policy',{tag:'v2',items:trio().assets.map(a=>({file:a.name,role:a.id===201?'primary':'variant'}))})
+  assert.throws(send)
+  assert.deepEqual(smartSelection(t.r,t.r.releases[0]).map(a=>a.file),['Ate.dll'])
+  assert.equal(smart(t).command,null)
+})
 test('Mode intelligent • les archives de développement ne sont ni installées ni confondues avec un complément',()=>{
   for(const [main,extra] of [['A-1.0.zip','A-1.0-source.zip'],['A-v8.zip','A-v8-build-assets.zip'],
                             ['A-1.0.zip','A-1.0-sources.7z'],['A-1.0.zip','A-1.0-src.zip']]){
