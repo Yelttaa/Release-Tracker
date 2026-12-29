@@ -1,5 +1,6 @@
 import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
 import {declareExtraction,repoTypes,typeOf} from './public/install72.js'
+import {preview} from './public/versions.js'
 // États partagés entre le relais et la démonstration. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
 export const id=()=>randomUUID()
@@ -139,7 +140,7 @@ export function digest(s,now){
     s.digestDay=day
     const active=s.repos.filter(r=>r.active&&!r.mute&&(!s.prefs.digestStars||r.star))
     const recent=active.flatMap(r=>r.releases.filter(p=>!p.withdrawn&&!p.dismissed&&p.tag!==r.ignore&&
-      (r.followBeta!==false||!p.beta)&&p.detected>now-dayMs))
+      (r.followBeta!==false||!preview(p))&&p.detected>now-dayMs))
     if(recent.length||s.prefs.digestEmpty){
       const summary=recent.length+' publication(s) en 24 h · '+recent.filter(p=>!p.read).length+' non lue(s)'
       alert(s,null,summary,now,'digest')

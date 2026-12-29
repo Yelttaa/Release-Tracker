@@ -27,6 +27,7 @@ class Cleanup(unittest.TestCase):
         self.client=SimpleNamespace(agent=self.agent,load=lambda:self.snap)
         self.s=SimpleNamespace(client=self.client,home=self.agent.root/"installs72",data={"root":str(self.home/"jeu")},local={"r":{}},
                                demo=False,lock=self.agent.lock)
+        self.s.manager=lambda loc,recover:SimpleNamespace(verify=lambda repo:{"verified":True})
         self.bin=self.home/"corbeille-de-test"
         def move(path):
             self.assertEqual(path.parent.resolve(),(self.agent.root/"files").resolve())
@@ -118,6 +119,65 @@ class Cleanup(unittest.TestCase):
         (folder/"personnel.txt").rename(self.home/"conserve")
         (folder/"test.asi").write_bytes(b"xyz")
         self.assertFalse(self.run_sweep())
+        self.trash.assert_not_called()
+
+    def test_file_added_during_reservation_is_preserved(self):
+        job,folder=self.create()
+        original=clean.mark
+        added=folder/"personnel.txt"
+        def reserve(agent,jobs,stage):
+            original(agent,jobs,stage)
+            if stage=="pending":added.write_text("nouveau")
+        with patch.object(clean,"mark",side_effect=reserve):
+            self.assertFalse(self.run_sweep())
+        self.assertEqual(added.read_text(),"nouveau")
+        self.assertFalse(job.get("recycling72"))
+        self.trash.assert_not_called()
+
+    def test_installation_rechecked_before_trash_without_recovery(self):
+        import modengine72
+        job,folder=self.create()
+        root=Path(self.s.data["root"])
+        root.mkdir()
+        manager=modengine72.Manager(root,self.s.home/"sauvegardes",game_open=lambda:False)
+        def readonly(loc,*,recover):
+            self.assertFalse(recover)
+            return manager
+        self.s.manager=readonly
+        self.assertFalse(self.run_sweep())
+        plan=manager.plan(self.row["repo"],"v1",folder/"test.asi",[dict(source="test.asi",destination="bin/plugins")])
+        manager.install(plan,approved=plan["signature"])
+        target=root/"bin/plugins/test.asi"
+        target.write_bytes(b"mod")
+        self.assertFalse(self.run_sweep())
+        self.assertEqual(target.read_bytes(),b"mod")
+        self.assertTrue(folder.is_dir())
+        self.trash.assert_not_called()
+        target.write_bytes(b"abc")
+        original=clean.mark
+        def reserve(agent,jobs,stage):
+            original(agent,jobs,stage)
+            if stage=="pending":target.write_bytes(b"mod")
+        with patch.object(clean,"mark",side_effect=reserve):
+            self.assertFalse(self.run_sweep())
+        self.trash.assert_not_called()
+        self.assertFalse(job.get("recycling72"))
+        self.assertEqual(target.read_bytes(),b"mod")
+        target.write_bytes(b"abc")
+        self.assertEqual(self.run_sweep(),1)
+
+    def test_new_transfer_during_final_check_protects_folder(self):
+        job,folder=self.create()
+        original=clean.intact
+        def enqueue(agent,base,group):
+            ok=original(agent,base,group)
+            other=dict(job,id=str(uuid.uuid4()),state="queued",recycling72=False)
+            agent.jobs[other["id"]]=other
+            return ok
+        with patch.object(clean,"intact",side_effect=enqueue):
+            self.assertFalse(self.run_sweep())
+        self.assertTrue(folder.is_dir())
+        self.assertFalse(job.get("recycling72"))
         self.trash.assert_not_called()
 
     def test_replaced_directory_same_bytes(self):

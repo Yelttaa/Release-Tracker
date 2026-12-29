@@ -1,5 +1,6 @@
 // Libellés de l’écran verrouillé. Aucun chemin, URL, jeton ou corps brut.
 import {find} from './domain.mjs'
+import {preview} from './public/versions.js'
 import {installLabels,methods,reasons} from './public/install72.js'
 
 const safe=(v,n)=>typeof v==='string'&&v.length<=n&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|https?:|github_pat_|gh[pousr]_|Bearer |ntfy\.|[\w.+-]+@[\w.-]+/i.test(v)?v.trim():''
@@ -64,7 +65,7 @@ export function presentation(s,n){
       lines.push(type==='zip'&&ext?'Fichier '+ext+' disponible sur ton PC.':'Disponible sur ton PC.')
     }
   }else if(p){
-    const status=p.beta?'🟣 Préversion':'🟢 Version stable'
+    const status=preview(p)?'🟣 Préversion':'🟢 Version stable'
     const tags=before?before+' → '+tag:tag
     if(type==='reminder')title='⏰ '+(name||'Rappel')
     if(compact)lines.push(status+' · '+tag)

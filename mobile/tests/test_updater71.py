@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import updater71 as u
+sys.path.insert(0,str(u.windows.HERE/"tools"))
+from transition72 import stage
 
 
 class Update(unittest.TestCase):
@@ -119,3 +121,50 @@ class Update(unittest.TestCase):
         self.assertIsNone(u.select(self.root))
         self.info["files"]["../extra.py"]="a"*64
         with self.assertRaises(ValueError):u.prepare(self.root,self.fake)
+
+    def test_only_the_known_legacy_manifest_can_be_a_local_fallback(self):
+        old=json.loads((u.windows.HERE/"release71.json").read_bytes())
+        payload=json.dumps(sorted(old["files"].items()),separators=(",",":")).encode()
+        self.assertEqual(u.digest(payload),u.LEGACY_715)
+        with self.assertRaises(ValueError):u.validate(old)
+        with self.assertRaises(ValueError):u.package(self.root,old)
+        old["files"]["mobile/windows.py"]="0"*64
+        with self.assertRaises(ValueError):u.package(self.root,old,fallback=True)
+
+    def test_transition_signed_staging_failure_restores_legacy(self):
+        previous=self.root/"old"
+        previous.mkdir()
+        dest=self.root/"next"
+        former={"build":70105,"files":{}}
+        src=previous/"build-70105"
+        for path in u.LEGACY_FILES:
+            target=src/path
+            target.parent.mkdir(parents=True,exist_ok=True)
+            data=b"ancienne version de test"
+            target.write_bytes(data)
+            former["files"][path]=u.digest(data)
+        pin=u.digest(json.dumps(sorted(former["files"].items()),separators=(",",":")).encode())
+        u.save(previous,{"active":former})
+        unchanged=(previous/"update.dpapi").read_bytes()
+        self.candidate(u.VERSION+1,u.VERSION)
+        with patch.object(u,"LEGACY_715",pin),patch.object(u.runtime65,"run",return_value=True):
+            self.entry["commit"]["verification"]["verified"]=False
+            with self.assertRaises(ValueError):stage(previous,dest,self.fake)
+            self.assertFalse(dest.exists())
+            self.entry["commit"]["verification"]["verified"]=True
+            stage(previous,dest,self.fake)
+            with self.assertRaises(ValueError):stage(previous,dest,self.fake)
+            home=dest/"application/mobile/.local/updates71"
+            self.assertFalse((home.parent/"pc").exists())
+            self.assertEqual(u.read_config(home)["pending"],self.info)
+            launches=[]
+            def start(folder):
+                launches.append(folder.name)
+                if folder.name!="build-70105":raise OSError()
+            self.assertTrue(u.supervise(home,start))
+            self.assertEqual(launches,["build-"+str(u.VERSION),"build-70105"])
+            self.assertEqual(u.read_config(home)["blocked"],u.VERSION)
+            self.assertEqual(u.select(home),home/"build-70105")
+            self.assertEqual((previous/"update.dpapi").read_bytes(),unchanged)
+            (home/"build-70105/mobile/windows.py").write_bytes(b"modification")
+            with self.assertRaises(ValueError):u.select(home)

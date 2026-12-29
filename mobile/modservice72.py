@@ -38,6 +38,14 @@ def options(snapshot, row):
             **(row.get("install72") or {})}
 
 
+def installation_releases(row):
+    # Les notes affichées peuvent être traduites pendant la lecture du guide.
+    # Ni leur texte ni l'état de lecture ne servent à autoriser une copie.
+    # Tout champ inconnu, y compris un futur critère d'autorisation, reste comparé.
+    display={"read","notes","aiState","aiKind","aiRevision","aiStatus","aiAfter","aiPosition"}
+    return [{k:v for k,v in p.items() if k not in display} for p in row["releases"]]
+
+
 def public(record):
     # Liste positive, sans guide, chemin, contenu de fichier ou chaîne d'erreur.
     data = {k:record[k] for k in ("state","tag","method","approvedMethod","confidence",
@@ -148,7 +156,7 @@ class Service(local72.LocalActions):
             for field in ("approval","deferred","last","result","inventory","identity","temporary72"):loc.pop(field,None)
         self.save()
 
-    def manager(self,loc,rules=None):
+    def manager(self,loc,rules=None,*,recover=True):
         require(self.data.get("root"),"root")
         allowed = set(guide.DEST.values())
         # Autorisations établies par l'éditeur Windows uniquement. Les anciennes
@@ -160,14 +168,14 @@ class Service(local72.LocalActions):
         game=self.data.get("game")
         check=(lambda:False) if self.demo else (lambda:engine.game_running(root,Path(game) if game else None))
         manager=engine.Manager(root,self.home/"backups",allowed=allowed,keep=self.keep,game_open=check)
-        if manager.recover():self.views.clear()
+        if recover and manager.recover():self.views.clear()
         return manager
 
     def trusted(self,row):
         require(row.get("active") and row.get("approved") is not False and not row.get("downloadOnly"))
         if not self.demo:require(row["repo"].lower() in self.client.agent.approved)
 
-    def source(self,row,tag):
+    def source(self,row,tag,*,selected=None):
         if self.demo:return demo_files(self,row)
         release=next((p for p in row["releases"] if p["tag"]==tag and not any(p.get(k) for k in ("withdrawn","missing","labOnly"))),None)
         require(release,"unavailable")
@@ -175,6 +183,7 @@ class Service(local72.LocalActions):
         jobs=local72.chosen_jobs(agent,row,release)
         if not jobs:return None,None,None
         src,proof=local72.bundle(self,row,jobs)
+        if selected is not None:selected.extend(jobs)
         return src,proof,None
 
     def describe(self,row,opts,*,refresh=False,rules=None):
@@ -183,7 +192,10 @@ class Service(local72.LocalActions):
         loc=self.local.setdefault(rid,{})
         tag=row.get("downloaded") or (row.get("summary") or {}).get("tag") or row.get("tag")
         require(tag and guide.TAGS.fullmatch(tag),"unavailable")
-        src,proof,doc=self.source(row,tag)
+        # Lier le comparatif et le futur reçu aux transferts réellement lus.
+        # Un nouveau téléchargement peut se terminer pendant la lecture du guide.
+        jobs=[]
+        src,proof,doc=self.source(row,tag,selected=jobs)
         name=row["repo"].lower()
         def load(version):
             require(guide.TAGS.fullmatch(version),"unavailable")
@@ -196,7 +208,6 @@ class Service(local72.LocalActions):
         if doc is None:doc=load(tag)
         release=next((p for p in row["releases"] if p["tag"]==tag),{})
         selection=local72.selection(row,release) if release else None
-        jobs=[] if self.demo or not release else local72.chosen_jobs(self.client.agent,row,release)
         if src and not self.demo and doc.get("complete") and "published" in doc:
             published=doc["published"]
             matches=[j["command"] for j in jobs]
@@ -471,6 +482,16 @@ class Service(local72.LocalActions):
             require(view["approved"] and not view.get("ignored") and view.get("complete",True))
             if automatic:
                 require(opts.get("autoInstall") is True and opts.get("autoDownload") is True)
+                if params.get("deferred"):
+                    require(params["deferred"]==plan["proof"] and params.get("signature")==signature
+                            and params.get("comparison")==view["comparison"],"changed")
+                # Une copie demandée manuellement ou initialement destinée au
+                # téléchargement seul ne reçoit pas une autorisation rétroactive.
+                selected=local72.chosen_jobs(self.client.agent,row,release)
+                require(selected and [j["id"] for j in selected]==view["sourceJobs"],"changed")
+                require(all(j["command"].get("auto72") is True and
+                            (j["command"].get("install72") or {}).get("autoInstall") is True
+                            for j in selected),"manual")
                 eligible=[p for p in row["releases"] if not any(p.get(k) for k in ("withdrawn","missing","labOnly"))
                           and (not p.get("prerelease",p.get("beta")) or opts.get("allowBeta"))]
                 require(eligible and max(eligible,key=lambda p:p.get("at") or 0)["id"]==release["id"],"unavailable")
@@ -503,7 +524,8 @@ class Service(local72.LocalActions):
             require(latest and latest["active"] and latest.get("downloaded")==view["tag"],"unavailable")
             require(latest.get("repoType")=="mod" and latest.get("assetPolicy")==row.get("assetPolicy"),"changed")
             require(not cleanup72.excluded(self,latest) and latest.get("ignore")!=view["tag"],"changed")
-            require(options(fresh,latest)==opts and latest.get("releases")==row.get("releases"),"changed")
+            require(latest.get("repo")==row["repo"] and options(fresh,latest)==opts
+                    and installation_releases(latest)==installation_releases(row),"changed")
             if request:require(any(c["id"]==request and c["target"]==rid and c.get("method")==view["method"]
                                    for c in fresh.get("installRequests",[])))
             self.trusted(latest)
@@ -654,6 +676,15 @@ class Service(local72.LocalActions):
                         snapshot.get("prefs",{}).get("install72") or self.local[row["id"]].get("approval")):
                     try:
                         auto=bool(cmd.get("auto72") and options(snapshot,row).get("autoInstall"))
+                        # Chaque fin de transfert éveille la revue. Attendre la
+                        # dernière pièce avant de réévaluer la règle approuvée.
+                        release=next((p for p in row["releases"] if p["id"]==cmd["release"]
+                                      and p["tag"]==cmd["tag"] and not p.get("withdrawn")),None)
+                        policy=local72.selection(row,release) if release else None
+                        if (policy and policy["ready"] and not policy["changed"] and
+                                len(policy["selected"])>1 and not local72.chosen_jobs(agent,row,release)):
+                            self.seen.append(jid)
+                            continue
                         self.process(snapshot,row,"install" if auto else "analyze",automatic=auto)
                     except (ValueError,OSError) as exc:self.failure(row,exc)
                 elif jid in agent.dirty:

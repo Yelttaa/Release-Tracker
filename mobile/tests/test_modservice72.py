@@ -68,7 +68,8 @@ class Service(unittest.TestCase):
         self.row["releases"].insert(0,p)
         self.row.update(tag=tag,downloaded=tag)
         name="module.asi" if tree is None else "module.zip"
-        cmd=dict(repo=self.row["repo"],tag=tag,release=p["id"],file=name,asset=num,total=len(tag),auto72=auto)
+        cmd=dict(repo=self.row["repo"],tag=tag,release=p["id"],file=name,asset=num,total=len(tag),auto72=auto,
+                 install72={"autoInstall":auto})
         job=dict(id=jid,command=cmd,state="done",verified=True,extracted=bool(tree),completedAt=num)
         folder=self.agent.folder(job)
         folder.mkdir(parents=True)
@@ -118,11 +119,37 @@ class Service(unittest.TestCase):
         self.install()
         self.row["install72"]=dict(autoDownload=True,autoInstall=True)
         self.version(2,auto=True)
-        self.service.review()
-        self.assertEqual(self.file.read_text(),"v2")
+        def unexpected(row,exc,*args):
+            raise exc
+        with patch.object(self.service,"failure",side_effect=unexpected):
+            self.service.review()
+        self.assertEqual(self.file.read_text(),"v2",self.api.sent[-1]["value"])
         self.assertEqual(self.action("view","demo")["backups"],1)
         self.service.review()
         self.assertEqual(self.action("view","demo")["backups"],1)
+
+    def test_translation_during_review_does_not_cancel_approved_update(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        def translate(*args):
+            self.row["releases"][0].update(read=True,aiStatus="ready",aiState="ready",notes="Correction")
+            return self.doc.return_value
+        self.doc.side_effect=translate
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v2",self.api.sent[-1]["value"])
+
+    def test_asset_change_during_translation_blocks_approved_update(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        def change(*args):
+            self.row["releases"][0].update(aiStatus="ready",archives=[dict(file="module.asi",asset=999)])
+            return self.doc.return_value
+        self.doc.side_effect=change
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v1")
+        self.assertEqual(self.api.sent[-1]["value"]["reason"],"changed")
 
     def test_auto_install_needs_an_installed_component_even_after_approval(self):
         self.approve()
@@ -132,6 +159,58 @@ class Service(unittest.TestCase):
         self.assertFalse(self.file.exists())
         self.assertEqual(self.api.sent[-1]["value"]["state"],"manual")
         self.assertTrue(self.install()["verified"])
+
+    def test_auto_install_never_reuses_a_manual_second_download(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        first=list(self.agent.jobs.values())[-1]
+        second=deepcopy(first)
+        second.update(id=str(uuid.uuid4()),completedAt=first["completedAt"]+1)
+        second["command"].update(auto72=False,repeat=True)
+        folder=self.agent.folder(second)
+        folder.mkdir(parents=True)
+        (folder/"module.asi").write_text("vX")
+        second["fileHash"]=self.agent.file_hash(folder/"module.asi")
+        self.agent.jobs[second["id"]]=second
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v1")
+        self.assertEqual(self.action("view","demo")["backups"],0)
+
+    def test_no_retroactive_installation_for_download_only_command(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        list(self.agent.jobs.values())[-1]["command"]["install72"]["autoInstall"]=False
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v1")
+        self.assertEqual(self.api.sent[-1]["value"]["state"],"manual")
+
+    def test_incomplete_group_keeps_approval_until_last_transfer(self):
+        self.install()
+        approval=deepcopy(self.service.local["demo"]["approval"])
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        self.row["releases"][0]["archives"]=[dict(file="module.asi",asset=2),dict(file="second.dll",asset=3)]
+        self.row["assetPolicy"]=dict(tag="v2",items=[dict(file="module.asi",role="primary"),
+                                                   dict(file="second.dll",role="required")])
+        self.service.review()
+        self.assertEqual(self.service.local["demo"]["approval"],approval)
+        self.assertEqual(self.file.read_text(),"v1")
+
+    def test_auto_install_deferred_cannot_change_payload(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        folder=self.version(2,auto=True)
+        self.game.return_value=True
+        self.service.review()
+        self.assertIn("deferred",self.service.local["demo"])
+        dest=folder/"module.asi"
+        dest.write_text("vX")
+        list(self.agent.jobs.values())[-1]["fileHash"]=self.agent.file_hash(dest)
+        self.game.return_value=False
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v1")
 
     def test_existing_unmanaged_copy_blocks_automatic_replacement(self):
         self.install()

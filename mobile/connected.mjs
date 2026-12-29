@@ -169,7 +169,7 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   if(prior){
     const old=prior.p
     const changed=old.fingerprint&&old.fingerprint!==p.fingerprint
-    const message=old.withdrawn?'Publication rétablie':old.beta&&!p.beta?'Version devenue stable':
+    const message=old.withdrawn?'Publication rétablie':preview(old)&&!preview(p)?'Version devenue stable':
       old.tag!==tag?'Version renommée':changed?'Fichiers mis à jour':''
     const revision=old.tag!==p.tag||(old.detail?old.detail!==hash(p.original):old.original!==p.original)
     if(!p.archives)delete old.archives
@@ -598,7 +598,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       need(devices.length===1,'Un seul appareil abonné est nécessaire',409)
       const dev=devices[0]
       const entry=find(s,b.release)
-      need(entry&&entry.r.approved&&entry.p.file&&!entry.p.beta&&!entry.p.dismissed,'Publication stable indisponible',409)
+      need(entry&&entry.r.approved&&entry.p.file&&!preview(entry.p)&&!entry.p.dismissed,'Publication stable indisponible',409)
       need(!dev.testAt||now-dev.testAt>=60000,'Test récent',429)
       need(s.prefs.alerts,'Notifications désactivées')
       dev.testAt=now

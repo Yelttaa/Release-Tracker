@@ -214,6 +214,17 @@ def intact(agent,folder,group):
             and all(j.get("fileHash") and agent.valid_file(j) for j in group))
 
 
+def still_installed(service,snapshot,job):
+    """Un reçu ancien ne prouve pas que le module est encore présent au terme du délai."""
+    repo=job["command"]["repo"]
+    row=next((r for r in snapshot["repos"] if r["repo"].lower()==repo),None)
+    if not row:return False
+    # Un inventaire en attente de reprise bloque le nettoyage. Ne jamais
+    # déclencher une restauration (donc une écriture dans le jeu) depuis ici.
+    manager=service.manager(service.local[row["id"]],recover=False)
+    return manager.verify(repo)["verified"]
+
+
 def mark(agent,jobs,stage):
     # Un arrêt après le déplacement ne doit jamais provoquer de seconde
     # suppression. Les dossiers dont le résultat est incertain restent gelés.
@@ -252,7 +263,6 @@ def sweep(service,snapshot,now=None):
             hours=job_hours(snapshot,group[0])
             if not all(deadline(j,hours) and deadline(j,hours)<=now for j in group):continue
             if protected(service,folder,group,snapshot):continue
-            if not intact(agent,folder,group):continue
             with agent.lock:
                 if not agent.settings.get("cleanup48",True):break
                 if any(j.get("recycled") or j.get("recycling72") or agent.folder(j)!=folder for j in group):continue
@@ -262,6 +272,22 @@ def sweep(service,snapshot,now=None):
                 if not all(deadline(j,hours) and deadline(j,hours)<=now for j in group):continue
                 if identity(folder)!=group[0]["output72"]:continue
                 mark(agent,group,"pending")
+            # L'enregistrement de la réservation SQLite peut être lent. Vérifier
+            # les fichiers après celui-ci, sans bloquer les autres transferts.
+            try:valid=still_installed(service,snapshot,group[0]) and intact(agent,folder,group)
+            except (ValueError,OSError,IndexError,KeyError,TypeError,RuntimeError,sqlite3.Error):
+                valid=False
+            if not valid:
+                with agent.lock:mark(agent,group,"retry")
+                continue
+            with agent.lock:
+                if (not agent.settings.get("cleanup48",True) or protected(service,folder,group,snapshot)
+                        or any(agent.folder(j)!=folder for j in group)
+                        or any(j not in group and j.get("layout")==2 and not j.get("recycled")
+                               and agent.folder(j)==folder for j in agent.jobs.values())
+                        or identity(folder)!=group[0]["output72"]):
+                    mark(agent,group,"retry")
+                    continue
                 if trash(az.safe_path(folder)) and not folder.exists():
                     mark(agent,group,"done")
                     moved+=1

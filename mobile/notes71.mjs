@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {find,need} from './domain.mjs'
+import {preview} from './public/versions.js'
 import {translateBatch,kindFor,displayFrench} from './french71.mjs'
 
 const hash=t=>createHash('sha256').update(t).digest('hex')
@@ -14,6 +15,9 @@ const options=(s,r)=>({...defaults,...s.translationPrefs,...r.translationPrefs,.
 const prefix=p=>'rt72:'+p.detail+':'+p.tag.toLowerCase()+':'
 const keyOf=(p,kind,detail)=>prefix(p)+kind+(kind==='summary'?':'+detail:'')
 const legacyKey=p=>'fr5:'+p.detail+':'+p.tag.toLowerCase()
+// Les fiches entièrement traduites par la 7.1 n'avaient pas encore de mode.
+// Les marquer « original » cacherait la traduction au lecteur Windows.
+const legacyFull=p=>!p.aiKey&&(!p.aiKind||p.aiKind==='full')&&p.aiStatus==='ready'&&!!p.detail
 export function storeNotes(sql,p){
   if(!p.original)return
   const key=hash(p.original)
@@ -33,8 +37,12 @@ export function readNotes(sql,p){
   const complete=k=>read('done:'+k)?.status==='ready'?
     (k===p.aiKey?current:translated(k)):undefined
   const notes=current||read(legacyKey(p))||read('fr:'+p.id+':'+p.detail)||p.notes
+  // Après le premier résumé, la traduction 7.1 reste une variante consultable.
+  // Une ancienne réponse partielle ne suffit pas à valider une intégrale.
+  const fullNotes=complete(full)||(legacyFull(p)?notes:
+    read('done:'+legacyKey(p))?.status==='ready'?read(legacyKey(p)):undefined)
   // Un résumé et sa traduction exhaustive sont des variantes distinctes du même original.
-  return {...p,original:raw,notes,fullNotes:complete(full),summaryNotes:complete(summary)}
+  return {...p,aiKind:legacyFull(p)?'full':p.aiKind,original:raw,notes,fullNotes,summaryNotes:complete(summary)}
 }
 export function meter(db,now){
   const day=Math.floor(now/dayMs)
@@ -73,7 +81,8 @@ export function translationView(db,now,configured=true){
     const state=working?'working':t&&(m.quota||t.quota&&t.due>now)?'quota':t?.tries?'retry':t?'queued':
       p.aiStatus==='failed'?'failed':ready?'ready':p.aiStatus==='partial'?'partial':'unavailable'
     if(r.active&&!p.withdrawn&&['failed','retry'].includes(state))errors++
-    return {...p,aiKind:t?.kind||p.aiKind||'original',aiState:disabled&&!ready?'unavailable':state,
+    // Même statut sur les deux appareils, sans modifier le drapeau brut de GitHub.
+    return {...p,beta:preview(p),aiKind:t?.kind||p.aiKind||(legacyFull(p)?'full':'original'),aiState:disabled&&!ready?'unavailable':state,
       aiAfter:!working&&t&&m.quota?tomorrow(m):!working&&t?.due>now?t.due:undefined,aiPosition:state==='queued'?current.position:undefined}
   })}))
   return {...db.s,repos,translationPrefs:{...defaults,...db.s.translationPrefs},
@@ -218,6 +227,15 @@ export function takeTranslation(sql,db,now,target){
       ready(p,status,preview,key,kind,opts.detail)
       remove()
       continue
+    }
+    if(kind==='full'&&row.manual!=='retry'&&p.translated){
+      const old=legacyKey(p),saved=lookup('done:'+old)
+      const meta=saved&&JSON.parse(saved)
+      if(meta?.status==='ready'&&lookup(old)){
+        ready(p,'ready',meta.preview,old,kind,opts.detail)
+        remove()
+        continue
+      }
     }
     const urgent=row.manual||row.first||fresh(p,now)
     const capped=m.reserved>=limit||m.neurons+maxBatch>neuronBudget||m.quota||

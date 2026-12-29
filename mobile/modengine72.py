@@ -934,7 +934,19 @@ class Manager:
                     os.link(_safe(tmp), self._target(rel))
                     _safe(tmp).unlink()
             else:
-                os.replace(_safe(tmp), self._target(rel))
+                # Un autre lecteur Windows peut retenir brièvement le fichier.
+                # Ne retenter que les conflits de partage et de verrouillage.
+                for delay in (0.03, 0.08, 0.16, None):
+                    try:
+                        os.replace(_safe(tmp), self._target(rel))
+                        break
+                    except OSError as exc:
+                        if delay is None or getattr(exc, "winerror", None) not in (32, 33):
+                            raise
+                        time.sleep(delay)
+                        self._closed()
+                        _check(_current(tmp) == after, "integrity", "Copie temporaire modifiée.")
+                        _check(_current(self._target(rel)) == before, "conflict", "Destination modifiée.")
         _check(_current(self._target(rel)) == after, "integrity", "Copie ou retrait non vérifiés.")
 
     def _undo(self, state):

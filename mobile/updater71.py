@@ -63,15 +63,27 @@ def save(home,state):
     save_private(home/"update.dpapi",state)
 
 
-def package(home,item):
-    validate(item)
+# Empreinte de la liste canonique (chemin, SHA-256) de la dernière 7.1.
+# Réservée au secours local. Le canal distant reste strictement en 7.2.
+LEGACY_715="5425ef22bf1903259a40f56b7e681a40be9fe3fa7ee52863509b53d42ecaab04"
+
+
+def package(home,item,*,fallback=False):
+    if fallback and item.get("build")==70105:
+        require(type(item["build"]) is int and set(item["files"])==set(LEGACY_FILES))
+        signed=json.dumps(sorted(item["files"].items()),separators=(",",":")).encode()
+        require(digest(signed)==LEGACY_715)
+        paths=LEGACY_FILES
+    else:
+        validate(item)
+        paths=FILES
     root=safe(home/("build-"+str(item["build"])))
     require(root.is_dir())
-    for name in FILES:
+    for name in paths:
         file=safe(root/name)
         require(file.is_file() and file.stat().st_size<=1000000 and digest(file.read_bytes())==item["files"][name])
     # Empêcher l'import d'un module local étranger au paquet.
-    expected={root/name for name in FILES}
+    expected={root/name for name in paths}
     require(set(root.rglob("*"))==expected|{root/"mobile",root/"mobile/public"})
     return root
 
@@ -84,7 +96,7 @@ def fetch(read,name,sha):
     return data
 
 
-def prepare(home,read=rt.read_url):
+def prepare(home,read=rt.read_url,*,transition=False):
     home=safe(home)
     home.mkdir(parents=True,exist_ok=True)
     state=read_config(home)
@@ -99,7 +111,12 @@ def prepare(home,read=rt.read_url):
     require(signer in (rt.repo.split("/")[0].casefold(),"web-flow"))
     item=json.loads(fetch(read,MANIFEST,sha))
     validate(item)
-    highest=max([VERSION,state.get("blocked",0)]+[v["build"] for v in (state.get("active"),state.get("pending")) if v])
+    if transition:
+        # L'outil de préparation installe la même révision que son lanceur
+        # neuf, après contrôle du commit distant et de la copie de secours.
+        require(set(state)=={"active"} and state["active"]["build"]==70105 and item["build"]==VERSION)
+        package(home,state["active"],fallback=True)
+    highest=max([0 if transition else VERSION,state.get("blocked",0)]+[v["build"] for v in (state.get("active"),state.get("pending")) if v])
     if item["build"]<=highest:return "Aucune version plus récente."
     dest=safe(home/("build-"+str(item["build"])))
     if not dest.exists():
@@ -154,7 +171,7 @@ def select(home):
         state["active"]=state.pop("pending")
         state["testing"]=True
         save(home,state)
-    if state.get("active"):return package(home,state["active"])
+    if state.get("active"):return package(home,state["active"],fallback=True)
 
 
 def healthy(home):

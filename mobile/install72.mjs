@@ -35,7 +35,9 @@ export function refreshProject(s,r,items=[]){
   const p=r.releases.find(p=>!p.withdrawn&&!p.labOnly)
   if(!r.repoTypeManual&&!r.repoTypeConflict){
     const raw=items.find(a=>'gh-'+a?.id===p?.id)
-    const type=inferType(p,raw?.assets||[])
+    // Pour une publication déjà connue, le corps est conservé dans SQLite.
+    // Consulter la réponse fraîche sans réinsérer le texte dans le profil.
+    const type=inferType(p&&typeof raw?.body==='string'?{...p,original:raw.body}:p,raw?.assets||[])
     if(type==='extension'||r.repoType==='extension')r.browserExtension72=true
     if(!r.repoType||r.repoType==='unknown')r.repoType=type
     else if(type!=='unknown'&&type!==r.repoType){

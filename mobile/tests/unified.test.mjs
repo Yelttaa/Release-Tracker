@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID,randomBytes} from 'node:crypto'
-import {initial,hash,route,advance} from '../connected.mjs'
+import {initial,hash,route,advance,mergeFeed} from '../connected.mjs'
+import {digest} from '../domain.mjs'
+import {presentation} from '../notifications71.mjs'
 import {counts,versions,compare} from '../public/versions.js'
 import {enqueue,replay} from '../public/outbox.js'
 
@@ -33,6 +35,37 @@ test('Comparaison numérique, versions stables, préversions et tags non compara
   assert.equal(versions(r).update,true)
   r.ignore='v2.0-beta.1'
   assert.equal(versions(r).update,false)
+})
+test('Préversion signalée par le tag seul, cohérente sur les deux appareils, dans le push et le récapitulatif',()=>{
+  const t=devices(),s=t.db.s,r=s.repos[0],now=Date.now()+1000
+  const item={id:8,tag_name:'v3.0.0-beta.1',prerelease:false,body:'Essai',published_at:new Date(now).toISOString(),
+    assets:[{id:11,name:'demo.zip',size:128}]}
+  r.followBeta=true
+  const refresh=()=>mergeFeed(s,r,Object.assign([item],{complete:false}),now)
+  refresh()
+  for(const view of [t.state(),t.pc('desktop')]){
+    const release=view.repos[0].releases.find(p=>p.id==='gh-8')
+    assert.equal(release.beta,true)
+  }
+  assert.equal(r.releases[0].beta,false)
+  assert.match(presentation(s,s.notices[0]).body,/Préversion/)
+  t.db.devices[0].subscription={}
+  assert.throws(()=>t.pc('test-push',{release:'gh-8'}),/Publication stable indisponible/)
+  Object.assign(s.prefs,{digest:true,digestAt:'00:00',digestEmpty:true})
+  r.followBeta=false
+  digest(s,now)
+  assert.match(s.notices[0].summary,/^0 publication/)
+  r.followBeta=true
+  const count=s.notices.length
+  item.prerelease=true
+  refresh()
+  item.prerelease=false
+  refresh()
+  assert.equal(s.notices.length,count)
+  item.tag_name='v3.0.0'
+  refresh()
+  assert.match(s.notices[0].text,/Version devenue stable/)
+  assert.match(presentation(s,s.notices[0]).body,/Version stable/)
 })
 test('Ajout mobile, retrait Windows, favoris, préférences, lecture et compteurs communs',()=>{
   const t=devices()

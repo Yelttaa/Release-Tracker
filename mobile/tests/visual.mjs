@@ -214,8 +214,10 @@ async function reload(){
     const cookie=await page.context().cookies()
     assert.ok(cookie.length)
     await page.evaluate(()=>caches.open('cache-independant'))
-    await writeFile(script,original)
-    await page.waitForTimeout(500)
+    // L'aperçu recharge le document quand le serveur a fini de valider le
+    // bundle. Attendre la navigation pour ne pas interroger un contexte détruit.
+    await page.waitForResponse(origin+'/live')
+    await Promise.all([page.waitForEvent('load'),writeFile(script,original)])
     await page.evaluate(async()=>{await (await navigator.serviceWorker.ready).update()})
     await page.waitForFunction(async()=>!(await caches.has('tracker-shell-previous')))
     assert.ok(await page.evaluate(()=>caches.has('cache-independant')))

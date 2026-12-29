@@ -56,6 +56,36 @@ class EngineTest(unittest.TestCase):
             fn(*args, **kw)
         self.assertEqual(caught.exception.code, code)
 
+    def simulate_sharing_lock(self, change=None):
+        self.write(self.src / "outil.asi", b"v1")
+        self.install()
+        self.write(self.src / "outil.asi", b"v2")
+        target = self.root / "bin/plugins/outil.asi"
+        original = os.replace
+        calls = []
+        def locked(src, dst):
+            if Path(dst) == target:
+                calls.append(True)
+                if len(calls) == 1:
+                    if change:
+                        change(target)
+                    exc = PermissionError("Lecture en cours")
+                    exc.winerror = 32
+                    raise exc
+            return original(src, dst)
+        with patch.object(engine.os, "replace", side_effect=locked):
+            if change:
+                self.blocked("conflict", self.install, "v2")
+            else:
+                self.assertTrue(self.install("v2")["verified"])
+        return len(calls), target.read_bytes()
+
+    def test_transient_sharing_lock_on_replace(self):
+        self.assertEqual(self.simulate_sharing_lock(), (2, b"v2"))
+
+    def test_no_retry_after_external_change(self):
+        self.assertEqual(self.simulate_sharing_lock(lambda p: p.write_bytes(b"personnel")), (1, b"personnel"))
+
     def test_file_proof_and_replay(self):
         item = self.write(self.src / "outil.asi", b"v1")
         good = hashlib.sha256(b"v1").hexdigest()

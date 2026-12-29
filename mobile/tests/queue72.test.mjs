@@ -630,8 +630,34 @@ test('Un résultat antérieur reste lisible sur le relais sans accès au modèle
   l.enqueue(p,true)
   assert.equal(l.take(),undefined)
   assert.deepEqual(l.read(p).notes,notes)
+  assert.deepEqual(l.read(p).fullNotes,notes)
+  assert.equal(l.read(p).aiKind,'full')
+  assert.equal(l.state(p,false).aiKind,'full')
   assert.equal(l.state(p,false).aiState,'ready')
   assert.equal(l.stats().calls,0)
+})
+
+test('Un résumé 7.2 garde l’intégrale 7.1 disponible sans nouvelle facturation',async t=>{
+  for(const status of ['ready','partial']){
+    const l=lab(t),p=l.publish(l.repo())
+    const notes=[['Nouveautés','Ajout d’un menu complet.']]
+    const key='fr5:'+p.detail+':'+p.tag.toLowerCase()
+    Object.assign(p,{translated:true,aiStatus:status,summaryRevision:5})
+    for(const [k,v] of [[key,notes],['done:'+key,{status}]])
+      l.sql.exec('INSERT INTO notes71(k,content) VALUES(?,?)',k,JSON.stringify(v))
+    l.request(p,'summary')
+    await l.run(l.take())
+    assert.equal(l.read(p).aiKind,'summary')
+    assert.deepEqual(l.read(p).fullNotes,status==='ready'?notes:undefined)
+    l.at(start+31000)
+    l.request(p,'full')
+    if(status==='ready'){
+      assert.equal(l.take(),undefined)
+      assert.deepEqual(l.read(p).notes,notes)
+      assert.equal(l.state(p).aiKind,'full')
+      assert.equal(l.stats().calls,1)
+    }else assert.equal(l.take()?.kind,'full')
+  }
 })
 
 test('La reprise après rechargement du relais ne redemande pas un passage déjà traduit',async t=>{

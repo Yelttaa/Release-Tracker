@@ -221,8 +221,10 @@ export class PrivateRelay extends DurableObject{
         db.s.next=Math.ceil(db.throttled/intervals)*intervals
         return
       }
-      // Relire les assets des publications connues une fois, même si les ETag n'ont pas changé.
-      if(!db.assets712){db.etags={};db.assets712=true}
+      // Nouvelle liste de formats et premiers indices de type. Un ETag de la
+      // 7.1.5 ne doit pas masquer les fichiers ajoutés à la liste en 7.2.
+      // En cas d'échec, la source reste sans ETag jusqu'à sa première réussite.
+      if(!db.assets72){db.etags={};db.assets712=true;db.assets72=true}
       db.scanning=now+120000
       db.s.monitor='Contrôle en cours'
       return db.s.repos.filter(r=>r.active).map(r=>({id:r.id,owner:r.owner,slug:r.slug,avatar:r.avatar,tag:db.etags?.[r.id]}))

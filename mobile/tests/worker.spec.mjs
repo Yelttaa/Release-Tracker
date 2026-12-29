@@ -366,6 +366,70 @@ test('Historique SQLite privé paginé sur deux appareils, ordre stable et doubl
   assert.equal((await call('action',sign({kind:'desktop-import-history'}),cookie)).status,403)
 })
 
+test('Migration 7.1.5 avec ETag, réindexation unique et conservation des notes et favoris',async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      if(!url.startsWith('https://api.github.com/'))return new Response(null,{status:404})
+      if(new Headers(options.headers).has('If-None-Match'))return new Response(null,{status:304})
+      const assets=['lua','luau','pak','txt'].map((ext,i)=>({name:'exemple.'+ext,id:800+i,size:512}))
+      return Response.json([{id:731,tag_name:'v2',published_at:'2025-03-01T10:00:00Z',
+        body:'New browser extension.',author:{id:123,login:'demo'},assets}],{headers:{etag:'"v2"'}})
+    }
+  `
+  // Restaurer la forme de la ligne 7.1.5, dont le corps est déjà hors profil
+  // et dont l’empreinte porte sur l’ensemble des fichiers de la publication.
+  const fixture=`
+    const originalUpdate=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      return originalUpdate.call(this,(db,now)=>{
+        const r=db.s.repos[0],p=r?.releases[0]
+        if(!this.seeded&&p?.detail&&db.assets712&&db.etags[r.id]){
+          this.seeded=true
+          delete db.assets72
+          delete r.repoType
+          delete r.browserExtension72
+          delete p.archives
+          Object.assign(p,{asset:null,file:null,size:0,translated:true,aiStatus:'ready',summaryRevision:5})
+          const k='fr5:'+p.detail+':v2'
+          this.sql.exec('INSERT INTO notes71(k,content) VALUES(?,?)',k,JSON.stringify([['Nouveautés','Nouvelle extension.']]))
+          this.sql.exec('INSERT INTO notes71(k,content) VALUES(?,?)','done:'+k,JSON.stringify({status:'ready'}))
+        }
+        return fn(db,now)
+      })
+    }
+  `
+  const {mf,pc,call}=await isolatedWorker(t,network,{},fixture)
+  await pc({op:'poll',sources:[{repo:'demo/atelier',star:true}]})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const worker=await mf.getWorker('relay')
+  const time=Math.floor(Date.now()/1800000)*1800000
+  for(let i=0;i<3;i++){
+    const run=await worker.scheduled({scheduledTime:new Date(time+i*1800000),cron:'*/30 * * * *'})
+    assert.equal(run.outcome,'ok')
+    const status=await (await pc({op:'status'})).json()
+    assert.equal(status.scanUsage.unchanged,i===2?1:0)
+    assert.equal(status.push,0)
+    for(const s of [await (await call('state',null,cookie)).json(),await (await pc({op:'desktop'})).json()]){
+      const r=s.repos[0],p=r.releases[0]
+      assert.equal(r.star,true)
+      assert.equal(p.aiKind,'full')
+      assert.equal(p.read,true)
+      assert.equal(s.notices.length,0)
+      assert.equal(s.commands.length,0)
+      if(!i){assert.equal(p.file,null);continue}
+      assert.equal(r.repoType,'extension')
+      assert.equal(r.browserExtension72,true)
+      assert.equal(p.archives.length,4)
+    }
+    const target='gh-731'
+    const note=await (await call('notes',{target},cookie)).json()
+    assert.deepEqual(note,await (await pc({op:'desktop-notes',target})).json())
+    assert.equal(note.original,'New browser extension.')
+    assert.equal(note.fullNotes[0][1],'Nouvelle extension.')
+  }
+})
+
 test('Vingt dépôts à cent publications et plusieurs ZIP, textes hors profil et second contrôle 304',async t=>{
   const network=`
     const fetch=async (url,options)=>{
