@@ -28,9 +28,10 @@ export function readNotes(sql,p){
   need(raw!==undefined,'Notes indisponibles',503)
   const read=k=>{const str=get(sql,k);return str&&JSON.parse(str)}
   const full=keyOf(p,'full'),summary=keyOf(p,'summary',p.aiDetail||'balanced')
-  const current=p.aiKey&&displayFrench(read(p.aiKey),raw)
+  const translated=k=>displayFrench(read(k),raw,k===summary?p:null)
+  const current=p.aiKey&&translated(p.aiKey)
   const complete=k=>read('done:'+k)?.status==='ready'?
-    (k===p.aiKey?current:displayFrench(read(k),raw)):undefined
+    (k===p.aiKey?current:translated(k)):undefined
   const notes=current||read(legacyKey(p))||read('fr:'+p.id+':'+p.detail)||p.notes
   // Un résumé et sa traduction exhaustive sont des variantes distinctes du même original.
   return {...p,original:raw,notes,fullNotes:complete(full),summaryNotes:complete(summary)}

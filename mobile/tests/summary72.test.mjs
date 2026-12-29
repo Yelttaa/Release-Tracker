@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {kindFor,sections,translateBatch} from '../french71.mjs'
+import {displayFrench,kindFor,sections,translateBatch} from '../french71.mjs'
 import {passages} from '../summary72.mjs'
 
 const tag='v3.0',opts={mode:'summary'}
@@ -345,6 +345,15 @@ test('Reprise après déconnexion et réutilisation interversion sans confondre 
   assert.equal(whole.kind,'full')
   assert.deepEqual(full.calls[0].entries,{s0:'Added a menu.'})
   assert.equal(whole.done,2)
+})
+
+test('Ne pas substituer une phrase privée, une occurrence ambiguë ou une ancienne version au résumé',()=>{
+  const raw='Prise en charge des profils.\nFixed a crash.\n'
+  const groups=[['🔧 Améliorations','Résumé commun.'],['🆕 Nouveautés','Autre contenu.']]
+  const input=raw+'Gestion des fenêtres.\nAjout des profils avec token=example.\n## v2.9\nAjout des langues.'
+  assert.deepEqual(displayFrench(groups,input,{tag,aiDetail:'balanced'}),groups)
+  const multiple=[['🔧 Améliorations','Premier passage.','Deuxième passage.']]
+  assert.deepEqual(displayFrench(multiple,raw,{tag}),multiple)
 })
 
 test('Un original déjà français reste gratuit en intégral et peut être résumé directement',async()=>{

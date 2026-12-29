@@ -82,8 +82,26 @@ function restore(value,masked,dict,summary=false,references=dict){
 
 // Glossaire à la lecture, également pour les réponses déjà en cache.
 // Limiter les corrections à la prose et aux notions présentes dans la source.
-export function displayFrench(groups,raw){
-  if(!Array.isArray(groups)||!/\b(?:frame pacing|frametime|heartbeat|cooldown)\b/i.test(raw))return groups
+export function displayFrench(groups,raw,summary){
+  if(!Array.isArray(groups))return groups
+  if(summary&&french.test(raw)&&english.test(raw)){
+    const pieces=passages(raw,summary.tag,'summary',summary.aiDetail)
+    if(isMixed(pieces)){
+      // Les anciennes réponses peuvent avoir reformulé du français. Restaurer
+      // uniquement une rubrique sans ambiguïté, jamais par position dans la liste.
+      const byLabel=new Map()
+      for(const piece of pieces){
+        const label=displayLabel(piece.category,'summary')
+        byLabel.set(label,byLabel.has(label)?null:piece)
+      }
+      groups=groups.map(group=>{
+        const source=byLabel.get(group?.[0])
+        return Array.isArray(group)&&group.length===2&&source&&shortFrench(source)?
+          [group[0],source.text]:group
+      })
+    }
+  }
+  if(!/\b(?:frame pacing|frametime|heartbeat|cooldown)\b/i.test(raw))return groups
   const rules=[
     [/\bframe pacing\b/i,/\b(?:pacing|cadence) (?:de|des) trames? plat(?:e)?s?\b/gi,'Régularité de l’affichage'],
     [/\bframetime spikes\b/i,/(?<!\p{L})éliminé les (pointes|pics) de temps de trame périodiques? (?=\d)/giu,'fin des $1 périodiques de temps de rendu de '],
@@ -365,10 +383,19 @@ function measure(reply,inputBytes){
 
 const readable=t=>/\p{L}{2}/u.test(t.replace(/QZX\d+XZQ/g,''))
 const alreadyFrench=t=>french.test(t)&&!/\b(the|your|you|and|will|with|without|fixed|added|improved|changed|delete|must|do not|install|copy|before|after|upgrade|replace|requires?)\b/i.test(t)
+const shortFrench=p=>!p.privateText&&!p.required&&p.count===1&&p.text.length<=116&&
+  alreadyFrench(p.text)&&!english.test(p.text)
+const isMixed=pieces=>pieces.some(shortFrench)&&
+  pieces.some(p=>!p.privateText&&english.test(p.text)&&!alreadyFrench(p.text))
 function prepare(pieces,kind,detail,memory){
   const byKey=new Map()
+  const bilingual=kind!=='full'&&isMixed(pieces)
   for(const piece of pieces){
     if(piece.privateText||piece.text.length>limit)continue
+    if(bilingual&&shortFrench(piece)){
+      piece.value=piece.text
+      continue
+    }
     let {masked,dict,refs}=protect(piece.text)
     if(!readable(masked)||(piece.required||kind==='full')&&alreadyFrench(piece.text)){
       piece.value=piece.text

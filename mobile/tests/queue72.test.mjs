@@ -85,6 +85,25 @@ test('Glossaire graphique sur le cache existant, sans réécriture du code ni no
   assert.equal(l.sql.exec('SELECT content FROM notes71 WHERE k=?',p.aiKey).toArray()[0].content,JSON.stringify(original))
 })
 
+test('Résumé bilingue, français conservé avant inférence et à la lecture des réponses antérieures',async t=>{
+  const l=lab(t),fr='Prise en charge des profils de démonstration.',en='Fixed a crash when opening the profile menu.'
+  const p=l.publish(l.repo(),fr+'\n'+en)
+  l.request(p,'summary')
+  const solution='Correction du plantage à l’ouverture du menu des profils.'
+  await l.run(l.take(),()=>({response:{s0:solution},usage}))
+  assert.deepEqual(l.calls,[{s0:en}])
+  const rows=l.read(p).summaryNotes
+  assert.equal(rows[0][1],fr)
+  assert.equal(rows[1][1],solution)
+  const prior=[[rows[0][0],'Reformulation erronée.'],rows[1]]
+  l.sql.exec('UPDATE notes71 SET content=? WHERE k=?',JSON.stringify(prior),p.aiKey)
+  assert.deepEqual(l.read(p).notes,rows)
+  assert.deepEqual(l.read(p).summaryNotes,rows)
+  assert.equal(l.read(p).original,fr+'\n'+en)
+  assert.equal(l.stats().calls,1)
+  assert.equal(l.sql.exec('SELECT content FROM notes71 WHERE k=?',p.aiKey).toArray()[0].content,JSON.stringify(prior))
+})
+
 test('Rang réel, priorité aux nouveautés, puis aux favoris et aux demandes explicites',async t=>{
   const l=lab(t),star=l.repo({star:true}),regular=l.repo()
   const archive=l.publish(star),old=l.publish(regular)
