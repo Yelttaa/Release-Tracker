@@ -8,7 +8,7 @@ from desktop65 import scroll,application
 import translation72
 
 
-TYPES={"unknown":"À préciser","mod":"Mod","windows":"Logiciel Windows","extension":"Extension de navigateur",
+TYPES={"unknown":"Non classé","mod":"Mod","windows":"Logiciel Windows","extension":"Extension de navigateur",
        "tools":"Scripts et outils","other":"Autre","watch":"Surveillance uniquement"}
 ROLES={"primary":"Fichier principal","required":"Complément obligatoire","optional":"Facultatif",
        "variant":"Autre variante","ignore":"Ignorer"}
@@ -216,7 +216,7 @@ class Suivi:
             cleanup.append(("Après "+str(raw["cleanupHours"])+" h",raw["cleanupHours"]))
         clean=add("cleanupHours","Nettoyage des dossiers temporaires",inherit+cleanup,
                   raw.get("cleanupHours",None if r else 0),raw.get("cleanupHours"))
-        helptext=text("La Corbeille Windows est utilisée uniquement si le nettoyage est autorisé sur le PC. Les dossiers permanents, extensions et fichiers modifiés sont protégés.",12,DIM,wrap=True)
+        helptext=text("Si le nettoyage est autorisé sur le PC, seuls les nouveaux dossiers temporaires vont à la Corbeille, même sans classement. Les extensions, dossiers personnalisés, modifiés ou utilisés sont protégés.",12,DIM,wrap=True)
         v.addWidget(helptext)
         v.addWidget(text("Le suivi indique la version comme installée après vérification d’un fichier direct ou extraction complète. Une archive seule ne change pas cette version. L’installation reste manuelle.",12,DIM,wrap=True))
         if r:
@@ -232,7 +232,8 @@ class Suivi:
             def state():
                 mode=kind.currentData()
                 for field,_,_ in fields.values():field.setEnabled(mode!="watch")
-                clean.setEnabled(mode=="mod" and not (r.get("browserExtension72") or r.get("repoTypeConflict")))
+                clean.setEnabled(mode in ("mod","unknown") and not (r.get("browserExtension72")
+                    or r.get("repoTypeConflict") or r.get("downloadOnly") or r.get("approved") is False))
                 common["zipOnly"][0].setEnabled(mode!="watch")
                 if publication:choice.setEnabled(mode!="watch")
                 if row:folder.setEnabled(mode!="watch" and not self.client.preview)

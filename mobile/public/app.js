@@ -42,10 +42,10 @@ async function flush(value){
   }
   return changed
 }
-async function change(row,field,next){
+async function change(row,field,next,passive=false){
   const patch={kind:'change',target:row.id||'global',value:{field,before:row[field]??null,next}}
   if(!offline&&!edits().length){
-    const ok=await act(patch.kind,patch.target,patch.value)
+    const ok=await act(patch.kind,patch.target,patch.value,passive)
     if(ok||!offline||!state)return ok
   }
   if(!state.demo&&!state.prefs.cache){message('Active le cache local pour modifier hors ligne');return false}
@@ -249,9 +249,7 @@ function render(animated=false){
   $('#splash').hidden=true
 }
 function hide(){
-  inflightNote=null
-  clearTimeout(noteTimer)
-  noteFailure=null
+  stopNotes()
   if(state&&item){
     const r=state.repos.find(r=>r.id===item||r.releases.some(p=>p.id===item))
     if(r&&!translationOptions(state,r).keepOriginal)latestNote=null
@@ -271,9 +269,12 @@ function modal(heading,body){
   readOnly()
 }
 function show(type,id=''){
+  if(popup==='detail'&&(type!=='detail'||id!==item))stopNotes()
   translationView=''
   popup=type;item=id
-  if(type==='detail')void loadNotes(id)
+  // Réouverture après un changement de préférences depuis l'autre appareil :
+  // conserver l'affichage en cache et revalider seulement la révision.
+  if(type==='detail')void loadNotes(id,false,true)
   const content=sheet(state,type,id,offline)
   if(content)modal(...content)
   if(['repoInfo','downloadSettings','translationSettings'].includes(type)&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
@@ -396,14 +397,13 @@ function apply(value){
   const json=JSON.stringify(value)
   if(json!==stamp||previous){
     stamp=json;state=value
-    if(popup==='detail'&&dlg.open)void loadNotes(item)
     if(value.demo||value.prefs.cache){
       localStorage.removeItem('rt-contact')
       // Le cache connecté est volontaire. Ne garder ni appareil, ni commande, ni identifiant de session.
       const {devices,commands,retention72,notices,vapid,...snapshot}=value
       snapshot.repos=snapshot.repos.map(r=>translationOptions(value,r).keepOriginal?r:
         {...r,releases:r.releases.map(p=>{
-          if(!p.original||stateOf(p)!=='ready')return p
+          if(!p.original)return p
           const {original,...kept}=p
           return {...kept,onlineOriginal:true}
         })})
@@ -413,6 +413,8 @@ function apply(value){
       localStorage.removeItem(cacheKey)
       localStorage.removeItem('rt-contact')
     }
+    // Réhydrater la fiche en mémoire seulement après avoir écrit le cache autorisé.
+    if(popup==='detail'&&dlg.open)void loadNotes(item)
     const n=value.notices[0]
     if(n&&lastNotice!==n.id){
       if(n.at>Date.now()-90000)notice(n)
@@ -424,8 +426,7 @@ function apply(value){
   }
 }
 function plan(){
-  const activeNote=state&&popup==='detail'&&['working','queued'].includes(stateOf(currentNote(item)||{}))
-  const moving=(['repoInfo','downloadSettings','translationSettings'].includes(popup)||activeNote)&&state?.prefs.sync||state?.pc&&(state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+  const moving=['repoInfo','downloadSettings','translationSettings'].includes(popup)&&state?.prefs.sync||state?.pc&&(state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
   nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
@@ -474,15 +475,18 @@ async function sync(force=false){
     return false
   }finally{synchronizing=false;plan();tick()}
 }
-async function act(kind,target,value){
+async function act(kind,target,value,passive=false){
   if(busy)return false
   if(offline){message('Hors connexion · Consultation uniquement');return false}
-  busy=true;sequence++
+  if(!passive){busy=true;sequence++}
   const control=kind==='check'?$('[data-action=check]'):null
   control?.classList.add('spinning')
   try{
     const res=await request('action',{kind,target,value,stamp:Date.now(),nonce:crypto.randomUUID()})
     if(res.exit){clear(false,true);return true}
+    // Marquer comme lu ne bloque ni la fermeture ni les commandes de la fiche.
+    // Une commande concurrente relit déjà le catalogue après sa validation.
+    if(passive&&busy)return true
     if(control)await new Promise(r=>setTimeout(r,370))
     if(!await sync(true))return false
     if(res.pin){
@@ -496,10 +500,18 @@ async function act(kind,target,value){
     if(!err.status){offline=true;render();plan()}
     message(err.status?err.message:'Connexion interrompue · Vérifie l’état avant de réessayer');return false
   }
-  finally{control?.classList.remove('spinning');busy=false}
+  finally{control?.classList.remove('spinning');if(!passive)busy=false}
 }
 let latestNote=null
-let inflightNote=null,noteTimer,noteFailure
+let inflightNote=null,noteTimer,noteFailure,pollTimer,pollCount=0
+const pollDelays=[900,1500,2200,3200,5000,8000,15000,30000]
+function stopNotes(){
+  inflightNote=null
+  clearTimeout(noteTimer)
+  clearTimeout(pollTimer)
+  pollTimer=noteFailure=null
+  pollCount=0
+}
 function currentNote(id){
   for(const r of state.repos){
     if(!r.active)continue
@@ -507,28 +519,60 @@ function currentNote(id){
     if(p)return p
   }
 }
-const noteKey=p=>[p.id,p.detail,p.aiStatus,p.aiState,p.aiKind,p.aiRevision||0].join(':')
-async function loadNotes(id,force=false){
+// Les changements de position et le passage en traitement n’invalident pas le corps.
+const noteKey=p=>[p.id,p.detail,p.aiRevision||0].join(':')
+function planNote(p){
+  if(!p||p.withdrawn||offline||document.hidden||!['queued','working'].includes(stateOf(p))||
+     p.aiAfter>Date.now()||pollCount>=pollDelays.length||noteFailure||popup!=='detail'||item!==p.id){
+    clearTimeout(pollTimer)
+    pollTimer=null
+    return
+  }
+  if(pollTimer)return
+  pollTimer=setTimeout(()=>{
+    pollTimer=null
+    if(state&&!document.hidden&&dlg.open&&popup==='detail'&&item===p.id){
+      pollCount++
+      void loadNotes(p.id,false,true)
+    }
+  },pollDelays[pollCount])
+}
+async function loadNotes(id,force=false,check=false){
   const p=currentNote(id)
-  if(!p?.detail||p.withdrawn||offline)return
+  if(!p?.detail||p.withdrawn||offline)return planNote(null)
+  if(latestNote?.id===id&&latestNote.detail===p.detail){
+    // Une réponse du catalogue commencée avant celle des notes peut arriver après.
+    if(latestNote.rev>(p.aiRevision||0))Object.assign(p,latestNote.meta)
+    if(latestNote.key===noteKey(p))Object.assign(p,latestNote.value)
+    else p.original??=latestNote.value.original
+  }
   const key=noteKey(p)
   if(force||noteFailure?.key!==key){clearTimeout(noteTimer);noteFailure=null}
   if(noteFailure?.after>Date.now()){p.notesError=true;return}
-  if(latestNote?.key===key){Object.assign(p,latestNote.value);render();return}
   if(inflightNote?.key===key)return
+  const cached=latestNote?.key===key
+  if(cached&&!check&&!force&&!noteFailure)return planNote(p)
   const task=inflightNote={key}
   try{
-    const {detail,original,notes,summaryNotes,fullNotes,aiRevision}=await request('notes',{target:id})
-    if(!state||inflightNote!==task||p.detail!==detail||aiRevision!=null&&p.aiRevision!=null&&aiRevision!==p.aiRevision)return
-    const sameSheet=popup==='detail'&&item===id
-    if(!sameSheet)return
+    const body={target:id}
+    if(cached&&!force)Object.assign(body,{afterDetail:p.detail,afterRevision:p.aiRevision||0})
+    const answer=await request('notes',body)
+    if(!state||inflightNote!==task||popup!=='detail'||item!==id)return
     const current=currentNote(id)
-    if(!current||noteKey(current)!==key)return
+    if(!current||current.withdrawn||noteKey(current)!==key)return
+    const {detail,original,notes,summaryNotes,fullNotes,aiRevision,aiState,aiKind,aiAfter,aiPosition,unchanged}=answer
+    if(answer.id!==id||p.detail!==detail||aiRevision!=null&&aiRevision<(current.aiRevision||0)||
+       unchanged&&(!cached||aiRevision!==body.afterRevision))throw new Error('Notes non synchronisées')
     noteFailure=null
     clearTimeout(noteTimer)
-    latestNote={key,value:{original,notes:notes||current.notes,summaryNotes,fullNotes,notesError:false}}
-    Object.assign(current,latestNote.value)
-    render()
+    const meta={aiRevision:aiRevision??current.aiRevision,aiState:aiState??current.aiState,aiKind:aiKind??current.aiKind,
+      aiAfter,aiPosition}
+    const value=unchanged?latestNote.value:{original,notes:notes||current.notes,summaryNotes,fullNotes,notesError:false}
+    const changed=!unchanged||current.notesError||Object.keys(meta).some(k=>current[k]!==meta[k])
+    Object.assign(current,meta,value)
+    latestNote={key:noteKey(current),id,detail,rev:current.aiRevision||0,value,meta}
+    if(changed)render()
+    planNote(current)
   }catch{
     if(state&&item===id&&task===inflightNote){
       const current=currentNote(id)
@@ -538,7 +582,7 @@ async function loadNotes(id,force=false){
         noteFailure={n,key,after:delay?Date.now()+delay:Infinity}
         clearTimeout(noteTimer)
         if(delay)noteTimer=setTimeout(()=>{
-          if(state&&item===id&&popup==='detail')void loadNotes(id)
+          if(state&&!document.hidden&&item===id&&popup==='detail')void loadNotes(id)
         },delay+40)
         current.notesError=true
         render()
@@ -566,8 +610,8 @@ async function detail(id){
   const v=releases(state).find(({p})=>p.id===id)
   $('#notice')?.remove()
   if(!v){message('Cette publication n’est plus disponible');return}
-  if(!v.p.read&&(!offline||state.demo||state.prefs.cache))await change(v.p,'read',true)
-  if(state)show('detail',id)
+  show('detail',id)
+  if(!v.p.read&&(!offline||state.demo||state.prefs.cache))await change(v.p,'read',true,true)
 }
 function route(){
   if(!state)return
@@ -604,6 +648,7 @@ document.addEventListener('click',async ev=>{
     if(recentTranslations.get(id)>Date.now())return message('Une demande vient d’être envoyée')
     recentTranslations.set(id,Date.now()+30000)
     translationView=mode==='retry'?'':mode
+    stopNotes()
     latestNote=null
     if(!await act('translationRequest',id,mode))translationView=''
     if(state&&popup==='detail'&&item===id){render();void loadNotes(id)}
@@ -886,6 +931,7 @@ async function resume(){
   if(document.hidden||busy)return
   try{await foreground()}catch(err){if(err.status===401)return}
   await sync(true)
+  if(state&&dlg.open&&popup==='detail')void loadNotes(item)
 }
 document.addEventListener('visibilitychange',resume)
 for(const event of ['pointerup','keydown'])document.addEventListener(event,ev=>{

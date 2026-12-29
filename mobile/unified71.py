@@ -220,17 +220,30 @@ def tray_logo():
     return create(png,len(png),1,0x30000,32,32,0)
 
 
+class LaunchRequests(queue.Queue):
+    """Réveiller le lanceur sans consommer la première page destinée à Qt."""
+    def __init__(self):
+        super().__init__()
+        self.ready=threading.Event()
+
+    def put(self,item,block=True,timeout=None):
+        super().put(item,block,timeout)
+        self.ready.set()
+
+
 def loop(agent,background):
     stop,wake=threading.Event(),threading.Event()
     client=Client(agent,wake)
     client.retention_service()
-    requests=queue.Queue()
+    requests=LaunchRequests()
     def tray():
         try:rt.tray(stop,requests,unified=True)
         except Exception:requests.put(0)
+        finally:requests.ready.set()  # Quitter depuis l'icône sans ouvrir Qt.
     def listen():
         while not stop.is_set():
-            if rt.instance.requested(400):requests.put(0)
+            if not rt.instance.requested(0xFFFFFFFF):return  # INFINITE
+            if not stop.is_set():requests.put(0)
     import updater71
     rt.label=f"V{updater71.display_version()} Unified"
     try:rt.tray_image=tray_logo()
@@ -242,19 +255,23 @@ def loop(agent,background):
     def ready():
         if getattr(agent,"stable",False) and getattr(windows,"launcher",None):
             updater71.healthy(updater71.home_dir())
-    if background:ready()
-    if not background:requests.put(0)
-    while requests.empty() and not stop.wait(.2):pass
-    if not stop.is_set():
-        import desk71
-        app=desk71.application()
-        win=desk71.Unified(client,stop,requests)
-        win.reveal()
-        if not background:ready()
-        app.exec()
-    stop.set()
-    wake.set()
-    for thread in threads:thread.join(1)
+    try:
+        if background:ready()
+        else:requests.put(0)
+        requests.ready.wait()
+        if not stop.is_set():
+            import desk71
+            app=desk71.application()
+            win=desk71.Unified(client,stop,requests)
+            win.reveal()
+            if not background:ready()
+            app.exec()
+    finally:
+        stop.set()
+        wake.set()
+        # Libérer l'attente native avant la fermeture du handle de l'instance.
+        rt.instance.api.SetEvent(rt.instance.signal)
+        for thread in threads:thread.join(1)
 
 
 def run():

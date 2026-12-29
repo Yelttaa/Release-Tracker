@@ -86,7 +86,7 @@ function classify(r,type,extension){
   if(extension||r.repoType==='extension'){
     r.browserExtension72=true
   }
-  if(r.repoTypeManual&&r.repoType==='mod'&&['windows','tools','other'].includes(type)&&!r.repoTypeConflict){
+  if(r.repoTypeManual&&['mod','unknown'].includes(r.repoType)&&['windows','tools','other'].includes(type)&&!r.repoTypeConflict){
     r.repoTypeConflict=true
   }
   if(r.repoTypeManual||r.repoTypeConflict)return
@@ -103,8 +103,11 @@ export function refreshProject(s,r,items=[]){
   // Le corps historique est conservé dans SQLite. Observer la réponse fraîche.
   const found=signals(p&&typeof raw?.body==='string'?{...p,original:raw.body}:p,raw?.assets||[])
   const known=Object.keys(found).filter(k=>found[k])
-  classify(r,known.length===1?known[0]:'unknown',found.extension)
-  if(known.length>1&&typeOf(r)==='mod'&&!r.repoTypeConflict){
+  // Une ancienne publication peut être la seule à signaler une extension.
+  const extension=r.browserExtension72||found.extension||items.some(item=>item&&item!==raw&&
+    signals({original:typeof item.body==='string'?item.body:''},Array.isArray(item.assets)?item.assets:[]).extension)
+  classify(r,known.length===1?known[0]:'unknown',extension)
+  if(known.length>1&&['unknown','mod'].includes(typeOf(r))&&!r.repoTypeConflict){
     cancelAutomatic(s,r)
     if(!r.repoTypeManual)r.repoType='unknown'
     r.repoTypeConflict=true

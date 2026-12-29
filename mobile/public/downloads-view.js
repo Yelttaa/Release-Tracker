@@ -7,7 +7,7 @@ const list=(choices,current)=>choices.map(([value,name])=>'<option value="'+e(va
   (value===current?' selected':'')+'>'+e(name)+'</option>').join('')
 export function typeField(r){
   const type=typeOf(r)
-  const origin=r.repoTypeManual?'Choix manuel':type==='unknown'?'Téléchargement uniquement':'Détection automatique'
+  const origin=r.repoTypeManual?'Choix manuel':type==='unknown'?'Choix facultatif':'Détection automatique'
   return '<label class="row lockMode preference full"><span class="grow">Type de dépôt</span>'+
     '<span class="sub">'+origin+'</span><select data-repo-type="'+e(r.id)+'" aria-label="Type de dépôt">'+
     list(Object.entries(repoTypes),type)+'</select></label>'
@@ -60,6 +60,6 @@ export function downloadSheet(s,key){
       hint('Release Tracker déclare la version installée après vérification d’un fichier direct ou extraction complète. Une archive seule reste indiquée comme téléchargée. Aucun fichier n’est copié dans le jeu.'))+
     group('Dossiers temporaires',cleanupAllowed(r)?
       panel(setting('cleanupHours','Envoyer à la Corbeille'))+
-        hint('Uniquement les téléchargements de mods sur Windows. Les dossiers conservés ou protégés et les fichiers modifiés sont exclus.'):
+        hint('Seuls les nouveaux dossiers temporaires du PC sont concernés, même sans classement. Les extensions, dossiers personnalisés, modifiés ou utilisés sont protégés.'):
       hint('Ce dépôt est exclu du nettoyage automatique.'))]
 }

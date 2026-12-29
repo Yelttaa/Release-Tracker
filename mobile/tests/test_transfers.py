@@ -159,6 +159,18 @@ class WindowsTests(unittest.TestCase):
         self.assertTrue(self.agent.valid_folder(first))
         self.assertTrue(self.create().valid_folder(first))
 
+    def test_direct_companion_never_joins_a_730_directory(self):
+        self.cmd.update(file="module.asi",managed731=True)
+        first=self.start()
+        self.assertEqual(first["state"],"done")
+        previous=self.agent.folder(first)
+        del first["managed731"]  # Simule un reçu local préalable au correctif.
+        self.cmd.update(id=str(uuid.uuid4()),file="options.ini",asset=13)
+        second=self.start()
+        self.assertEqual(second["state"],"done")
+        self.assertNotEqual(self.agent.folder(second),previous)
+        self.assertEqual([p.name for p in previous.iterdir()],["module.asi"])
+
     def test_associated_or_changed_folder_stays(self):
         self.agent.settings["keep_versions"]=False
         first=self.start()
@@ -180,6 +192,10 @@ class WindowsTests(unittest.TestCase):
         path=self.agent.folder(first)
         self.agent.update(first,completedAt=1)
         candidate=dict(first,command=dict(self.cmd,tag="v2"),completedAt=10)
+        self.assertIs(first.pop("managed731"),True)
+        self.agent.archive_previous(candidate)
+        self.assertTrue(path.is_dir())
+        first["managed731"]=True
         first.pop("tracked73")
         self.agent.archive_previous(candidate)
         self.assertTrue(path.is_dir())

@@ -1,9 +1,11 @@
 """Traductions dans Qt. Le relais traite les notes, le PC se limite à leur affichage."""
 from datetime import datetime
 from math import isfinite
+import re
 import time
 from uuid import uuid4
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextOption
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QVBoxLayout, QWidget
 from shiboken6 import isValid
@@ -13,16 +15,23 @@ from art65 import Card, ComboBox, DIM, INK, COLORS, NumberField, Switch, badge, 
 
 TITLE = "Traduction et résumés"
 DEFAULTS = dict(mode="auto", detail="balanced", simpleAt=1500, summaryAt=3000,
-                preferNew=True, preferStars=True, backfill=True, keepOriginal=True)
+                preferNew=True, preferStars=True, backfill=False, keepOriginal=True)
 MODES = {"auto":"Automatique (recommandé)", "summary":"Toujours résumer",
          "full":"Toujours traduire intégralement", "original":"Texte original uniquement"}
 DETAILS = {"short":"Court", "balanced":"Équilibré", "long":"Détaillé"}
 KINDS = {"full":"Traduction intégrale", "simple":"Traduction simplifiée", "summary":"Résumé intelligent IA",
          "partial":"Traduction partielle", "original":"Texte original"}
 STATES = {"queued":("Traduction en attente", "gray"), "working":("Traduction en cours…", "blue"),
-          "retry":("Nouvelle tentative en attente", "orange"), "quota":("Budget de traduction atteint", "orange"),
+          "retry":("Nouvelle tentative en attente", "orange"), "quota":("Quota atteint", "orange"),
           "ready":("Traduction terminée", "green"), "partial":("Traduction partielle", "orange"),
-          "failed":("Échec de traduction", "red"), "unavailable":("Traduction indisponible", "gray")}
+          "original":("Texte déjà en français.", "green"),
+          "failed":("Traduction temporairement indisponible.", "red"),
+          "unavailable":("Traduction temporairement indisponible.", "gray")}
+
+# Intervalles croissants uniquement pendant la lecture, puis la synchronisation
+# habituelle prend le relais. Les contrôles inchangés ne renvoient pas les notes.
+POLL_MS = (900, 1500, 2200, 3200, 5000, 8000, 15000, 30000)
+NOTE_FIELDS = ("aiRevision", "aiState", "aiPosition", "aiAfter", "aiKind")
 
 
 def _when(ms):
@@ -39,12 +48,14 @@ def status(p):
     label, color = STATES.get(state, STATES["unavailable"])
     if state == "working" and p.get("aiKind") == "summary":
         label, color = "Génération du résumé intelligent…", "purple"
+    if state == "ready" and p.get("aiKind") == "summary":
+        label = "Résumé généré automatiquement."
     position = p.get("aiPosition")
     if state == "queued" and type(position) is int and position > 0:
         label += f" · Position {position}"
     after = _when(p.get("aiAfter"))
     if state in ("retry", "queued", "quota", "partial") and after != "—" and p["aiAfter"] > time.time() * 1000:
-        label = "Nouvelle tentative le " + after if state == "retry" else label + " · Reprise le " + after
+        label = "Nouvelle tentative le " + after if state == "retry" else label + " · Reprise estimée le " + after
     return label, COLORS[color]
 
 
@@ -62,15 +73,34 @@ class _Headings(QSyntaxHighlighter):
             self.setFormat(0, self.currentBlock().length() - 1, self.title)
 
 
+def _plain(value):
+    """Afficher les titres et les emphases sans altérer la source ni interpréter son HTML."""
+    if not isinstance(value, str):
+        return ""
+    lines, fence = [], ""
+    for line in value.split("\n"):
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~") and (not fence or marker == fence):
+            fence = "" if fence else marker
+            continue
+        if not fence and not line.startswith(("    ", "\t")):
+            line = re.sub(r"^ {0,3}#{1,6}\s+", "", line)
+            line = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", line)
+            line = re.sub(r"`([^`]+)`|\*\*([^*]+)\*\*",
+                          lambda m: m.group(1) or m.group(2), line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _render(sections):
     """Les textes distants restent du texte brut, y compris les fragments HTML."""
     if isinstance(sections, str):
-        return sections
+        return _plain(sections)
     groups = []
     for group in sections or []:
         if not isinstance(group, list) or not all(isinstance(s, str) for s in group):
             continue
-        parts = [s.strip() for s in group if s.strip()]
+        parts = [_plain(s.strip()) for s in group if s.strip()]
         if parts:
             groups.append("\n".join([parts[0], *(s if s.startswith(("•", "- ")) else "• " + s
                                                 for s in parts[1:])]))
@@ -83,7 +113,7 @@ def _repo(data, rid):
 
 def _prefs(data, repo):
     defaults = DEFAULTS | (data.get("translationPrefs") or {})
-    values = defaults | (repo.get("translationPrefs") or {})
+    values = defaults | (repo.get("translationPrefs") or {}) | dict(preferNew=True, backfill=False)
     if repo.get("translate") is False:
         values["mode"] = "original"
     return values
@@ -120,6 +150,11 @@ class Reader(QWidget):
         self.texts = {}
         self.retry_at = self.failures = 0
         self.feedback = ""
+        self.poll_count = 0
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setSingleShot(True)
+        self.poll_timer.timeout.connect(self.poll)
+        box.finished.connect(self.poll_timer.stop)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -173,8 +208,14 @@ class Reader(QWidget):
     def receive(self, data, p):
         previous_mode = getattr(self, "preferences", {}).get("mode")
         self.preferences = _prefs(data, _repo(data, self.rid))
-        self.publication = p
-        token = (p.get("detail"), p.get("aiRevision"), p.get("aiKind"), p.get("aiState") or p.get("aiStatus"))
+        token = (p.get("detail"), p.get("aiRevision") or 0)
+        # Un état global parti avant la réponse de la fiche ne doit pas annuler
+        # une traduction déjà parvenue au lecteur.
+        if (not p.get("withdrawn") and self.loaded and self.loaded[0] == token[0]
+                and self.loaded[1] > token[1]):
+            self.show_text()
+            return
+        self.publication = dict(p)
         if p.get("withdrawn"):
             self.texts = {}
             self.token = self.loaded = None
@@ -185,26 +226,46 @@ class Reader(QWidget):
         else:
             if previous_mode != "original" and self.preferences["mode"] == "original" and "original" not in self.texts:
                 self.loaded = None
+            if previous_mode == "original" and self.preferences["mode"] != "original":
+                self.loaded = None
             if getattr(self, "token", None) != token:
                 if not self.loaded or self.loaded[0] != token[0]:
                     self.texts.clear()
+                    self.poll_count = 0
                 self.token = token
                 self.retry_at = self.failures = 0
                 self.feedback = ""
-            if self.loaded != token and time.monotonic() >= self.retry_at:
+            if self.loaded != token and self.failures < 5 and time.monotonic() >= self.retry_at:
                 self.fetch()
         self.show_text()
 
-    def fetch(self):
+    def pending(self):
+        p = self.publication
+        return (self.loaded and self.loaded == self.token and self.preferences["mode"] != "original"
+                and (p.get("aiState") or p.get("aiStatus")) in ("queued", "working")
+                and (p.get("aiAfter") or 0) <= time.time()*1000 and self.poll_count < len(POLL_MS)
+                and self.failures < 5)
+
+    def poll(self):
+        self.poll_timer.stop()
+        if not self.active() or not self.box.isVisible() or self.box.isMinimized() or not self.pending():
+            return
+        self.poll_count += 1
+        self.fetch(check=True)
+
+    def fetch(self, check=False):
         if self.fetching or not self.token:
             return
         token, client, key = self.token, self.win.client, self.key
+        params = dict(target=key)
+        if check:
+            params.update(afterDetail=token[0], afterRevision=token[1])
         self.fetching = True
         def query():
             # La recette HTTPS isole les fichiers comme la démo, mais reste
             # authentifiée avec le transport du client Windows.
-            return (client.call("notes", dict(target=key)) if client.preview and callable(getattr(client, "call", None))
-                    else client.api.send(op="desktop-notes", target=key))
+            return (client.call("notes", params) if client.preview and callable(getattr(client, "call", None))
+                    else client.api.send(op="desktop-notes", **params))
         def display(result):
             if not self.active():
                 return
@@ -213,16 +274,22 @@ class Reader(QWidget):
                 self.fetch()
                 return
             data, error = result
-            if not data or data.get("id") != key or data.get("detail") != token[0] or (
-                    type(data.get("aiRevision")) is int and type(token[1]) is int and data["aiRevision"] < token[1]):
+            if (not data or data.get("id") != key or data.get("detail") != token[0]
+                    or (type(data.get("aiRevision")) is int and data["aiRevision"] < token[1])
+                    or (data.get("unchanged") and (not check or data.get("aiRevision") != token[1]))):
                 self.feedback = error or "Notes non synchronisées. Nouvelle lecture au prochain contrôle."
                 self.failures += 1
                 self.retry_at = time.monotonic() + (3, 10, 30, 60)[min(self.failures - 1, 3)]
             else:
-                self.loaded = token
-                self.failures = 0
+                # JSON omet ces champs dès la fin d'une attente ou d'un quota.
+                if data.get("aiState"):
+                    self.publication.update(aiAfter=None, aiPosition=None)
+                self.publication.update({k:data[k] for k in NOTE_FIELDS if k in data})
+                self.loaded = self.token = (token[0], self.publication.get("aiRevision") or 0)
+                self.retry_at = self.failures = 0
                 self.feedback = ""
-                self.extract(data)
+                if not data.get("unchanged"):
+                    self.extract(data)
             self.show_text()
         # Une fermeture suivie d’une réouverture ne doit pas abandonner la nouvelle lecture.
         self.win.submit("notes-" + uuid4().hex, lambda:_call(query), display)
@@ -233,7 +300,7 @@ class Reader(QWidget):
         state = data.get("aiState") or p.get("aiState") or p.get("aiStatus")
         if state == "partial":
             kind = "partial"
-        self.texts = {"original":data.get("original"), "summary":_render(data.get("summaryNotes")),
+        self.texts = {"original":_plain(data.get("original")), "summary":_render(data.get("summaryNotes")),
                       "full":_render(data.get("fullNotes"))}
         notes = _render(data.get("notes"))
         if notes:
@@ -279,6 +346,7 @@ class Reader(QWidget):
                 self.feedback = error or "Demande transmise au relais."
                 if not error:
                     self.wanted = kind if kind != "retry" else None
+                    self.poll_count = 0
                 self.show_text()
             if not error:
                 self.win.refresh()
@@ -310,15 +378,20 @@ class Reader(QWidget):
             self.body.setPlainText(content)
         self.rendered = selected
         self.kind.setText(KINDS.get(selected, "Publication"))
-        label, color = status(p)
+        label, color = ("", DIM) if mode == "original" or p.get("withdrawn") else status(p)
         self.state.setText(label)
         self.state.setStyleSheet(f"font-size:13px;color:{color};background:transparent")
         self.hint.setVisible(bool(self.feedback))
         self.hint.setText(self.feedback)
         state = p.get("aiState") or p.get("aiStatus")
-        allowed = (bool(self.token) and not self.locked() and not self.requesting and not self.fetching
-                   and state not in ("queued", "working", "retry", "quota"))
-        self.retry.setEnabled(allowed)
+        if not self.pending() or self.fetching:
+            self.poll_timer.stop()
+        elif not self.poll_timer.isActive():
+            delay = max(POLL_MS[self.poll_count], int(1000 * (self.retry_at - time.monotonic())))
+            self.poll_timer.start(delay)
+        allowed = (mode != "original" and bool(self.token) and not self.locked() and not self.requesting
+                   and not self.fetching and state not in ("queued", "working", "retry", "quota", "original"))
+        self.retry.setEnabled(allowed and state != "ready")
         self.copy.setEnabled(selected not in (None, "original"))
         for name, b in self.controls.items():
             present = name in self.texts or (name == "original" and bool(self.token))
@@ -370,13 +443,12 @@ class Preferences:
             field.setMinimumWidth(199)
             field.valueChanged.connect(self.validate)
             _row(card.col, title, field)
-        for key, title in (("preferNew", "Priorité aux nouvelles publications"),
-                           ("preferStars", "Priorité aux favoris"),
-                           ("backfill", "Traduire les anciennes publications"),
+        for key, title in (("preferStars", "Priorité aux favoris"),
                            ("keepOriginal", "Conserver le texte original sur cet appareil")):
             field = self.fields[key] = Switch(True, self.validate, win.accent)
             _row(card.col, title, field)
-        card.col.addWidget(text("Le texte original reste consultable depuis la fiche de la publication.",
+        card.col.addWidget(text("Les nouveautés sont prioritaires. Les anciennes publications sont traduites "
+                                "à l’ouverture de leur fiche. Le texte original reste consultable.",
                                 12, DIM, wrap=True))
         self.message = text("", 13, COLORS["orange"], wrap=True)
         layout.addWidget(self.message)
@@ -431,7 +503,7 @@ class Preferences:
             return None
         return {key:(field.currentData() if isinstance(field, ComboBox) else
                      field.value() if isinstance(field, NumberField) else field.isChecked())
-                for key, field in self.fields.items()}
+                for key, field in self.fields.items()} | dict(preferNew=True, backfill=False)
 
     def dirty(self):
         values, custom = self.before

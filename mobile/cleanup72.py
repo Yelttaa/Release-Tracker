@@ -5,6 +5,7 @@ import time
 import json
 import sqlite3
 import threading
+import stat
 from copy import deepcopy
 
 import windows
@@ -107,17 +108,38 @@ def observe_types(service,snapshot):
     agent.never_cleanup72=frozenset(known)
 
 
-def extension_files(folder):
-    """En cas de doute, conserver même un manifeste imbriqué, invalide ou non lisible."""
+def available(path):
+    """Un lecteur, éditeur ou dossier surveillé doit différer la mise en Corbeille."""
+    if os.name!="nt":return True  # Les autres plateformes ne déplacent rien.
+    import ctypes
+    from ctypes import wintypes as w
+    kernel=ctypes.windll.kernel32
+    acquire=kernel.CreateFileW
+    acquire.argtypes=(w.LPCWSTR,w.DWORD,w.DWORD,w.LPVOID,w.DWORD,w.DWORD,w.HANDLE)
+    acquire.restype=w.HANDLE
+    # OPEN_EXISTING, sans partage, accès en lecture, sans suivre les jonctions.
+    handle=acquire(str(path),0x80000000,0,None,3,0x02200000,None)
+    if handle in (None,ctypes.c_void_p(-1).value):return False
+    return bool(kernel.CloseHandle(w.HANDLE(handle)))
+
+
+def inventory(folder,check_use=False):
+    """Refuser les extensions, liens et arbres ambigus, même imbriqués."""
+    entries_seen={}
     pending=[folder]
-    count=0
     while pending:
-        with os.scandir(az.safe_path(pending.pop())) as entries:
+        parent=az.safe_path(pending.pop())
+        if check_use and not available(parent):return None
+        with os.scandir(parent) as entries:
             for entry in entries:
-                count+=1
-                if count>az.COUNT*3 or entry.name.casefold()=="manifest.json":return True
-                if entry.is_dir(follow_symlinks=False):pending.append(Path(entry.path))
-    return False
+                name=entry.name.casefold()
+                if len(entries_seen)>=az.COUNT*3 or name=="manifest.json" or name.endswith((".crx",".xpi")):return None
+                info=entry.stat(follow_symlinks=False)
+                if getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:return None
+                if stat.S_ISDIR(info.st_mode):pending.append(Path(entry.path))
+                elif not stat.S_ISREG(info.st_mode) or (check_use and not available(entry.path)):return None
+                entries_seen[entry.path]=(info.st_mode,info.st_size,info.st_mtime_ns)
+    return entries_seen
 
 
 def protected_transfer(agent,job):
@@ -162,8 +184,15 @@ def trash(folder):
 def deadline(job,hours=48):
     at=job.get("completedAt")
     if browser_extension(job) or browser_extension(job.get("command",{})):return None
+    # Un dépôt protégé ou un réglage « Jamais » à la réception de la
+    # commande reste protégé si le classement ou la règle change plus tard.
+    initial=job.get("command",{}).get("downloads73",{})
+    if not isinstance(initial,dict):return None
+    previous=initial.get("cleanupHours",hours)
+    if type(previous) is not int or not 1<=previous<=8760:return None
     if type(hours) is not int or not 1<=hours<=8760 or job.get("pinned72"):return None
-    if (job.get("tracked73") is True and job.get("state")=="done" and job.get("output72") and not job.get("recycled")
+    if (job.get("managed731") is True and job.get("tracked73") is True
+            and job.get("state")=="done" and job.get("output72") and not job.get("recycled")
             and not job.get("recycling72") and type(at) is int and at>0):
         return max(at+hours*3600000,job.get("snooze72",0))
 
@@ -197,9 +226,17 @@ def control(service,op,jid,receipt_id=None,snapshot=None):
     service.client.cleanup_at=0
 
 
+def temporary_type(row):
+    # « Non classé » est un type explicite du relais. Une fiche absente ou
+    # incomplète ne vaut jamais autorisation.
+    return (row and row.get("active") and row.get("repoType") in ("mod","unknown")
+            and not row.get("repoTypeConflict") and not browser_extension(row)
+            and row.get("approved") is not False and not row.get("downloadOnly"))
+
+
 def job_hours(snapshot,job):
     row=next((r for r in snapshot["repos"] if r["repo"].lower()==job["command"]["repo"]),None)
-    if row and row.get("active") and row.get("repoType")=="mod" and not browser_extension(row):return delay(snapshot,row)
+    if temporary_type(row):return delay(snapshot,row)
     return 0
 
 
@@ -224,10 +261,10 @@ def protected(service,folder,group,snapshot):
     # preuve de version, même si les deux dossiers sont disjoints.
     if repo in agent.settings.get("installations",{}):return True
     row=next((r for r in snapshot["repos"] if r["repo"].lower()==repo),None)
-    if not row or not row.get("active") or row.get("repoType")!="mod" or row.get("repoTypeConflict"):return True
+    if not temporary_type(row):return True
     if excluded(service,row) or any(protected_transfer(agent,j) for j in group):return True
-    if row.get("approved") is False or row.get("downloadOnly"):return True
-    if any(j.get("location71") or j.get("pinned72") for j in group):return True
+    if any(j.get("managed731") is not True or j.get("location71") or j.get("pinned72")
+           or j["command"].get("zipOnly") for j in group):return True
     if folder.parent not in (agent.root/"files",agent.root/"files"/"_Archives"):return True
     if any(j.get("tracked73") is not True or not j.get("output72") for j in group):return True
     if any(c.get("target") in ids or c.get("target")==cmd["release"] for c in snapshot.get("commands",[])):return True
@@ -236,17 +273,23 @@ def protected(service,folder,group,snapshot):
 
 def intact(agent,folder,group):
     marker=identity(folder)
-    if not all(j.get("layout")==2 and j.get("naming")==71 and j.get("verified")
+    if not all(j.get("managed731") is True and j.get("layout")==2 and j.get("naming")==71 and j.get("verified")
                and j.get("output72")==marker and not j.get("retained")
                and j["command"]["repo"]==group[0]["command"]["repo"]
                and j["command"]["release"]==group[0]["command"]["release"] for j in group):return False
-    if extension_files(folder):return False
     if any(j.get("extracted") for j in group):
         return len(group)==1 and bool(group[0].get("proof")) and agent.valid_folder(group[0])
     # Un seul fichier supplémentaire, même un dossier vide, protège tout le lot.
     expected={j["command"]["file"] for j in group}
     return (len(expected)==len(group) and {e.name for e in folder.iterdir()}==expected
             and all(j.get("fileHash") and agent.valid_file(j) for j in group))
+
+
+def movable(agent,folder,group):
+    # Entre l'inventaire initial et la fin du calcul des empreintes, le contenu
+    # peut changer. Contrôler aussi les fichiers ouverts avant tout déplacement.
+    before=inventory(folder)
+    return before is not None and intact(agent,folder,group) and inventory(folder,check_use=True)==before
 
 
 def mark(agent,jobs,stage):
@@ -301,7 +344,7 @@ def sweep(service,snapshot,now=None):
                 mark(agent,group,"pending")
             # L'enregistrement de la réservation SQLite peut être lent. Vérifier
             # les fichiers après celui-ci, sans bloquer les autres transferts.
-            try:valid=intact(agent,folder,group)
+            try:valid=movable(agent,folder,group)
             except (ValueError,OSError,IndexError,KeyError,TypeError,RuntimeError,sqlite3.Error):
                 valid=False
             if not valid:
@@ -340,6 +383,7 @@ def synchronize(service,snapshot):
                 at=0 if group["pinned"] else group["deadline"] or 0
                 for jid in group["ids"]:
                     job=agent.jobs[jid]
+                    if not job.get("managed731") and not job.get("cleanupAt"):continue
                     if not job.get("recycled") and job.get("cleanupAt")!=at:
                         agent.update(job,cleanupAt=at)
 
@@ -352,7 +396,8 @@ def review(service):
     with service.lock:
         with agent.lock:
             needed=getattr(agent,"retention_requests",None) or any(
-                j.get("tracked73") and j.get("output72") and not j.get("recycled") for j in agent.jobs.values())
+                j.get("tracked73") and j.get("output72") and not j.get("recycled")
+                and (j.get("managed731") or j.get("cleanupAt")) for j in agent.jobs.values())
         # Le client recalcule ce délai à chaque fin de transfert et au démarrage.
         client.cleanup_at=now+1800000
         if not needed:return

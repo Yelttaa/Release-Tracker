@@ -40,7 +40,7 @@ class Cleanup(unittest.TestCase):
     def create(self,name="test.asi",age=clean.DELAY,archive=False):
         ident=str(uuid.uuid4())
         cmd=dict(repo="demo/orbite",file=name,tag="v1",release="gh-1",asset=1,total=3)
-        j=dict(id=ident,tracked73=True,layout=2,copy=1,naming=71,command=cmd,state="queued",seq=0)
+        j=dict(id=ident,tracked73=True,managed731=True,layout=2,copy=1,naming=71,command=cmd,state="queued",seq=0)
         base=self.agent.folder(j)
         base.mkdir(parents=True,exist_ok=True)
         target=base/("test.dll" if archive else name)
@@ -52,6 +52,73 @@ class Cleanup(unittest.TestCase):
         return j,base
 
     def run_sweep(self):return clean.sweep(self.s,self.snap,self.now)
+
+    def test_inherit_without_classification_but_never_for_permanent_paths(self):
+        self.row["repoType"]="unknown"
+        job,folder=self.create()
+        for field in ("location71","pinned72"):
+            job[field]=True
+            self.assertFalse(self.run_sweep())
+            job.pop(field)
+        for field in ("downloadOnly","repoTypeConflict"):
+            self.row[field]=True
+            self.assertFalse(self.run_sweep())
+            self.row.pop(field)
+        self.assertEqual(self.s.cleanup_list(self.snap)[0]["deadline"],self.now)
+        self.assertEqual(self.run_sweep(),1)
+        self.assertFalse(folder.exists())
+
+    def test_initial_never_stays_protected_even_if_type_or_global_delay_changes(self):
+        job,folder=self.create()
+        job["command"]["downloads73"]={"cleanupHours":0}
+        self.row["repoType"]="unknown"
+        self.assertFalse(self.run_sweep())
+        self.row["repoType"]="mod"
+        self.row["downloads73"]={"cleanupHours":24}
+        self.assertFalse(self.run_sweep())
+        self.assertTrue(folder.is_dir())
+        self.trash.assert_not_called()
+
+    def test_existing_73_jobs_with_deadline_are_exempt_even_in_mixed_groups(self):
+        old,folder=self.create()
+        del old["managed731"]
+        old["command"]["managed731"]=True
+        self.agent.update(old,cleanupAt=self.now,state="done")
+        clean.synchronize(self.s,self.snap)
+        self.assertEqual(old["cleanupAt"],0)
+        self.assertFalse(self.run_sweep())
+        self.create("suivant.dll")
+        self.assertFalse(self.run_sweep())
+        self.assertTrue(folder.is_dir())
+        self.trash.assert_not_called()
+
+    def test_edited_after_hash_and_in_use_trees_wait(self):
+        job,folder=self.create()
+        for busy in (folder,folder/"test.asi"):
+            with patch.object(clean,"available",side_effect=lambda p:Path(p)!=busy):
+                self.assertFalse(self.run_sweep())
+        original=clean.intact
+        def late_change(*args):
+            valid=original(*args)
+            (folder/"personnel.txt").write_text("à garder")
+            return valid
+        with patch.object(clean,"intact",side_effect=late_change):
+            self.assertFalse(self.run_sweep())
+        self.assertFalse(job.get("recycling72"))
+        self.trash.assert_not_called()
+
+    def test_nested_browser_packages_are_not_temporary(self):
+        self.row["repoType"]="unknown"
+        job,folder=self.create("exemple.zip",archive=True)
+        inner=folder/"bin"
+        inner.mkdir()
+        for suffix in (".XPI",".crx"):
+            file=inner/("test"+suffix)
+            file.write_bytes(b"abc")
+            self.agent.update(job,proof=windows.archive.fingerprint(folder))
+            self.assertFalse(self.run_sweep())
+            file.rename(self.home/file.name)
+        self.trash.assert_not_called()
 
     def test_exact_deadline_and_immutable_history(self):
         job,folder=self.create(age=clean.DELAY-1)
@@ -255,7 +322,7 @@ class Cleanup(unittest.TestCase):
 
     def test_permanent_and_non_mod_destinations(self):
         j,folder=self.create()
-        for kind in ("extension","other","windows","tools","watch","unknown",None):
+        for kind in ("extension","other","windows","tools","watch","invalid",None):
             self.row["repoType"]=kind
             self.assertFalse(self.run_sweep())
         self.row["repoType"]="mod"

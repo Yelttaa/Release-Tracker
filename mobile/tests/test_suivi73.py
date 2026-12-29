@@ -117,6 +117,8 @@ class Suivi73(unittest.TestCase):
         repo_type=fields["Type de dépôt"]
         cleanup=fields["Nettoyage des dossiers temporaires"]
         self.assertTrue(cleanup.isEnabled())
+        repo_type.setCurrentIndex(repo_type.findData("unknown"))
+        self.assertTrue(cleanup.isEnabled())
         repo_type.setCurrentIndex(repo_type.findData("extension"))
         self.assertFalse(cleanup.isEnabled())
         repo_type.setCurrentIndex(repo_type.findData("watch"))

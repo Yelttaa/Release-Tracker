@@ -1,7 +1,7 @@
 import {filesFor} from './assets.js'
 
 export const repoTypes={
-  unknown:'À confirmer',mod:'Mod LMB',extension:'Extension de navigateur',windows:'Logiciel Windows',
+  unknown:'Non classé',mod:'Mod',extension:'Extension de navigateur',windows:'Logiciel Windows',
   tools:'Scripts et outils',other:'Autre',watch:'Surveillance uniquement'
 }
 export const typeOf=r=>Object.hasOwn(repoTypes,r?.repoType)?r.repoType:'unknown'
@@ -59,7 +59,8 @@ export const defaults={
   autoDownload:false,allowBeta:false,openFolder:true,deleteZip:true,keepOld:true,cleanupHours:0
 }
 
-export const cleanupAllowed=r=>!r||(typeOf(r)==='mod'&&!r.browserExtension72&&!r.repoTypeConflict)
+export const cleanupAllowed=r=>!r||(['unknown','mod'].includes(r.repoType)&&
+  !r.browserExtension72&&!r.repoTypeConflict&&!r.downloadOnly&&r.approved!==false)
 export function downloadOptions(s,r){
   const value={...defaults,deleteZip:!s.prefs.keepZip,...s.prefs.downloads73,...r?.downloads73}
   if(!cleanupAllowed(r))value.cleanupHours=0

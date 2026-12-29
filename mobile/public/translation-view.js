@@ -5,12 +5,11 @@ import {icon} from './art.js'
 
 const modes={auto:'Automatique',summary:'Toujours résumer',full:'Traduction intégrale',original:'Texte original uniquement'}
 const levels={short:'Court',balanced:'Équilibré',long:'Détaillé'}
-const flags={preferNew:'Priorité aux nouveautés',preferStars:'Priorité aux favoris',
-  backfill:'Traduire les anciennes publications',keepOriginal:'Conserver le texte original sur cet appareil'}
+const flags={preferStars:'Priorité aux favoris',keepOriginal:'Conserver le texte original sur cet appareil'}
 export const translationDefaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:3000,
-  preferNew:true,preferStars:true,backfill:true,keepOriginal:true}
+  preferNew:true,preferStars:true,backfill:false,keepOriginal:true}
 export function translationOptions(s,r){
-  const options={...translationDefaults,...s.translationPrefs,...r?.translationPrefs}
+  const options={...translationDefaults,...s.translationPrefs,...r?.translationPrefs,preferNew:true,backfill:false}
   if(r?.translate===false)options.mode='original'
   return options
 }
@@ -32,13 +31,13 @@ export function translationForm(s,target){
       threshold('summaryAt','Résumer au-delà de',500,50000))+
       '<p class="muted hint">Seuils en caractères. Les textes courts sont traduits intégralement.</p>')+
     group('Traitement',panel(Object.entries(flags).map(toggle).join(''))+
-      '<p class="muted hint">Le texte source reste consultable en ligne. Seules les données autorisées sont conservées dans le cache local.</p>')+
+      '<p class="muted hint">Les nouveautés sont prioritaires. Les anciennes publications sont traduites à l’ouverture de leur fiche. Le texte original reste consultable en ligne.</p>')+
     '<button class="primary wide space">Enregistrer</button>'+
     (r&&(r.translationPrefs||r.translate===false)?btn('inheritTranslation','Revenir aux réglages globaux','row','',target):'')+'</form>'
 }
 export function settingsFrom(form){
   const fields=new FormData(form)
-  const prefs={mode:fields.get('mode'),detail:fields.get('detail'),
+  const prefs={preferNew:true,backfill:false,mode:fields.get('mode'),detail:fields.get('detail'),
     simpleAt:Number(fields.get('simpleAt')),summaryAt:Number(fields.get('summaryAt'))}
   for(const key of Object.keys(flags))prefs[key]=fields.has(key)
   return prefs
@@ -69,7 +68,7 @@ export function diagnostics(s){
       'Mesures du relais et estimations de Release Tracker. Les quotas officiels sont consultables dans Cloudflare. Heures de Paris.')+'</p>')
 }
 const treatment={summary:'Résumé intelligent IA',full:'Traduction intégrale',simple:'Traduction simplifiée',original:'Texte original'}
-const known=['working','queued','retry','quota','ready','failed','unavailable','partial']
+const known=['working','queued','retry','quota','ready','failed','unavailable','partial','original']
 const validNotes=notes=>Array.isArray(notes)&&notes.some(g=>Array.isArray(g)&&g.length)
 export function stateOf(p){
   if(known.includes(p.aiState))return p.aiState
@@ -86,11 +85,12 @@ export function statusText(p,now=Date.now()){
     case 'retry':return !after?'🟠 Nouvelle tentative en attente':
       p.aiAfter-now<3600000?'🟠 Nouvelle tentative dans '+Math.ceil((p.aiAfter-now)/60000)+' min':
         '🟠 Nouvelle tentative le '+when(p.aiAfter)
-    case 'quota':return '🟡 Budget de traduction atteint'+(after?' · reprise prévue le '+when(p.aiAfter):'')
-    case 'failed':return '🔴 Échec de traduction'
-    case 'ready':return '🟢 Traduction terminée'
+    case 'quota':return '🟡 Quota atteint'+(after?' · reprise estimée le '+when(p.aiAfter):'')
+    case 'failed':return '🔴 Traduction temporairement indisponible.'
+    case 'original':return '🟢 Texte déjà en français.'
+    case 'ready':return p.aiKind==='summary'?'🟢 Résumé généré automatiquement.':'🟢 Traduction terminée'
     case 'partial':return '🟠 Traduction partielle'+(after?' · prochain essai le '+when(p.aiAfter):'')
-    default:return '⚪ Traduction indisponible'
+    default:return '⚪ Traduction temporairement indisponible.'
   }
 }
 export function available(p,kind){
@@ -98,10 +98,30 @@ export function available(p,kind){
   if(validNotes(variant))return variant
   if(p.aiKind===kind&&stateOf(p)==='ready'&&validNotes(p.notes))return p.notes
 }
+// Texte brut uniquement. Ne pas traiter les instructions de code comme du
+// balisage et ne jamais injecter de HTML fourni par un dépôt.
+function plain(value){
+  let fence=''
+  const lines=[]
+  for(let line of value.split('\n')){
+    const marker=line.trimStart().slice(0,3)
+    if(['```','~~~'].includes(marker)&&(!fence||marker===fence)){
+      fence=fence?'':marker
+      continue
+    }
+    if(!fence&&!/^(    |\t)/.test(line)){
+      line=line.replace(/^ {0,3}#{1,6}\s+/,'').replace(/^(\s*)[-*+]\s+/,'$1• ')
+        .replace(/`([^`]+)`|\*\*([^*]+)\*\*/g,(_,code,bold)=>code||bold)
+    }
+    lines.push(line)
+  }
+  return lines.join('\n')
+}
+const bullet=line=>plain(line).replace(/^• /,'')
 export function translationCopy(p,view){
   const notes=view&&available(p,view)||p.notes
   if(!validNotes(notes))return ''
-  return notes.map(([category,...lines])=>[category,...lines.map(line=>'• '+line)].join('\n')).join('\n\n')
+  return notes.map(([category,...lines])=>[plain(category),...lines.map(line=>'• '+bullet(line))].join('\n')).join('\n\n')
 }
 export function translationBlock(s,r,p,offline,choice=''){
   if(p.withdrawn)return '<p class="muted">Publication retirée.</p>'
@@ -120,24 +140,24 @@ export function translationBlock(s,r,p,offline,choice=''){
     kind!=='original'&&treatment[kind]||'Notes en français'
   const sections=translated?notes.map(([category,...lines])=>
     '<h3>'+icon(/install/i.test(category)?'box':/perform/i.test(category)?'activity':/correct/i.test(category)?'check':/avert|incomp|import/i.test(category)?'warning':'plus',17)+
-    e(category)+'</h3><ul>'+lines.map(l=>'<li>'+e(l)+'</li>').join('')+'</ul>').join(''):''
+    e(plain(category))+'</h3><ul>'+lines.map(l=>'<li>'+e(bullet(l))+'</li>').join('')+'</ul>').join(''):''
   const pick=(key,title)=>{
     const active=translated&&kind===key&&!partial
     const ready=!!available(p,key)
-    const disabled=!ready&&(mode==='original'||pending||offline||!source)
+    const disabled=!ready&&(mode==='original'||state==='original'||pending||offline||!source)
     return '<button type="button" class="chip'+(active?' chosen':'')+'" data-action="chooseTranslation" data-id="'+e(p.id)+
       '" data-view="'+key+'" aria-pressed="'+active+'"'+(disabled?' disabled':'')+'>'+title+'</button>'
   }
   const action=(key,mark,title)=>btn(key,icon(mark,18)+title,'row','',p.id)
   const status=mode!=='original'&&source?'<p role="status" class="sub" data-ai-status="'+e(p.id)+'">'+e(statusText(p))+'</p>':''
-  const original=p.original?'<details'+(translated||p.original.length>1500?'':' open')+'><summary>Texte original</summary>'+
-    '<p class="original">'+e(p.original)+'</p></details>':source?
+  const original=p.original?'<details'+(translated?'':' open')+'><summary>Texte original</summary>'+
+    '<p class="original">'+e(plain(p.original))+'</p></details>':source?
     '<p class="muted">'+(offline?'Texte original consultable en ligne.':p.notesError?'Texte original indisponible.':'Chargement du texte original…')+'</p>'+
     (p.notesError&&!offline?action('refreshNotes','refresh','Recharger les notes'):''):''
   return '<div class="notes"><div class="translationHead"><strong>'+e(label)+'</strong>'+(s.demo?' · Démo':'')+status+'</div>'+
     (source?'<div class="translationViews">'+pick('summary','Résumé français')+pick('full','Traduction intégrale')+'</div>':'')+
     sections+(translated?action('copyTranslation','copy','Copier le texte traduit'):'')+
     (pending&&!selected&&translated?'<p class="muted">Dernière traduction disponible en attendant la nouvelle version.</p>':'')+
-    original+(source&&mode!=='original'&&!pending&&!offline?action('retryTranslation','refresh','Relancer la traduction'):'')+
+    original+(source&&mode!=='original'&&!['ready','original'].includes(state)&&!pending&&!offline?action('retryTranslation','refresh','Relancer la traduction'):'')+
     (mode==='original'&&r.active?btn('translationSettings',icon('settings',18)+'Réglages de traduction','row','',r.id):'')+'</div>'
 }

@@ -55,6 +55,25 @@ test('Classification prudente • archives ambiguës, logiciels et extensions',(
   assert.throws(()=>t.pref('method','plugins'))
   assert.throws(()=>t.pref('cleanupHours',24))
 })
+test('Un dépôt non classé hérite du nettoyage global, sans autoriser les cas ambigus',()=>{
+  const t=make()
+  t.mobile('change',{field:'repoType',before:'mod',next:'unknown'})
+  t.pref('cleanupHours',48,null,'global')
+  const p=t.r.releases[0]
+  t.mobile('download',p.asset,p.id)
+  assert.equal(t.poll().command.downloads73.cleanupHours,48)
+  for(const policy of [{repoType:'other'},{repoTypeConflict:true},{downloadOnly:true},
+    {repoType:undefined},{repoType:'invalid'},{approved:false},{browserExtension72:true}]){
+    assert.equal(downloadOptions(t.s,{...t.r,...policy}).cleanupHours,0)
+  }
+})
+test('Une ancienne publication signalant une extension protège aussi la dernière',()=>{
+  const t=make()
+  t.pref('cleanupHours',48,null,'global')
+  t.merge([release(2),release(1,{body:'WebExtension'})])
+  assert.equal(t.r.browserExtension72,true)
+  assert.equal(downloadOptions(t.s,t.r).cleanupHours,0)
+})
 test('Un aller-retour extension puis mod hors connexion du PC protège les transferts suivants',()=>{
   const t=make()
   t.pref('cleanupHours',48,null,'global')

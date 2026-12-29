@@ -89,7 +89,7 @@ class TranslationUI(unittest.TestCase):
 
     def test_all_states_with_only_real_dates_and_positions(self):
         for state, expected in (("ready", "terminée"), ("queued", "en attente"), ("retry", "tentative"),
-                                ("working", "en cours"), ("quota", "Budget"), ("failed", "Échec"),
+                                ("working", "en cours"), ("quota", "Quota atteint"), ("failed", "temporairement"),
                                 ("partial", "partielle"), ("unavailable", "indisponible")):
             label, _ = self.ui.status(dict(aiState=state))
             self.assertIn(expected, label)
@@ -99,6 +99,45 @@ class TranslationUI(unittest.TestCase):
         self.assertIn(self.ui._when(when), self.ui.status(dict(aiState="quota", aiAfter=when))[0])
         self.assertNotIn("Reprise", self.ui.status(dict(aiState="quota", aiAfter=10))[0])
         self.assertIn("résumé", self.ui.status(dict(aiKind="summary", aiState="working"))[0])
+
+    def test_on_open_poll_is_conditional_and_new_revision_wins_over_stale_global_state(self):
+        self.p.update(aiState="unavailable", aiRevision=0)
+        self.record.update(aiState="queued", aiRevision=1, aiKind="summary",
+                           original="## Setup\n- **Keep** `alpha.dll`\n" + "A" * 8000)
+        reader = self.notes()
+        self.assertIn("Setup\n• Keep alpha.dll", reader.body.toPlainText())
+        self.assertTrue(reader.poll_timer.isActive())
+        self.client.call.return_value = dict(id="r1", detail="rev", aiRevision=1, aiState="working",
+                                            unchanged=True)
+        reader.poll()
+        self.client.call.assert_called_with("notes", dict(target="r1", afterRevision=1, afterDetail="rev"))
+        self.assertIn("Génération", reader.state.text())
+        self.assertIn("Keep alpha.dll", reader.body.toPlainText())
+        self.client.call.return_value = dict(self.record, aiState="ready", aiRevision=2,
+                                             notes=[["## Installation", "**Conservez** alpha.dll."]])
+        reader.poll()
+        self.sync()
+        self.assertEqual(reader.body.toPlainText(), "Installation\n• Conservez alpha.dll.")
+        self.assertIn("Résumé généré automatiquement.", reader.state.text())
+        self.assertFalse(reader.poll_timer.isActive())
+        self.assertFalse(reader.retry.isEnabled())
+        self.assertEqual(self.client.call.call_count, 3)
+        self.client.change.assert_not_called()
+        self.click("Texte original")
+        self.assertIn("Keep alpha.dll", reader.body.toPlainText())
+
+    def test_poll_stops_for_quota_french_and_close(self):
+        for state in ("quota", "original", "failed", "retry", "unavailable"):
+            self.record.update(aiState=state, aiAfter=int(time.time()*1000)+60000)
+            reader = self.notes()
+            self.assertFalse(reader.poll_timer.isActive())
+            self.dismiss()
+        self.record.update(aiState="working", aiAfter=0)
+        reader = self.notes()
+        self.assertTrue(reader.poll_timer.isActive())
+        reader.box.reject()
+        self.assertFalse(reader.poll_timer.isActive())
+        self.assertEqual(self.client.call.call_count, 6)
 
     def test_reader_updates_after_revision_preserves_explicit_original_and_handles_long_text(self):
         reader = self.notes()
@@ -268,11 +307,14 @@ class TranslationUI(unittest.TestCase):
         self.assertEqual(editor.read()["mode"], "summary")
         self.click("Relire les réglages synchronisés")
         self.assertEqual(editor.read()["detail"], "long")
-        editor.fields["backfill"].click()
+        self.assertNotIn("backfill", editor.fields)
+        self.assertNotIn("preferNew", editor.fields)
+        editor.fields["keepOriginal"].click()
         self.client.change.side_effect = ConnectionError()
         self.click("Enregistrer")
         self.assertTrue(editor.save.isEnabled())
         self.assertFalse(editor.read()["backfill"])
+        self.assertFalse(editor.read()["keepOriginal"])
         self.assertIn("indisponible", editor.message.text())
 
     def test_statistics_and_synchronization_without_fake_values(self):

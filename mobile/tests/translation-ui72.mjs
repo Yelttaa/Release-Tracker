@@ -1,12 +1,13 @@
 // Relais SQLite en mémoire, WebKit isolé et réponses de file contrôlées sans service externe.
-import {webkit} from 'playwright'
+import {webkit,chromium} from 'playwright'
 import {once} from 'node:events'
 import {mkdir} from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import {local} from '../demos/dev.mjs'
 
 await mkdir('.local',{recursive:true})
-const browser=await webkit.launch({headless:true})
+const engine=process.argv.includes('--chromium')?chromium:webkit
+const browser=await engine.launch(engine===chromium?{channel:'chrome'}:{})
 const server=local({hot:false}).listen(0,'127.0.0.1')
 await once(server,'listening')
 const origin='http://127.0.0.1:'+server.address().port
@@ -20,25 +21,42 @@ try{
   // Le presse-papiers de la session Windows doit rester intact.
   await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}}))
   await page.route('**/*',route=>route.request().url().startsWith(origin+'/')?route.continue():route.abort())
-  let status=''
+  let status='',retry=false
+  const reads=[]
   await page.route('**/api/state',async route=>{
-    if(!status)return route.continue()
+    if(!status&&!retry)return route.continue()
     const headers=route.request().headers()
     delete headers['if-none-match']
     const response=await route.fetch({headers})
     const data=await response.json()
+    if(retry){
+      const failed=data.repos.flatMap(r=>r.releases).find(p=>p.id==='p1')
+      if(!actions.includes('retry'))failed.aiState='failed'
+      return route.fulfill({response,json:data})
+    }
     const p=data.repos[0].releases[0]
-    Object.assign(p,{aiState:status,aiKind:'summary',aiPosition:3,aiRevision:status==='ready'?8:7,
-      original:'Keep demo.ini. '.repeat(1800),notes:[],summaryNotes:null,fullNotes:null})
-    if(status==='ready')p.notes=[['Avertissements','Conservez demo.ini.']]
+    // Catalogue volontairement en retard pour forcer le chemin de lecture léger.
+    Object.assign(p,{aiState:'queued',aiKind:'summary',aiPosition:3,aiRevision:7,
+      original:null,notes:[],summaryNotes:null,fullNotes:null})
     data.pc=false
     await route.fulfill({response,json:data,headers:{'content-type':'application/json','etag':'"demo-'+status+'"'}})
   })
   await page.route('**/api/notes',async route=>{
+    if(retry){
+      const response=await route.fetch()
+      const p=await response.json()
+      if(!actions.includes('retry'))p.aiState='failed'
+      return route.fulfill({response,json:p})
+    }
     if(!status)return route.continue()
+    reads.push(route.request().postDataJSON())
     const response=await route.fetch()
     const p=await response.json()
-    Object.assign(p,{aiState:status,aiKind:'summary',aiRevision:status==='ready'?8:7,
+    if(status==='working'){
+      return route.fulfill({response,json:{id:p.id,detail:p.detail,aiState:'working',aiKind:'summary',
+        aiRevision:7,unchanged:true}})
+    }
+    Object.assign(p,{aiState:status,aiKind:'summary',aiPosition:3,aiRevision:status==='ready'?8:7,
       original:'Keep demo.ini. '.repeat(1800),notes:[],summaryNotes:null,fullNotes:null})
     if(status==='ready')p.notes=[['Avertissements','Conservez demo.ini.']]
     await route.fulfill({response,json:p})
@@ -85,7 +103,13 @@ try{
   await page.locator('select[data-repo-type]').waitFor()
   assert.equal((await state()).repos[0].translationPrefs,undefined)
   await tap('detail','p0')
-  await page.locator('dialog [data-view=summary]').evaluate(el=>{el.click();el.click()})
+  // Sélection et clics dans le même tour de boucle. Le passage à « lu »
+  // peut remplacer le bouton entre le locator Playwright et son évaluation.
+  const doubleClick=async selector=>{
+    await page.locator(selector).waitFor()
+    await page.evaluate(sel=>{const el=document.querySelector(sel);el.click();el.click()},selector)
+  }
+  await doubleClick('dialog [data-view=summary]')
   await page.getByText('Résumé intelligent IA',{exact:true}).waitFor()
   assert.deepEqual(actions,['summary'])
   await inspect('resume')
@@ -103,23 +127,32 @@ try{
   await tap('diag')
   await page.getByText('Moteur de traduction',{exact:true}).scrollIntoViewIfNeeded()
   await inspect('diagnostic')
+  retry=true
   await page.goto(origin+'/?scenario=retry#p/p1')
-  await page.locator('[data-action=retryTranslation]').evaluate(el=>{el.click();el.click()})
-  await page.locator('[data-action=retryTranslation]:disabled').waitFor()
+  await doubleClick('[data-action=retryTranslation]')
+  await page.locator('[data-action=retryTranslation]').waitFor({state:'detached'})
   assert.deepEqual(actions,['summary','retry'])
+  retry=false
   status='queued'
   await page.goto(origin+'/?scenario=notes#p/p0')
   await page.locator('dialog [data-ai-status]').filter({hasText:'position 3'}).waitFor()
-  await inspect('attente')
-  await page.locator('dialog details summary').tap()
   await page.locator('dialog .original').waitFor()
+  await inspect('attente')
+  status='working'
+  await page.locator('dialog [data-ai-status]').filter({hasText:'Génération'}).waitFor()
+  assert.equal(reads[0].afterRevision,undefined)
+  assert.equal(reads[1].afterRevision,7)
+  assert.ok(reads[1].afterDetail)
+  assert.equal(await page.locator('dialog .original').textContent(),'Keep demo.ini. '.repeat(1800))
   status='ready'
   await page.locator('dialog .notes').filter({hasText:'Conservez demo.ini.'}).waitFor()
+  await page.locator('dialog [data-ai-status]').filter({hasText:'Résumé généré automatiquement.'}).waitFor()
   assert.equal(await page.locator('dialog .original').textContent(),'Keep demo.ini. '.repeat(1800))
   assert.deepEqual(actions,['summary','retry'])
   await page.setViewportSize({width:320,height:568})
   await page.addStyleTag({content:'html {font-size: 130% !important}'})
   await inspect('compact')
+  assert.equal(reads.length,3)
   assert.deepEqual(errors,[])
-  console.log('WebKit • préférences, cache, demandes uniques, détail actualisé sans PC et notes longues')
+  console.log(engine.name()+' • préférences, cache, demandes uniques, détail actualisé sans PC et notes longues')
 }finally{server.close();await browser.close()}

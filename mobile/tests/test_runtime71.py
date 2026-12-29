@@ -104,6 +104,41 @@ class Runtime(unittest.TestCase):
         self.assertFalse(other.primary)
         self.assertTrue(owner.requested(300))
 
+    def test_launch_request_retains_first_menu_and_order(self):
+        requests=app.LaunchRequests()
+        self.assertFalse(requests.ready.is_set())
+        requests.put(4)
+        requests.put_nowait(2)
+        self.assertTrue(requests.ready.is_set())
+        self.assertEqual([requests.get_nowait(),requests.get_nowait()],[4,2])
+
+    @unittest.skipUnless(os.name=="nt","Signal natif Windows")
+    def test_background_wait_ends_on_tray_exit_menu_or_relaunch(self):
+        for action in ("exit","menu","reopen","tray_error"):
+            with self.subTest(action=action):
+                scope="UnifiedTest."+uuid.uuid4().hex
+                owner=app.rt.Instance(False,scope,False)
+                self.addCleanup(owner.close)
+                desk=MagicMock()
+                def tray(stop,requests,**kwargs):
+                    if action=="exit":stop.set()
+                    elif action=="menu":requests.put(4)
+                    elif action=="tray_error":raise OSError()
+                    else:
+                        other=app.rt.Instance(False,scope,True)
+                        other.close()
+                    if not stop.wait(3):stop.set()  # Borne en cas de régression.
+                with patch.object(app.rt,"instance",owner,create=True),patch.object(app.rt,"tray",tray), \
+                     patch.object(app,"tray_logo",return_value=None),patch.object(app,"work"), \
+                     patch.dict(sys.modules,{"desk71":desk}):
+                    app.loop(self.agent,True)
+                if action=="exit":desk.application.assert_not_called()
+                else:
+                    desk.Unified.return_value.reveal.assert_called_once_with()
+                    pages=desk.Unified.call_args.args[2]
+                    self.assertEqual(pages.get_nowait(),4 if action=="menu" else 0)
+                    self.assertTrue(pages.empty())
+
     def test_seed_contains_neither_private_names_nor_paths(self):
         from stage71 import seed_items
         snap={"repos":[dict(repo="demo/atlas",active=True,approved=True,id="ref")]}

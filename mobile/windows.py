@@ -240,6 +240,7 @@ class Agent:
                 oc=other["command"]
                 if (other.get("layout")==2 and other["state"] not in ("cancelled","error")
                     and not other.get("recycled") and not other.get("recycling72")
+                    and other.get("managed731")==job.get("managed731")
                     and other["id"]!=job["id"] and oc["repo"]==c["repo"] and oc["release"]==c["release"]
                     and oc["tag"]==c["tag"] and asset_format(oc["file"]) not in ARCHIVES
                     and other.get("location71")==job.get("location71") and other.get("copy")==1
@@ -337,6 +338,9 @@ class Agent:
             job = dict(id=ident, command=c, tracked73=True, state="queued", bytes=0, seq=1, speed=0)
             location=self.settings.get("selected71",{}).get(c["repo"])
             if location:job["location71"]=location
+            # Reçu local, jamais déduit de l'âge d'un dossier ou d'une ancienne
+            # commande rejouée. Ne pas mélanger ces sorties avec celles de 7.3.0.
+            job["managed731"]=not (location or c.get("zipOnly") or c.get("browserExtension72"))
             self.assign_title(job)
             with self.db:
                 self.db.execute("INSERT INTO operations VALUES(?,1,?)", (ident, json.dumps(job)))
@@ -397,6 +401,8 @@ class Agent:
             tick()
             if folder.exists():
                 require(any(t is not j and t["state"]=="done" and t.get("fileHash")
+                    and t.get("managed731")==j.get("managed731")
+                    and not t.get("recycling72") and not t.get("recycled")
                     and t["command"]["repo"]==c["repo"] and t["command"]["release"]==c["release"]
                     and self.folder(t)==folder and self.valid_file(t) for t in self.jobs.values()))
             else:
@@ -565,7 +571,8 @@ class Agent:
         if cleanup72.protected_transfer(self,current):return
         if not hasattr(self,"protected_paths73") and (self.root/"installs72/policy.dpapi").exists():return
         for j in list(self.jobs.copy().values()):
-            if (j is current or not j.get("tracked73") or j.get("location71") or j.get("recycled") or j.get("recycling72")
+            if (j is current or j.get("managed731") is not True or not j.get("tracked73")
+                    or j.get("location71") or j.get("recycled") or j.get("recycling72")
                     or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
                     or j.get("layout")!=2 or j["command"]["repo"]!=current["command"]["repo"]
                     or compare_versions(j["command"]["tag"],current["command"]["tag"])!="Mise à jour disponible"
@@ -573,8 +580,7 @@ class Agent:
             try:
                 src=self.folder(j)
                 if src.parent!=self.folder(current).parent or cleanup72.protected_path(self,src):continue
-                if cleanup72.identity(src)!=j.get("output72") or not self.valid_folder(j):continue
-                if j.get("pinned72") or cleanup72.protected_transfer(self,j) or cleanup72.extension_files(src):continue
+                if j.get("pinned72") or cleanup72.protected_transfer(self,j) or not cleanup72.movable(self,src,[j]):continue
                 dest=self.folder(dict(j,archived71=True))
                 if cleanup72.protected_path(self,dest):continue
                 dest.parent.mkdir(exist_ok=True)
@@ -656,7 +662,7 @@ class Agent:
         if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.0 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.1 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
