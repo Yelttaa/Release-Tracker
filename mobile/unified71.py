@@ -1,4 +1,4 @@
-"""Client Windows V7.1. Une boucle de commandes, une icône et une fenêtre différée."""
+"""Client Windows V7.2. Une boucle de commandes, une icône et une fenêtre différée."""
 import ctypes
 import json
 import queue
@@ -46,6 +46,14 @@ class Client:
         self.recheck=threading.Event()
         self.recheck.set()
         self.review_lock=threading.Lock()
+        self.baseline72=[i for i,j in getattr(agent,"jobs",{}).items() if j.get("state")=="done"
+                         and not j.get("command",{}).get("auto72")]
+        agent.install_capable72=True
+        self.cleanup_at=0
+
+    def mod_action(self,op,repo_id="",**params):
+        from modservice72 import action
+        return action(self,op,repo_id,**params)
 
     def remember(self):
         save_private(self.agent.root/"settings71.dpapi",self.settings)
@@ -120,9 +128,15 @@ class Client:
             return tag,result
 
     def review(self):
+        from modservice72 import service
+        installs=service(self)
+        installs.review()
+        import cleanup72
+        cleanup72.review(installs)
         if not self.settings.get("installations"):return
         snapshot=self.load()
         for r in snapshot["repos"]:
+            if installs.local.get(r["id"],{}).get("allowed"):continue
             if r.get("active") and r.get("approved") and self.settings["installations"].get(r["repo"].lower()):
                 self.verify(r)
 
@@ -168,6 +182,7 @@ def work(agent,stop,wake,client):
             if client.pending and not client.conflict:
                 with client.lock:client.flush()
             pause=agent.poll()
+            if getattr(agent,"install_requests",None) or time.time()*1000>=getattr(client,"cleanup_at",float("inf")):client.recheck.set()
             with agent.lock:
                 completed=sum(j["state"]=="done" for j in agent.jobs.values())
             if last!=completed:

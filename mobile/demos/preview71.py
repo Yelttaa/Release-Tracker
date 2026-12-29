@@ -28,7 +28,8 @@ def run():
 
     def signature():
         return tuple(path.stat().st_mtime_ns for path in
-            (HERE/"desk71.py",HERE.parent/"desktop65.py",HERE.parent/"model65.py",HERE.parent/"art65.py"))
+            (HERE/"desk71.py",HERE/"modui72.py",HERE/"modengine72.py",HERE/"modguide72.py",
+             HERE/"modservice72.py",HERE/"cleanup72.py",HERE.parent/"desktop65.py",HERE.parent/"model65.py",HERE.parent/"art65.py"))
     path=HERE/".local/qt-state.txt"
     win=None
     last=None
@@ -39,8 +40,9 @@ def run():
             if now==last:return
             last=now
             if win:
-                for name in ("model65","art65","desktop65","desk71"):
-                    importlib.reload(sys.modules[name])
+                for name in ("model65","art65","desktop65","modguide72","modengine72","cleanup72","modservice72","modui72","desk71"):
+                    if name in sys.modules:importlib.reload(sys.modules[name])
+                if hasattr(client,"installations72"):del client.installations72
             frame=bounds(win)
             new=desk71.Unified(client)
             if win:
@@ -59,7 +61,7 @@ def run():
             if win:
                 win.sync_timer.stop();win.shutdown();win.deleteLater()
             win=new
-            path.write_text(f"Qt 7.1 {now[0]} {new.geometry().x()} {new.width()}",encoding="utf8")
+            path.write_text(f"Qt 7.2 {now[0]} {new.geometry().x()} {new.width()}",encoding="utf8")
         except Exception as e:
             frames=traceback.extract_tb(e.__traceback__)
             path.write_text(type(e).__name__+" "+str([(Path(f.filename).name,f.lineno) for f in frames]),encoding="utf8")

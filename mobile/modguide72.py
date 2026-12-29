@@ -85,6 +85,9 @@ def fetch(repo, tag, reader=read_public):
 
     body = document(api+"/releases/tags/"+ref, 900000)
     if body.get("tag_name")==tag:
+        result["releaseId"] = body.get("id")
+        result["withdrawn"] = body.get("draft") is True
+        result["published"] = {}
         note = body.get("body") or ""
         if not isinstance(note, str) or len(note)>60000: result["complete"] = False
         if isinstance(note, str): result["release"] = note[:60000]
@@ -96,6 +99,7 @@ def fetch(repo, tag, reader=read_public):
                 filename = asset.get("name") if isinstance(asset,dict) else None
                 if isinstance(filename,str) and 0 < len(filename) <= 255 and "/" not in filename and "\\" not in filename:
                     result["files"].append(filename)
+                    result["published"][filename]=[asset.get("id"),asset.get("size")]
                 else: result["complete"] = False
     else: result["complete"] = False
     tree = document(api+"/git/trees/"+ref+"?recursive=1", 2500000)

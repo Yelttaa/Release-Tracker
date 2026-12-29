@@ -251,8 +251,11 @@ def _config_proposal(path, new):
     return result
 
 
-def game_running(root):
-    """Détecte les processus dont l'image exécutable est dans la racine choisie."""
+def game_running(root, game=None):
+    """Repère les processus de la racine ou du jeu associé sans ouvrir leur contenu."""
+    if game is not None:
+        game=_safe(game)
+        _check(game.is_file() and game.suffix.lower()==".exe","game","Jeu associé introuvable.")
     if os.name != "nt":
         raise Blocked("game", "Vérification des processus indisponible.")
     from ctypes import wintypes as w
@@ -275,8 +278,9 @@ def game_running(root):
         try:
             image = ctypes.create_unicode_buffer(32768)
             size = w.DWORD(len(image))
-            if query(handle, 0, image, ctypes.byref(size)) and Path(image.value).is_relative_to(root):
-                return True
+            if query(handle, 0, image, ctypes.byref(size)):
+                path=Path(image.value)
+                if path.is_relative_to(root) or path==game:return True
         finally:
             kernel.CloseHandle(handle)
     return False

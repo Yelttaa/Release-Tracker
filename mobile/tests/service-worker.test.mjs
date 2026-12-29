@@ -42,6 +42,18 @@ test('Web Push à froid et à chaud, badge et lien limité à la fiche demandée
   }
 })
 
+test('Une installation ouvre sa propre fiche et conserve des alertes distinctes',async()=>{
+  for(const foreground of [true,false]){
+    const sw=service(foreground)
+    for(const event of ['first','second'])await sw.push({v:71,type:'installation',event,release:'gh-123',installation:'repo-1',
+      display:{title:'📦 Exemple',body:'Prêt à installer'}})
+    assert.notEqual(sw.notifications[0].tag,sw.notifications[1].tag)
+    await sw.click()
+    assert.deepEqual(sw.targets,[foreground?'focus':'https://tracker.example.invalid/#i/repo-1'])
+    if(foreground)assert.equal(sw.messages[0].installation,'repo-1')
+  }
+})
+
 test('Un identifiant mal formé ouvre seulement la boîte interne. Les données privées restent hors du cache technique',async()=>{
   const sw=service()
   await sw.push({release:'https://example.invalid/',unread:-1})

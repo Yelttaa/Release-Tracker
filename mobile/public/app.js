@@ -3,6 +3,7 @@ import {repos,alerts,transfers,settings,sheet,repoList} from './pages.js'
 import {icon} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
 import {appVersion} from './build.js'
+import {guideRelease,installCandidate,installOptions} from './install72.js'
 
 document.title='Release Tracker · V'+appVersion+' Unified'
 
@@ -98,7 +99,8 @@ function message(text){
 function notice(n){
   $('#notice')?.remove()
   clearTimeout(noticeTimer)
-  $('#phone').insertAdjacentHTML('beforeend',btn(n.type?.startsWith('expiry-')?'diag':n.release?'detail':'history','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
+  const installation=n.type==='installation'&&n.source
+  $('#phone').insertAdjacentHTML('beforeend',btn(installation?'installation':n.type?.startsWith('expiry-')?'diag':n.release?'detail':'history','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',installation||n.release))
   $('.notice').id='notice'
   noticeTimer=setTimeout(()=>$('#notice')?.remove(),6800)
 }
@@ -112,6 +114,7 @@ function tick(){
   if($('#next'))$('#next').textContent=offline||!state.next?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
 }
 function readOnly(){
+  for(const control of document.querySelectorAll('select[data-option],[data-action=installVerify],[data-action=installAnalyze],[data-action=installRequest]'))control.disabled=offline
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
     if(['star','follow','followBeta','policy','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert','sourceTranslate'].includes(name)&&
@@ -156,7 +159,7 @@ function render(animated=false){
   nav.hidden=false
   $('#offline').hidden=!offline
   if(offline)$('#offline').textContent='Hors ligne · Données du '+short(lastSync)+' à '+clock(lastSync)
-  if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','diag','detail','repoInfo','history'].includes(popup)){
+  if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','diag','detail','repoInfo','installation','history'].includes(popup)){
     const [,html]=sheet(state,popup,item,offline)
     const content=$('#sheet-body')
     if(content&&lastSheet!==html){
@@ -193,9 +196,10 @@ function modal(heading,body){
 function show(type,id=''){
   popup=type;item=id
   if(type==='detail')void loadNotes(id)
+  if(type==='installation')void loadGuide()
   const content=sheet(state,type,id,offline)
   if(content)modal(...content)
-  if(type==='repoInfo'&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
+  if(['repoInfo','installation'].includes(type)&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
 }
 function go(name){
   if(!state||!tabs.includes(name))return
@@ -315,10 +319,11 @@ function apply(value){
   if(json!==stamp||previous){
     stamp=json;state=value
     if(popup==='detail'&&dlg.open)void loadNotes(item)
+    if(popup==='installation'&&dlg.open)void loadGuide()
     if(value.demo||value.prefs.cache){
       localStorage.removeItem('rt-contact')
       // Le cache connecté est volontaire. Ne garder ni appareil, ni commande, ni identifiant de session.
-      const {devices,commands,notices,vapid,...snapshot}=value
+      const {devices,commands,installRequests,notices,vapid,...snapshot}=value
       const cached={...snapshot,commands:[],notices:[],devices:[],saved:Date.now()}
       try{localStorage.setItem(cacheKey,JSON.stringify(cached))}catch{}
     }else{
@@ -336,7 +341,7 @@ function apply(value){
   }
 }
 function plan(){
-  const moving=popup==='repoInfo'&&state?.prefs.sync||state?.pc&&(state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+  const moving=['repoInfo','installation'].includes(popup)&&state?.prefs.sync||state?.pc&&(state.installRequests?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
   nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
@@ -401,7 +406,7 @@ async function act(kind,target,value){
       const issued=$('.pincode')
       setTimeout(()=>{if(issued.isConnected)issued.textContent='Code expiré'},120000)
     }
-    if((kind!=='test'&&kind!=='publish')||res.message?.includes('différé'))message(res.message)
+    if(!['test','publish','install-request'].includes(kind)||res.message?.includes('différé'))message(res.message)
     return true
   }catch(err){
     if(!err.status){offline=true;render();plan()}
@@ -410,6 +415,11 @@ async function act(kind,target,value){
   finally{control?.classList.remove('spinning');busy=false}
 }
 let latestNote=null
+function loadGuide(){
+  const r=state.repos.find(r=>r.id===item&&r.active)
+  const p=guideRelease(r)
+  if(p&&r.translate!==false)return loadNotes(p.id)
+}
 async function loadNotes(id){
   const p=releases(state).find(v=>v.p.id===id)?.p
   if(!p?.detail||p.withdrawn||offline||p.original)return
@@ -417,7 +427,9 @@ async function loadNotes(id){
   if(latestNote?.key===key){Object.assign(p,latestNote.value);render();return}
   try{
     const {detail,original,notes}=await request('notes',{target:id})
-    if(!state||popup!=='detail'||item!==id||p.detail!==detail)return
+    if(!state||p.detail!==detail)return
+    const sameSheet=popup==='detail'&&item===id||popup==='installation'&&guideRelease(state.repos.find(r=>r.id===item))?.id===id
+    if(!sameSheet)return
     const current=releases(state).find(v=>v.p.id===id)?.p
     if(current?.detail!==detail||p.aiStatus!==current.aiStatus||p.aiRevision!==current.aiRevision)return
     latestNote={key,value:{original,notes}}
@@ -451,7 +463,10 @@ async function detail(id){
 function route(){
   if(!state)return
   const key=location.hash.slice(1)
-  if(/^p\/[\w-]{1,60}$/.test(key)){
+  if(/^i\/[\w-]{1,60}$/.test(key)){
+    go('repo')
+    show('installation',key.slice(2))
+  }else if(/^p\/[\w-]{1,60}$/.test(key)){
     if(offline&&!releases(state).some(v=>v.p.id===key.slice(2)))pendingRelease=key.slice(2)
     go('bell');detail(key.slice(2))
   }else go(tabs.includes(key)?key:'home')
@@ -465,6 +480,20 @@ document.addEventListener('click',async ev=>{
   if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
+  if(k==='installation'){
+    $('#notice')?.remove()
+    return show('installation',id)
+  }
+  if(['installRequest','installVerify','installAnalyze'].includes(k)){
+    const r=state.repos.find(r=>r.id===id)
+    if(!r)return message('Dépôt indisponible')
+    if(k==='installRequest'){
+      const candidate=installCandidate(state,r)
+      if(!candidate||!confirm('Demander au PC d’installer '+r.name+' '+candidate.tag+' selon la méthode déjà autorisée ?'))return
+      return act('install-request',id,{kind:'install',tag:candidate.tag,method:r.installState.approvedMethod})
+    }
+    return act('install-request',id,k==='installVerify'?'verify':'analyze')
+  }
   if(k==='resync')return resync()
   if(k==='lab-delay'||k==='lab-series')return act(k)
   if(k==='ignore'){
@@ -589,6 +618,19 @@ document.addEventListener('input',ev=>{
   }
 })
 document.addEventListener('change',async ev=>{
+  if(ev.target.dataset.option){
+    const select=ev.target
+    const {option:field,target}=select.dataset
+    const row=target==='global'?state?.prefs:state?.repos.find(r=>r.id===target)
+    if(!row)return
+    const before=row.install72?.[field]??null
+    const next=select.value===''?null:field==='method'?select.value:select.value==='true'
+    const original=target==='global'?String(installOptions(state)[field]):String(before??'')
+    select.disabled=true
+    if(!await act('install-pref',target,{field,before,next}))select.value=original
+    select.disabled=offline
+    return
+  }
   if(ev.target.id==='source'){alertSource=ev.target.value;render();return}
   if(ev.target.id==='pushMode'){
     if(!await change(state.prefs,'pushMode',ev.target.value))ev.target.value=state?.prefs.pushMode||'detailed'
@@ -711,6 +753,13 @@ navigator.serviceWorker?.addEventListener('message',async event=>{
     }
     return
   }
+  const installation=event.data?.installation
+  if(typeof installation==='string'&&/^[\w-]{1,60}$/.test(installation)){
+    await sync(true)
+    if(state){go('repo');show('installation',installation)}
+    else message('Fiche disponible à la reconnexion')
+    return
+  }
   const id=event.data?.release
   if(typeof id==='string'&&/^[\w-]{1,60}$/.test(id)){
     if(!await sync(true)&&(!state||!releases(state).some(v=>v.p.id===id))){
@@ -795,7 +844,7 @@ async function start(){
   route()
   if(last){
     pane.scrollTop=last.y
-    if(['detail','devices','jobInfo','connection','repoInfo','diag','history'].includes(last.popup))show(last.popup,last.item)
+    if(['detail','devices','jobInfo','connection','repoInfo','installation','diag','history'].includes(last.popup))show(last.popup,last.item)
   }
 }
 setInterval(()=>{

@@ -277,3 +277,18 @@ body.typing dialog #toast{top:calc(6px + var(--shift,0px));bottom:auto}
 .asset-size{font-variant-numeric:tabular-nums;color:var(--sub);white-space:nowrap;font-size:13px}
 .asset-state{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--sub)}
 .asset-state .row{font-size:13px;color:var(--a);width:auto}
+.installState{color:var(--a);background:color-mix(in srgb,var(--a) 10%,#0d1416);padding:16px;border-radius:20px;overflow-wrap:anywhere}
+.installState strong{display:flex;align-items:center;gap:10px}
+.installState p{font-size:14px;line-height:1.45;margin-top:8px;color:#c1d5d0}
+.installState.attention{background:#2b231a;color:#ffc886}
+.installState.attention p{color:#e0caaa}
+.installLink.attention .sub,.installLink.attention>svg:first-child{color:#ffc886}
+.installHelp{margin:10px 5px 0}
+.installNow{padding-block:12px;overflow-wrap:anywhere}
+.installOption{padding:10px 0;gap:8px}
+.installOption select{flex:0 0 8.6em;min-height:44px}
+.installOption.method select{flex-basis:100%}
+.installOption select:disabled{opacity:.55}
+.installOption option{color:#f3f6fa;background:#202529}
+.installOption option:disabled{color:#9ba4ae}
+.installGuide{padding:0 6px}

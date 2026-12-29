@@ -1,4 +1,5 @@
 import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
+import {declareExtraction} from './public/install72.js'
 // États partagés entre le relais et la démonstration. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
 export const id=()=>randomUUID()
@@ -51,7 +52,7 @@ export function can(s,kind,target,repeat=false,asset) {
       !s.jobs.some(j=>j.release===target&&matchAsset(j,a)&&j.state!=='cancelled'&&!(repeat&&j.state==='done'))
   }
   const j=s.jobs.find(job=>job.id===target)
-  if(kind==='folder')return j?.state==='done'&&(!!j.extracted||(!!j.zipOnly||!!j.fileOnly)&&!!j.verified)
+  if(kind==='folder')return j?.state==='done'&&!j.recycled&&(!!j.extracted||(!!j.zipOnly||!!j.fileOnly)&&!!j.verified)
   if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)
   if(!j||finished(j))return false
   if(kind==='pause')return ['queued','running'].includes(j.state)
@@ -119,7 +120,7 @@ function progress(s,now) {
     Object.assign(j,{state:'done',extracted:true,removed:true,verified:true,extraction:100})
     j.at=now
     r.extracted=true;r.downloaded=p.tag;r.downloadedAt=now;r.downloadedRelease=p.id
-    if(r.installAfter??s.prefs.installAfter){r.local=p.tag;r.localOrigin='policy'}
+    if(declareExtraction(s,r)){r.local=p.tag;r.localOrigin='policy'}
     activity(s,r.name+' '+p.tag+' extrait sur le PC','check',now)
     alert(s,p.id,'Extraction simulée terminée',now)
   }
@@ -279,6 +280,7 @@ export function act(s,{kind,target,value},device,now){
       if(s.live&&value&&!r.active)need(s.repos.filter(x=>x.active).length<20,'Limite de 20 dépôts actifs')
       r.active=value
       if(!value){
+        if(s.installRequests)s.installRequests=s.installRequests.filter(c=>c.target!==r.id)
         const ids=r.releases.map(p=>p.id)
         s.commands=s.commands.filter(c=>!ids.includes(c.target))
         s.reminders=s.reminders.filter(v=>!ids.includes(v.release))
@@ -333,6 +335,7 @@ export function act(s,{kind,target,value},device,now){
     need(valid)
     need(!['start','end'].includes(target)||value!==s.prefs[target==='start'?'end':'start'],'Choisis deux heures différentes')
     s.prefs[target]=value
+    if(target==='keepZip'&&s.prefs.install72)delete s.prefs.install72.deleteZip
     if(['digest','digestAt','alerts'].includes(target))delete s.digestDue
     if(target==='digest'&&!value)s.notices=s.notices.filter(n=>n.type!=='digest'||!n.deferred)
     if(target==='alerts'&&!value)s.notices=[]

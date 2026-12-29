@@ -37,6 +37,10 @@ class Demo:
     def load(self):
         return self.call("desktop")
 
+    def mod_action(self,op,repo_id="",**params):
+        from modservice72 import action
+        return action(self,op,repo_id,**params)
+
     def change(self,**params):
         return self.call("action",dict(params,stamp=int(time.time()*1000),nonce=str(uuid.uuid4())))
 
@@ -84,19 +88,34 @@ def presentation(data):
 
 
 from dashboard71 import Dashboard
+from modui72 import Installations
 
 
 class Unified(Dashboard,Window):
     unified=True
+    page_titles=Window.page_titles+["Installations"]
+    page_icons=Window.page_icons+["folder"]
+    page_descriptions=Window.page_descriptions+["Méthodes, fichiers et interventions sur ce PC"]
+    page_order=(0,1,2,3,9,4,5,6,7,8)
+
+    def extra_page(self,page):
+        if page==9:self.mods.page()
+
+    def fit_page(self):
+        super().fit_page()
+        if self.page==9:self.mods.fit()
+        elif self.page==8 and self.settings_page==2:self.mods.fit_settings()
 
     def __init__(self,client,stop=None,requests=None):
         self.client=client
+        self.mods=Installations(self)
         self.file_preview=client.preview
         self.version=updater71.display_version()
         self.environment="Démo liée" if client.preview else "V"+self.version
         self.details=None
         self.detail_key=None
         self.transfers={}
+        self.recycled_ids=set()
         self.data={}
         self.last_sync=0
         self.error=False
@@ -143,7 +162,10 @@ class Unified(Dashboard,Window):
         self.last_sync=time.time()
         if not self.client.preview:
             self.sync_timer.setInterval(3500 if self.detail_key else 10000 if self.client.idle else 4000)
-        if data==self.data:return
+        recycled={j["id"] for j in data.get("jobs",[]) if self.is_recycled(j)}
+        cleanup_changed=self.recycled_ids!=recycled
+        if data==self.data and not cleanup_changed:return
+        self.recycled_ids=recycled
         old_detail=next((x for x in self.data.get("repos",[]) if x["id"]==self.detail_key),None)
         self.data=data
         accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
@@ -161,10 +183,13 @@ class Unified(Dashboard,Window):
         for r in data["repos"]:self.cfg.setdefault("aliases",{}).setdefault(r["repo"].lower(),r["name"])
         if self.detail_key and self.details and self.details.isVisible():
             updated=next((row for row in self.rows if row[3]["source"]["id"]==self.detail_key),None)
-            if updated and updated[3]["source"]!=old_detail and application().activeModalWidget()==self.details:
+            if updated and (updated[3]["source"]!=old_detail or cleanup_changed) and application().activeModalWidget()==self.details:
                 self.details.accept()
                 self.detail(updated)
         if self.page in (1,2):self.draw_table()
+        elif self.page==9:
+            self.mods.redraw()
+            self.mods.reload()
         elif self.page!=8 or self.settings_page==0:self.navigate(self.page)
         self.update_status()
 
@@ -296,9 +321,28 @@ class Unified(Dashboard,Window):
         if changes:self.send(*changes)
         else:self.say("Aucun nouveau fichier compatible. Consulte la fiche pour ouvrir un dossier existant.")
 
+    def is_recycled(self,job):
+        jobs=getattr(getattr(self.client,"agent",None),"jobs",{})
+        return bool(job.get("recycled") or jobs.get(job["id"],{}).get("recycled"))
+
+    def recycled_download(self,rid):
+        repo=next((r for r in self.data.get("repos",[]) if r["id"]==rid),None)
+        if not repo:return None
+        tag=repo.get("downloaded") or repo["summary"].get("tag")
+        release=next((p for p in repo["releases"] if p["tag"]==tag),None)
+        if release:
+            job=self.job(release)
+            if job and self.is_recycled(job):return release
+        return None
+
     def job(self,p,file=None):
-        return next((j for j in self.data.get("jobs",[]) if j["release"]==p["id"] and
-                     j["state"]!="cancelled" and (file is None or (j.get("file") or p["file"])==file)),None)
+        retired=None
+        for j in self.data.get("jobs",[]):
+            if j["release"]!=p["id"] or j["state"]=="cancelled":continue
+            if file is not None and (j.get("file") or p["file"])!=file:continue
+            if not self.is_recycled(j):return j
+            retired=j
+        return retired
 
     def file_info(self,p):
         files=p.get("archives") or [p]
@@ -371,6 +415,7 @@ class Unified(Dashboard,Window):
         def category():
             value,ok=QInputDialog.getText(box,"Catégorie","Catégorie commune",text=r.get("category",""))
             if ok:set_value("category",value.strip())
+        self.mods.detail_section(r,v)
         evidence_bar(self,box,v,row,installed,lambda:set_value("local",r["downloaded"]))
         bar,h=line(True)
         h.addWidget(button("Modifier la version",installed,"repos"))
@@ -410,9 +455,13 @@ class Unified(Dashboard,Window):
             if self.eligible(p):
                 h.addWidget(button("Télécharger",lambda p=p:self.request_files(p),"down","main"))
             if job and job["state"]=="done":
-                h.addWidget(button("Dossier",lambda j=job:self.send(action("folder",j["id"])),"folder"))
-                h.addWidget(button("",lambda p=p:self.again(p),"down"))
-                h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
+                if self.is_recycled(job):
+                    h.addWidget(badge("Dossier mis à la Corbeille",DIM))
+                    if self.eligible(p,True):h.addWidget(button("Télécharger à nouveau",lambda p=p:self.again(p),"down"))
+                else:
+                    h.addWidget(button("Dossier",lambda j=job:self.destination(j["id"]),"folder"))
+                    h.addWidget(button("",lambda p=p:self.again(p),"down"))
+                    h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
             elif job and job["state"]=="error":
                 h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
             if h.count()>1 or self.screen().availableGeometry().width()<700:
@@ -476,7 +525,7 @@ class Unified(Dashboard,Window):
             self.search.parentWidget().layout().addWidget(self.toolbar_button(690,"Installations",lambda:review_all(self),"folder"))
 
     def again(self,p):
-        if QMessageBox.question(self,"Nouvelle copie","Télécharger une autre copie en préservant le dossier existant ?")==QMessageBox.Yes:
+        if QMessageBox.question(self,"Nouvelle copie","Télécharger à nouveau sans remplacer les fichiers existants ?")==QMessageBox.Yes:
             self.request_files(p,True)
 
     def open_url(self,url):
@@ -520,8 +569,10 @@ class Unified(Dashboard,Window):
                 state=url.rsplit(".",1)[-1].upper()+" vérifié"
             if j["state"] in windows.END:
                 done=j["state"]=="done"
+                recycled=self.is_recycled(j)
+                if recycled:state="Dossier mis à la Corbeille"
                 history.append((url,[j["at"]//1000,state,"","",total,"SHA-256 vérifié" if j.get("verified") else "",
-                                     total if done else 0,j["id"] if done else ""]))
+                                     total if done else 0,j["id"] if done and not recycled else ""]))
             else:
                 self.transfers[url]=dict(id=j["id"],state=state,total=total,speed=j.get("speed",0),
                     received=j.get("bytes",int(total*j.get("percent",0)/100)),expanded=100,unpacked=int(j.get("extraction",0)))
@@ -530,7 +581,7 @@ class Unified(Dashboard,Window):
         if not self.client.preview:
             for url,item in history:
                 j=self.client.agent.jobs.get(item[7])
-                if j and j.get("proof") and j["state"]=="done":
+                if j and j.get("proof") and j["state"]=="done" and not j.get("recycled"):
                     self.past[url]=item[:7]+[str(self.client.agent.folder(j)),j["proof"],j["count"]]
 
     def jobs(self):
@@ -559,15 +610,17 @@ class Unified(Dashboard,Window):
             folder=windows.archive.safe_path(windows.Path(key))
             if folder.is_dir():windows.os.startfile(str(folder))
             return
-        if any(j["id"]==key and (j.get("extracted") or (j.get("zipOnly") or j.get("fileOnly")) and j["state"]=="done") for j in self.data["jobs"]):
+        if any(j["id"]==key and j["state"]=="done" and not self.is_recycled(j) for j in self.data["jobs"]):
             self.send(action("folder",key))
 
     def preferences(self):
+        if self.settings_page==2:return self.mods.settings()
         if self.settings_page!=0:
             return self.windows_settings()
         body,area=line(False,11,(2,2,10,10))
         self.canvas.addWidget(scroll(body),1)
         area.addWidget(text("Préférences communes",18,INK,True))
+        area.addWidget(button("Gestion des installations",lambda:self.settings(2),"folder"))
         prefs=self.data.get("prefs",{})
         for key,label,description in (
             ("zipOnly","Conserver les archives sans extraction","Vérifier et conserver l’archive sans l’extraire ni déclarer une installation."),
@@ -605,6 +658,7 @@ class Unified(Dashboard,Window):
         body,area=line(False,12,(2,2,10,10))
         self.canvas.addWidget(scroll(body),1)
         area.addWidget(button("Préférences communes",lambda:self.settings(0),"left","quiet"))
+        area.addWidget(button("Gestion des installations",lambda:self.settings(2),"folder"))
         prefs=self.data.get("prefs",{})
         card=Card()
         card.col.addWidget(text("Apparence sur les deux appareils",16,INK,True))
@@ -623,6 +677,30 @@ class Unified(Dashboard,Window):
                 if ok:self.send(patch(prefs,k,answer))
             h.addWidget(button(label+" · "+prefs.get(key,"—"),edit,"clock"))
         card.col.addWidget(bar)
+        area.addWidget(card)
+        card=Card()
+        row,h=line(True)
+        label="Nettoyer les téléchargements après 48 h"
+        h.addWidget(text(label,15,INK,True,wrap=True),1)
+        def cleanup(value):
+            if self.client.preview:return
+            settings=self.client.settings
+            previous=settings.get("cleanup48")
+            settings["cleanup48"]=value
+            try:self.client.remember()
+            except (OSError,ValueError):
+                if previous is None:settings.pop("cleanup48",None)
+                else:settings["cleanup48"]=previous
+                toggle.blockSignals(True)
+                toggle.setChecked(settings.get("cleanup48",True))
+                toggle.blockSignals(False)
+                self.say("Impossible d’enregistrer le réglage de nettoyage.")
+        toggle=Switch(True if self.client.preview else self.client.settings.get("cleanup48",True),cleanup,self.accent)
+        toggle.setAccessibleName(label)
+        toggle.setEnabled(not self.client.preview)
+        h.addWidget(toggle)
+        card.col.addWidget(row)
+        card.col.addWidget(text("Après 48 h, seuls les dossiers de téléchargement gérés et intacts sont déplacés dans la Corbeille. Les installations en attente sont exclues.",13,DIM,wrap=True))
         area.addWidget(card)
         card=Card()
         card.col.addWidget(text("Données de Windows",16,INK,True))

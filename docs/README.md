@@ -2,6 +2,10 @@
 
 Pour préparer un poste de développement, suivre le [guide du dépôt](../README.md). Pour configurer un nouveau relais, consulter le [guide de déploiement](DEPLOIEMENT.md). Sur une installation existante, conserver l’origine HTTPS, les identités et la base. La [procédure Windows](UNIFIED.md) décrit la récupération et le retour arrière.
 
+## Branche de développement 7.2
+
+Consulter le [guide des installations](INSTALLATIONS.md) pour la copie contrôlée, la gestion des configurations, les tests et la transition. Le manifeste 7.2 ajoute cinq modules au paquet de développement. Le manifeste 7.1 reste réservé aux lanceurs existants.
+
 ## Contrats de distribution
 
 **Windows.** Le lanceur existant recherche la dernière révision signée modifiant `mobile/release71.json`. Il vérifie une liste fermée de 21 chemins et le contenu de chaque fichier. Ces chemins comprennent neuf modules Python et le verrou des dépendances Qt à la racine, ainsi que onze fichiers sous `mobile/`. Le canal historique cherche aussi directement `Receiver.py`. Un déplacement vers `desktop/` demanderait d’abord une transition des lanceurs. Un simple module de redirection ne suffirait pas puisque le téléchargeur n’installe que les fichiers du manifeste.

@@ -172,6 +172,11 @@ class FitDialog(QDialog):
 
 
 class Window(QMainWindow):
+    page_titles=PAGES
+    page_icons=NAV
+    page_descriptions=DESCRIPTIONS
+    page_order=tuple(range(len(PAGES)))
+
     def __init__(self,rt,stop,requests,topic,isolated=False):
         super().__init__()
         self.rt,self.stop,self.requests,self.topic=rt,stop,requests,topic
@@ -385,7 +390,8 @@ class Window(QMainWindow):
 
     def side_profile(self):
         can_toggle=self.width()>=900 and self.height()>=510
-        return (self.expanded and can_toggle,self.height()<686,self.height()<438,can_toggle)
+        extra=max(0,len(self.page_order)-len(PAGES))
+        return (self.expanded and can_toggle,self.height()<686+46*extra,self.height()<438+36*extra,can_toggle)
 
     def build_side(self):
         if self.sidebar:
@@ -395,7 +401,7 @@ class Window(QMainWindow):
         self.side_mode=self.side_profile()
         wide,short,tiny,can_toggle=self.side_mode
         pad=8 if not wide else 13
-        side,col=line(False,2 if short else 5,(pad,3 if tiny else 9 if short else 21,pad,3 if tiny else 8 if short else 16))
+        side,col=line(False,0 if tiny else 2 if short else 5,(pad,3 if tiny else 9 if short else 21,pad,3 if tiny else 8 if short else 16))
         self.sidebar=side
         side.setObjectName("sidebar")
         side.setFixedWidth(219 if wide else 61)
@@ -408,7 +414,8 @@ class Window(QMainWindow):
             col.addWidget(brand)
             col.addSpacing(4 if short else 15)
         self.nav=[]
-        for i,title in enumerate(PAGES):
+        for i in self.page_order:
+            title=self.page_titles[i]
             if i in (0,4,8) and wide and not short:
                 if i:col.addSpacing(9)
                 bar,b=line(True)
@@ -419,7 +426,7 @@ class Window(QMainWindow):
                 col.addWidget(bar)
             if not wide and not i and can_toggle:
                 col.addWidget(button("",self.toggle_side,"menu","quiet"))
-            b=button("  "+title if wide else "",lambda n=i:self.navigate(n),NAV[i],"nav",DIM)
+            b=button("  "+title if wide else "",lambda n=i:self.navigate(n),self.page_icons[i],"nav",DIM)
             if not wide:b.setFixedWidth(45)
             if tiny:b.setStyleSheet("padding:0;text-align:center;min-height:24px")
             elif short and wide:b.setStyleSheet("padding-top:6px;padding-bottom:6px")
@@ -444,6 +451,9 @@ class Window(QMainWindow):
             h.addWidget(text(f"  v{self.version}   •   Unified" if getattr(self,"unified",False) else "  v6.5   •   "+("Aperçu" if self.demo else "En arrière-plan"),12,DIM))
             h.addStretch()
         quit_button=button("",self.stop.set,"power","quiet",DIM)
+        if tiny:
+            quit_button.setFixedHeight(24)
+            quit_button.setStyleSheet('padding:0;min-height:24px')
         quit_button.setToolTip("Quitter Release Tracker")
         f.setAccessibleName("Quitter")
         h.addWidget(quit_button)
@@ -459,13 +469,13 @@ class Window(QMainWindow):
         state=(self.page,unread,updates,self.side_mode)
         if state!=self.nav_key:
             self.nav_key=state
-            for i,b in enumerate(self.nav):
+            for i,b in zip(self.page_order,self.nav):
                 on=i==self.page
                 count={2:updates,4:unread}.get(i,0)
                 b.setObjectName("navOn" if on else "nav")
-                b.setText(("  "+PAGES[i]+(f"    {count}" if count else "")) if self.side_mode[0] else "")
-                b.setToolTip(PAGES[i]+(f" · {count}" if count else ""))
-                b.setIcon(icon(NAV[i],self.accent if on else DIM))
+                b.setText(("  "+self.page_titles[i]+(f"    {count}" if count else "")) if self.side_mode[0] else "")
+                b.setToolTip(self.page_titles[i]+(f" · {count}" if count else ""))
+                b.setIcon(icon(self.page_icons[i],self.accent if on else DIM))
                 b.style().unpolish(b)
                 b.style().polish(b)
         for label,value in zip(self.connections,[
@@ -492,8 +502,8 @@ class Window(QMainWindow):
         self.body.insertWidget(0,self.holder,1)
         title,h=line(True)
         info,v=line(False,4)
-        v.addWidget(text(PAGES[page],25,INK,True))
-        self.subtitle=text(DESCRIPTIONS[page],13,DIM,elide=True)
+        v.addWidget(text(self.page_titles[page],25,INK,True))
+        self.subtitle=text(self.page_descriptions[page],13,DIM,elide=True)
         v.addWidget(self.subtitle)
         h.addWidget(info,1)
         if getattr(self,"unified",False):h.addWidget(badge(self.environment,COLORS["blue"]))
@@ -505,7 +515,8 @@ class Window(QMainWindow):
         self.canvas.addWidget(title)
         builders=(self.overview,self.repositories,self.repositories,self.downloads,
                   self.timeline,self.timeline,self.backups,self.stats,self.preferences)
-        builders[page]()
+        if page<len(builders):builders[page]()
+        else:self.extra_page(page)
         self.fit_page()
         self.update_status()
         if previous!=page and previous>=0 and self.isVisible():
@@ -632,7 +643,7 @@ class Window(QMainWindow):
             self.update_status()
         self.fit_page()
         if self.side_mode[2]:
-            for b in self.nav:b.setFixedHeight(max(24,min(34,(self.height()-60)//9)))
+            for b in self.nav:b.setFixedHeight(max(24,min(34,(self.height()-30)//len(self.nav))))
 
     def table_size(self):
         area=self.width()-self.sidebar.width()-52

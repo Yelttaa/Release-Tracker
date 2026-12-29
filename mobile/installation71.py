@@ -45,7 +45,7 @@ def sources(agent,settings,name):
     with agent.lock:
         for j in agent.jobs.values():
             c=j["command"]
-            if c["repo"]!=name or j["state"]!="done" or not j.get("extracted") or not j.get("verified"):continue
+            if c["repo"]!=name or j.get("recycled") or j["state"]!="done" or not j.get("extracted") or not j.get("verified"):continue
             if not j.get("proof") or not j.get("count") or j.get("bytes")!=c["total"]:continue
             result.append([c["tag"],str(agent.folder(j)),j["proof"],j["count"]])
     return result

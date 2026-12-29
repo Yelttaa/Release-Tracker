@@ -19,7 +19,7 @@ function build(root) {
     if(name.endsWith('.webmanifest')) JSON.parse(bytes.toString())
     bundle.set('/'+name,{type,bytes})
   }
-  for(const name of ['index.html','app.js','ui.js','pages.js','art.js','style.css','app.webmanifest','sw.js','logo.svg','apple.png','192.png','512.png']){
+  for(const name of ['index.html','app.js','ui.js','pages.js','art.js','style.css','app.webmanifest','sw.js','install72.js','install-view.js','logo.svg','apple.png','192.png','512.png']){
     if(!bundle.get('/'+name)?.bytes.length)throw Error('Fichier manquant ou vide')
   }
   return bundle

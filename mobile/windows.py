@@ -234,6 +234,7 @@ class Agent:
             for other in self.jobs.values():
                 oc=other["command"]
                 if (other.get("layout")==2 and other["state"] not in ("cancelled","error")
+                    and not other.get("recycled") and not other.get("recycling72")
                     and other["id"]!=job["id"] and oc["repo"]==c["repo"] and oc["release"]==c["release"]
                     and oc["tag"]==c["tag"] and asset_format(oc["file"]) not in ARCHIVES
                     and other.get("location71")==job.get("location71") and other.get("copy")==1
@@ -241,7 +242,7 @@ class Agent:
                     job.update(layout=2,naming=71,copy=1)
                     return
         pending = {self.title(j).casefold() for j in self.jobs.values()
-                   if j.get("layout") == 2 and j["state"] != "cancelled" and j["id"] != job["id"]}
+                   if j.get("layout") == 2 and not j.get("recycled") and j["state"] != "cancelled" and j["id"] != job["id"]}
         for number in range(1,1001):
             attempt = dict(job, layout=2, naming=71, copy=number)
             folder = self.folder(attempt)
@@ -271,7 +272,7 @@ class Agent:
             return False
 
     def checked_destination(self, job):
-        require(self.can_open and job["state"] == "done" and job["verified"])
+        require(self.can_open and job["state"] == "done" and job["verified"] and not job.get("recycled") and not job.get("recycling72"))
         require((job["command"]["repo"] in self.approved or job["command"]["repo"] in self.automatic) and ORDER.fullmatch(job["id"]))
         fmt=asset_format(job["command"]["file"])
         if fmt not in ARCHIVES:
@@ -291,6 +292,9 @@ class Agent:
     def update(self, job, **fields):
         with self.lock:
             job.update(fields)
+            if fields.get("state")=="done" and getattr(self,"install_capable72",False):
+                from cleanup72 import remember
+                remember(self,job)
             job["seq"] += 1
             self.dirty.add(job["id"])
             with self.db:
@@ -443,7 +447,11 @@ class Agent:
         digest = self.file_hash(path)
         require(streamed==[digest] and original[:2]==j["identity"] and original[2]==c["total"])
         require(not reference or "sha256:" + digest == reference)
-        policy=self.settings.get("archive71",{}).get(c["repo"],{})
+        policy=dict(self.settings.get("archive71",{}).get(c["repo"],{}))
+        if getattr(self,"install_capable72",False) and isinstance(c.get("install72"),dict):
+            if c.get("openFolder") is False:policy["open"]=False
+            if c.get("keepOld") is False:policy.setdefault("keepVersions",False)
+            if c.get("keepZip") or c["install72"].get("deleteZip") is False:policy["keepZip"]=True
         if individual:
             self.publish_file(j,path,digest,tick)
             return self.open_result(j,policy)
@@ -519,7 +527,7 @@ class Agent:
         # Déplacer uniquement les sorties intactes appartenant à ce profil, jamais un dossier associé.
         from Receiver import compare_versions
         for j in list(self.jobs.copy().values()):
-            if (j is current or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
+            if (j is current or j.get("recycled") or j.get("recycling72") or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
                     or j.get("layout")!=2 or j["command"]["repo"]!=current["command"]["repo"]
                     or compare_versions(j["command"]["tag"],current["command"]["tag"])!="Mise à jour disponible"
                     or j.get("completedAt",0)>=current["completedAt"]):continue
@@ -588,14 +596,15 @@ class Agent:
     def poll(self):
         full = time.monotonic() >= self.sync_at
         fields = {"trust71":True}
+        if getattr(self,"install_capable72",False):fields["install72"]=True
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.1.2 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.2.0 Unified" if fields.get("install72") else "7.1.2 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
             # Le rapport reste publicable même si une future version ajoute des données locales.
-            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked")
+            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked","recycled")
             reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]}
                        for key in list(self.dirty)[:24]]
         if self.ack:
@@ -610,6 +619,7 @@ class Agent:
                 else:
                     remaining -= size
         result = self.api.send(op="poll", reports=reports, **fields)
+        if fields.get("install72"):self.install_requests=result.get("installRequests",[])
         with self.lock:
             self.ack = None
             for report in reports:

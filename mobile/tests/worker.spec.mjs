@@ -15,7 +15,7 @@ test('Distribution • le site public et le Worker excluent les outils, tests et
   assert.ok(assets.every(entry=>entry.isFile()))
   assert.deepEqual(assets.map(entry=>entry.name).sort(),[
     '_headers','192.png','512.png','app.js','app.webmanifest','apple.png','art.js','assets.js',
-    'build.js','index.html','logo.svg','outbox.js','pages.js','style.css','sw.js','ui.js','versions.js'
+    'build.js','index.html','install72.js','install-view.js','logo.svg','outbox.js','pages.js','style.css','sw.js','ui.js','versions.js'
   ].sort())
 
   // Inspecter les sources effectivement assemblées par Wrangler, dépendances transitives comprises.
@@ -24,7 +24,7 @@ test('Distribution • le site public et le Worker excluent les outils, tests et
     .filter(path=>!path.split('/').includes('node_modules'))
     .map(path=>path.replace(/^([.][.]\/)+/,''))
   assert.deepEqual(sources.sort(),[
-    'connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','notes71.mjs',
+    'connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','install72.mjs','public/install72.js','notes71.mjs',
     'notifications71.mjs','parallel.mjs','public/assets.js','public/versions.js','token-watch.mjs','worker.mjs'
   ].sort())
   const sample=JSON.parse(readFileSync('demos/sample.json','utf8'))
@@ -51,6 +51,36 @@ async function isolatedWorker(t,network,bindings={},fixture=''){
   const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
   return {mf,origin,call,sign,pc}
 }
+
+test('Worker SQLite local • demande d’installation préautorisée et confirmation du PC',async t=>{
+  const {call,sign,pc}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});')
+  const pin=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',pin)).headers.get('set-cookie').split(';')[0]
+  const repo={repo:'demo/atelier',bootstrap:[{id:7,tag_name:'v2',body:'Essai',published_at:new Date().toISOString(),
+    assets:[{name:'module.asi',id:10,size:10}]}]}
+  await pc({op:'poll',sources:[repo],install72:true})
+  const state=async()=>await (await call('state',null,cookie)).json()
+  const target=(await state()).repos[0].id
+  const mobile=(kind,value)=>call('action',sign({kind,target,value}),cookie)
+  const value={state:'ready',approvedMethod:'plugins',tag:'v2'}
+  assert.equal((await mobile('install-state',value)).status,403)
+  assert.equal((await call('pc',sign({op:'install-state',target,value}),cookie)).status,403)
+  assert.equal((await pc({op:'desktop-seed',items:[{id:target,downloaded:'v2',at:Date.now()}]})).status,200)
+  assert.equal((await mobile('install-request','install')).status,403)
+  assert.equal((await pc({op:'install-state',target,value})).status,200)
+  assert.equal((await mobile('install-request','install')).status,200)
+  assert.equal((await mobile('install-request','install')).status,200)
+  const poll=async()=>await (await pc({op:'poll',install72:true})).json()
+  const orders=(await poll()).installRequests
+  assert.equal(orders.length,1)
+  const done={op:'install-state',target,request:orders[0].id,value:{state:'verified',tag:'v2'}}
+  assert.equal((await pc(done)).status,200)
+  assert.equal((await pc(done)).status,200)
+  assert.deepEqual((await poll()).installRequests,[])
+  const s=await state()
+  assert.equal(s.repos[0].verifiedTag,'v2')
+  assert.equal(s.notices.filter(n=>n.stage==='verified').length,1)
+})
 
 test('Migration V7 déjà initialisée • copie privée unique et écriture atomique',async t=>{
   // Dans le Worker local seulement, reproduire la ligne SQLite de V7 Mobile

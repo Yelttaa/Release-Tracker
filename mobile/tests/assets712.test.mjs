@@ -91,6 +91,27 @@ test('Sélection en lot atomique, doublons par fichier, PC hors ligne, reprise, 
   assert.equal(t.pc('poll').command.repeat,true)
 })
 
+test('Corbeille • remontée tardive et nouvelle copie sans réactiver les anciens dossiers',()=>{
+  const t=devices()
+  assets(t)
+  const release='gh-21'
+  t.mobile('download',release,[31,33])
+  const first=t.pc('poll').command
+  const second=t.pc('poll',{ack:first.id,accepted:true}).command
+  const before=JSON.stringify(t.state().notices)
+  const old={id:first.id,state:'done',bytes:first.total,speed:0,verified:true,extracted:false,removed:false,count:0,seq:4,recycled:true}
+  t.pc('poll',{ack:second.id,accepted:true,reports:[old]})
+  assert.equal(JSON.stringify(t.state().notices),before)
+  assert.equal(t.state().repos[0].downloadRecycled,true)
+  const fresh={id:second.id,state:'done',bytes:second.total,speed:0,verified:true,extracted:true,removed:true,count:2,seq:1}
+  t.pc('poll',{reports:[fresh,{...old,seq:5}]})
+  assert.equal(t.state().repos[0].downloadRecycled,false)
+  assert.match(sheet(t.state(),'detail',release,false)[1],/Dossier mis à la corbeille.*data-action="again" data-id="31"/)
+  assert.throws(()=>t.win('folder',first.id))
+  t.win('folder',second.id)
+  assert.equal(t.pc('poll').command.target,second.id)
+})
+
 test('Une commande hors ligne ne peut pas être redirigée vers un autre fichier',()=>{
   const t=devices(),[entry]=assets(t)
   t.mobile('download','gh-21',31)

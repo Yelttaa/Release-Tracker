@@ -1,4 +1,6 @@
-# Release Tracker 7.1.5 Unified
+# Release Tracker 7.2 Unified · Développement
+
+La version stable reste la 7.1.5. La branche 7.2 introduit les installations gérées sur Windows et les demandes depuis l’iPhone. Lire le [guide des installations et du retour arrière](docs/INSTALLATIONS.md) avant tout essai. Cette branche ne doit pas remplacer directement le paquet stable.
 
 Release Tracker suit les publications GitHub depuis Windows et une application web installable sur iPhone. Les deux interfaces partagent le même catalogue. Le relais Cloudflare contrôle les dépôts toutes les 30 minutes, y compris lorsque le PC est éteint.
 
