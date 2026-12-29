@@ -661,9 +661,15 @@ class Window(QMainWindow):
                                     "active" if self.period==period else "quiet"))
         data=model.series(self.rows,self.period)
         card.col.addWidget(Trend(data,self.accent),1)
-        caption="UTC   ·   "+("Période partielle, jours inconnus omis" if any(v is None for d,v in data)
-                                 else f"{sum(v for d,v in data)} publications sur {self.period} jours")
-        card.col.addWidget(text(caption,11,DIM))
+        counts=[d.publications for d in data if d.measured]
+        total=sum(counts)
+        caption="UTC   ·   "+(f"{total} publication{'s' if total>1 else ''} sur {self.period} jours"
+                              if counts else "Aucun contrôle réussi sur la période")
+        if counts and any(d.measured<d.active for d in data):
+            caption+="   ·   Données partielles"
+        label=text(caption,11,DIM)
+        label.setWordWrap(True)
+        card.col.addWidget(label)
         return card
 
     def set_period(self,n):

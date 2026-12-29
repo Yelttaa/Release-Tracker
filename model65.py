@@ -4,6 +4,7 @@ import hashlib
 import re
 import time
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 
 
@@ -11,16 +12,24 @@ def midnight(stamp):
     return dt.datetime.fromtimestamp(stamp).date()
 
 
+class PublicationDay(NamedTuple):
+    day: dt.date
+    publications: int | None
+    measured: int
+    active: int
+
+
 def series(rows, days, today=None):
-    """Missing dates and incomplete coverage are unknown, never imputed zeros."""
+    """Un nouveau suivi ne doit pas masquer les détections des autres dépôts."""
     today=today or dt.datetime.now(dt.timezone.utc).date()
     active=[r[3].get("days",{}) for r in rows if r[2]]
     result=[]
     for offset in reversed(range(days)):
         day=today-dt.timedelta(days=offset)
-        samples=[history.get(day.isoformat()) for history in active]
-        result.append((day, sum(item[2] for item in samples)
-                       if samples and all(s and s[0]>s[1] for s in samples) else None))
+        key=day.isoformat()
+        samples=[s for history in active if (s:=history.get(key)) and s[0]>s[1]]
+        count=sum(s[2] for s in samples) if samples else None
+        result.append(PublicationDay(day,count,len(samples),len(active)))
     return result
 
 

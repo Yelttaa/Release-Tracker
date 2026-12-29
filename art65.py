@@ -315,8 +315,12 @@ class Trend(QWidget):
 
     def mouseMoveEvent(self,e):
         self.hover=max(0,min(len(self.data)-1,round((e.position().x()-30)*(len(self.data)-1)/(self.width()-52))))
-        day,value=self.data[self.hover]
-        QToolTip.showText(e.globalPosition().toPoint(),day.strftime("%d/%m")+"   ·   "+(str(value)+" publication(s)" if value is not None else "Données insuffisantes"),self)
+        sample=self.data[self.hover]
+        value=sample.publications
+        details="Aucun contrôle réussi" if value is None else f"{value} publication{'s' if value>1 else ''}"
+        if sample.measured and sample.measured<sample.active:
+            details+=f"   ·   {sample.measured}/{sample.active} dépôts mesurés"
+        QToolTip.showText(e.globalPosition().toPoint(),sample.day.strftime("%d/%m")+"   ·   "+details,self)
         self.update()
 
     def leaveEvent(self,e):
@@ -328,7 +332,7 @@ class Trend(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setFont(QFont("Segoe UI",8))
         data=self.data
-        mx=max([4]+[v for _,v in data if v is not None])
+        mx=max([4]+[d.publications for d in data if d.publications is not None])
         mx=((mx+3)//4)*4
         bottom=self.height()-26
         for n in range(5):
@@ -338,7 +342,8 @@ class Trend(QWidget):
             p.setPen(QColor(DIM))
             p.drawText(2,y+4,str(mx*n//4))
         points=[]
-        for i,(day,value) in enumerate(data):
+        for i,sample in enumerate(data):
+            day,value=sample.day,sample.publications
             x=30+(self.width()-52)*i/(len(data)-1)
             if len(data)==7 or i%5==0 or i==len(data)-1:
                 p.setPen(QColor(DIM))
@@ -362,7 +367,11 @@ class Trend(QWidget):
                 curve.lineTo(a.x(),bottom)
                 p.fillPath(curve,grad)
         for i,q in enumerate(points):
-            if q is None or (i!=self.hover and len(points)>7):continue
+            if q is None:continue
+            # Sur 30 jours un point isolé n'a aucune courbe pour le rendre visible.
+            if i!=self.hover and len(points)>7 and (
+                    (i>0 and points[i-1] is not None) or (i+1<len(points) and points[i+1] is not None)):
+                continue
             p.setPen(QPen(QColor(self.accent),2))
             p.setBrush(QColor(INK if i==self.hover else CARD))
             r=5 if i==self.hover else 3.5

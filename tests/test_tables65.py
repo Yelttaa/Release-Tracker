@@ -17,6 +17,31 @@ class TableTests(unittest.TestCase):
         cls.ui=desktop65
         cls.app=desktop65.application()
 
+    def test_partial_trend_tooltip_and_isolated_monthly_point(self):
+        from datetime import date
+        from PySide6.QtCore import QPointF
+        from PySide6.QtWidgets import QToolTip
+        from unittest.mock import Mock
+        import model65
+        rows=[["x/a",False,True,{"days":{"2026-01-08":[1,0,2]}}],["x/b",False,True,{}]]
+        for period in (7,30):
+            trend=self.ui.Trend(model65.series(rows,period,date(2026,1,8)),"#64e4c1")
+            trend.resize(600,186)
+            image=trend.grab().toImage()
+            scale=image.devicePixelRatio()
+            self.assertTrue(any(image.pixelColor(round(x*scale),round(y*scale)).name()=="#64e4c1"
+                                for x in range(572,585) for y in range(79,92)))
+            event=Mock()
+            event.position.return_value=QPointF(578,85)
+            with patch.object(QToolTip,"showText") as tip:
+                trend.mouseMoveEvent(event)
+                self.assertIn("2 publications",tip.call_args.args[1])
+                self.assertIn("1/2 dépôts mesurés",tip.call_args.args[1])
+                event.position.return_value=QPointF(30,85)
+                trend.mouseMoveEvent(event)
+                self.assertIn("Aucun contrôle réussi",tip.call_args.args[1])
+            trend.deleteLater()
+
     def test_selected_row_hover_and_star(self):
         import Receiver as rt
         from PySide6.QtCore import QEvent,QPointF,Qt

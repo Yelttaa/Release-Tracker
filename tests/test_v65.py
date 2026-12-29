@@ -80,14 +80,29 @@ class Regressions(unittest.TestCase):
         import model65 as m
         item={}
         rows=[["x/y",False,True,item]]
-        self.assertTrue(all(v is None for d,v in m.series(rows,30)))
+        self.assertTrue(all(d.publications is None for d in m.series(rows,30)))
         now=int(time.time())
         monitor.observe(item,now,publications=2)
         monitor.observe(item,now,publications=2)
-        self.assertEqual(m.series(rows,7)[-1][1],2)
+        self.assertEqual(m.series(rows,7)[-1].publications,2)
         self.assertEqual(m.totals(rows,7)[0],100)
         rows.append(["y/z",False,True,{}])
-        self.assertIsNone(m.series(rows,7)[-1][1])
+        point=m.series(rows,7)[-1]
+        self.assertEqual((point.publications,point.measured,point.active),(2,1,2))
+
+    def test_new_repository_preserves_previous_detections(self):
+        from datetime import date
+        today=date(2026,1,8)
+        rows=[["x/a",False,True,{"days":{"2026-01-05":[2,2,0],"2026-01-06":[2,1,4],
+                                        "2026-01-07":[1,0,0],"2026-01-08":[2,0,1]}}],
+              ["x/b",False,True,{"days":{"2026-01-07":[1,1,0],"2026-01-08":[2,0,2]}}],
+              ["x/c",False,False,{"days":{"2026-01-05":[1,0,7]}}]]
+        for days in (7,30):
+            samples=model65.series(rows,days,today)
+            self.assertEqual(len(samples),days)
+            self.assertEqual([s.publications for s in samples[-5:]],[None,None,4,0,3])
+            self.assertEqual([s.measured for s in samples[-5:]],[0,0,1,1,2])
+            self.assertTrue(all(s.active==2 for s in samples))
 
     def test_batch_partial(self):
         with patch.object(rt,"local_edits",return_value={}),patch.object(rt,"write_edits"), \
