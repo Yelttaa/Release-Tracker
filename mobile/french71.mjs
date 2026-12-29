@@ -101,8 +101,10 @@ export function displayFrench(groups,raw,summary){
       })
     }
   }
-  if(!/\b(?:frame pacing|frametime|heartbeat|cooldown)\b/i.test(raw))return groups
+  if(!/\b(?:frame pacing|frametime|heartbeat|cooldown|crash(?:es)?)\b/i.test(raw))return groups
   const rules=[
+    [/\bcrash(?:es)?\b/i,/\b([Ll])a crash\b(?=\s+(?:lors|au|en|sur|dans|qui|quand|a été|est|de\b))/g,(_,initial)=>initial+'e plantage'],
+    [/\bcrash(?:es)?\b/i,/\bune erreur de plantage\b/gi,'un plantage'],
     [/\bframe pacing\b/i,/\b(?:pacing|cadence) (?:de|des) trames? plat(?:e)?s?\b/gi,'Régularité de l’affichage'],
     [/\bframetime spikes\b/i,/(?<!\p{L})éliminé les (pointes|pics) de temps de trame périodiques? (?=\d)/giu,'fin des $1 périodiques de temps de rendu de '],
     [/\b0 mods\b/i,/\bavec des mods 0\b/gi,'sans aucun mod'],

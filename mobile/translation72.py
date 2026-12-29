@@ -376,7 +376,7 @@ class Preferences:
                            ("keepOriginal", "Conserver le texte original sur cet appareil")):
             field = self.fields[key] = Switch(True, self.validate, win.accent)
             _row(card.col, title, field)
-        card.col.addWidget(text("L’original reste consultable à la demande. Les installations utilisent uniquement les notes originales.",
+        card.col.addWidget(text("Le texte original reste consultable depuis la fiche de la publication.",
                                 12, DIM, wrap=True))
         self.message = text("", 13, COLORS["orange"], wrap=True)
         layout.addWidget(self.message)

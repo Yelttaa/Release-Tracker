@@ -451,6 +451,24 @@ class WindowsTests(unittest.TestCase):
         settings["installations"]={"demo/atlas":str(target)}
         with self.assertRaises(ValueError):self.agent.download_root("sample")
 
+    def test_legacy_protected_roots_block_custom_destinations_before_any_write(self):
+        separate=tempfile.TemporaryDirectory()
+        self.addCleanup(separate.cleanup)
+        target=Path(separate.name)/"ReleaseTracker"
+        self.agent.settings.update(locations71={"x":str(target)},selected71={"demo/atlas":"x"})
+        for protected in (target.parent,target,target/"reserve"):
+            self.agent.protected_paths73=[str(protected)]
+            with self.assertRaises(ValueError):self.agent.accept(self.cmd)
+            self.assertFalse(target.exists())
+        self.assertEqual(self.api.requests,[])
+
+    def test_wait_for_exclusions_before_writing(self):
+        (self.root/"retention73.dpapi").write_bytes(b"test")
+        j=self.start()
+        self.assertEqual(j["state"],"error")
+        self.assertFalse(self.agent.folder(j).exists())
+        self.assertEqual(self.api.requests,[])
+
     def test_network_cannot_choose_the_windows_folder(self):
         self.cmd.update(location71="sample",extractedPath="outside")
         job=self.start()

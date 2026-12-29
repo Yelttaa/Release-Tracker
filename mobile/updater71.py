@@ -51,9 +51,10 @@ def manifest(source):
 
 
 def validate(item):
+    require(type(item) is dict and set(item)=={"build","files"} and type(item["files"]) is dict)
     require(type(item.get("build")) is int and VERSION<=item["build"]<80000)
     require(set(item["files"])==set(FILES))
-    require(all(re.fullmatch("[0-9a-f]{64}",v) for v in item["files"].values()))
+    require(all(type(v) is str and re.fullmatch("[0-9a-f]{64}",v) for v in item["files"].values()))
 
 
 def read_config(home):
@@ -100,6 +101,18 @@ def fetch(read,name,sha):
     return data
 
 
+def smoke_test(root,qt,build):
+    """Essayer le paquet sans charger de profil, créer de client ou lancer le suivi."""
+    smoke=("import sys,pathlib;sys.path[:0]=[x for x in sys.argv[1:4] if x];"
+           "import unified71,desk71,controls71,updater71;"
+           "folder=pathlib.Path(sys.argv[1]);"
+           "ok=all(pathlib.Path(m.__file__).parent==folder for m in "
+           "(unified71,desk71,controls71,updater71));"
+           "app=desk71.application();"
+           "sys.exit(0 if ok and updater71.VERSION==int(sys.argv[4]) and app.platformName()=='offscreen' else 1)")
+    require(runtime65.run(["-c",smoke,str(root/"mobile"),str(root),str(qt or ""),str(build)],45))
+
+
 def prepare(home,read=rt.read_url,*,transition=False):
     home=safe(home)
     home.mkdir(parents=True,exist_ok=True)
@@ -120,6 +133,8 @@ def prepare(home,read=rt.read_url,*,transition=False):
         # neuf, après contrôle du commit distant et de la copie de secours.
         require(set(state)=={"active"} and state["active"]["build"] in (70105,70200) and item["build"]==VERSION)
         package(home,state["active"],fallback=True)
+        # Refuser une autre révision du même numéro avant tout essai de code.
+        require(item==manifest(windows.HERE.parent))
     highest=max([0 if transition else VERSION,state.get("blocked",0)]+[v["build"] for v in (state.get("active"),state.get("pending")) if v])
     if item["build"]<=highest:return "Aucune version plus récente."
     dest=safe(home/("build-"+str(item["build"])))
@@ -138,12 +153,9 @@ def prepare(home,read=rt.read_url,*,transition=False):
             stage.rename(dest)
     package(home,item)
     qt=runtime65.prepare(home,(dest/rt.QT_LOCK).read_bytes())
-    # Essai sans fenêtre, sans profil et sans lancer le client.
-    smoke=("import sys;sys.path[:0]=[x for x in sys.argv[1:] if x];"
-           "import unified71,desk71,controls71,updater71;app=desk71.application();"
-           "sys.exit(0 if app.platformName()=='offscreen' else 1)")
-    require(runtime65.run(["-c",smoke,str(dest/"mobile"),str(dest),str(qt or "")],45))
+    smoke_test(dest,qt,item["build"])
     state["pending"]=item
+    if transition:state["transitionCommit"]=sha
     save(home,state)
     return "Version vérifiée et prête pour le prochain démarrage."
 
@@ -151,6 +163,9 @@ def prepare(home,read=rt.read_url,*,transition=False):
 def restore(home):
     with mutex:
         state=read_config(home)
+        if (state.get("transitionFrom") and not state.get("previous") and not state.get("testing")
+                and not state.get("pending")):
+            return "Retour majeur à préparer avec le profil et le relais précédents. Aucun changement."
         if state.get("pending"):
             item=state.pop("pending")
         else:
@@ -232,6 +247,7 @@ def launch():
     if not (windows.ROOT/"profile71.dpapi").is_file():return False
     if sys.argv[1:] not in ([],["--background"]):return False
     def start(root):
+        require(root.name not in ("build-70105","build-70200"))
         qt=runtime65.target(home_dir(),(root/rt.QT_LOCK).read_bytes())
         argv=[sys.executable,"-I","-B","-c",
               "import sys,pathlib;sys.path[:0]=[x for x in sys.argv[1:4] if x];"
@@ -247,9 +263,11 @@ def launch():
         try:
             if not existing.primary or not gate.primary:return True
         finally:existing.close()
-        return supervise(home_dir(),start)
-    except Exception:
-        return False
+        # Une erreur du lanceur stable ne doit pas provoquer l'exécution directe
+        # de sa copie intégrée, qui contournerait le blocage d'un paquet rejeté.
+        require(safe(home_dir()/"update.dpapi").is_file())
+        require(supervise(home_dir(),start))
+        return True
     finally:gate.close()
 
 

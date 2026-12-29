@@ -55,6 +55,8 @@ class Cleanup(unittest.TestCase):
 
     def test_exact_deadline_and_immutable_history(self):
         job,folder=self.create(age=clean.DELAY-1)
+        clean.synchronize(self.s,self.snap)
+        self.assertEqual(job["cleanupAt"],self.now+1)
         self.assertEqual(self.run_sweep(),0)
         self.now+=1
         self.assertEqual(self.run_sweep(),1)
@@ -65,6 +67,8 @@ class Cleanup(unittest.TestCase):
         self.assertTrue(job["verified"])
         row=self.agent.db.execute("SELECT job FROM operations").fetchone()
         self.assertTrue(json.loads(row[0])["recycled"])
+        self.assertNotIn("cleanupAt",job)
+        self.assertEqual(job,json.loads(row[0]))
         self.assertRaises(ValueError,self.agent.checked_destination,job)
         self.bin.rename(folder)
         self.assertEqual(self.run_sweep(),0)
@@ -203,12 +207,14 @@ class Cleanup(unittest.TestCase):
 
     def test_no_permanent_fallback(self):
         job,folder=self.create()
+        clean.synchronize(self.s,self.snap)
         self.trash.side_effect=None
         self.trash.return_value=False
         self.assertFalse(self.run_sweep())
         self.assertFalse(job.get("recycled"))
         self.assertTrue(folder.exists())
         self.assertFalse(job["recycling72"])
+        self.assertEqual(job["cleanupAt"],self.now)
 
     def test_preserve_old_installation_and_game_paths(self):
         job,folder=self.create()

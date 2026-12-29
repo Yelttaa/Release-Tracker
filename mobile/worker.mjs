@@ -318,12 +318,14 @@ export class PrivateRelay extends DurableObject{
         if(data.path==='/api/pc'&&data.body.op==='lab-translation'&&answer.demoText){
           const {p}=find(db.s,'gh-803')||{}
           need(p&&this.env.LAB71==='isolated'&&this.env.AI,'Essai indisponible',409)
-          const text='Fixed a crash when opening the settings menu.\nWarning: Do not delete the backup.\nCopy config.json before installation.\nAdded new keyboard shortcuts.'
+          const text='Fixed a crash when opening the Settings menu.\nWarning: Do not delete the backup.\nCopy config.json before installation.\nAdded new keyboard shortcuts.'
           if(!p.detail||readNotes(this.sql,p).original!==text){
             delete p.summaryRevision
             delete p.translated
             delete p.aiStatus
             delete p.aiAfter
+            delete p.aiKey
+            delete p.preview71
           }
           p.original=text
           storeNotes(this.sql,p)

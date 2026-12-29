@@ -218,7 +218,8 @@ class Agent:
         # Aucune destination du PC n’est acceptée depuis une commande réseau.
         target=archive.safe_path(Path(self.settings["locations71"][key]))
         require(target.name=="ReleaseTracker" and target.parent.is_dir())
-        for forbidden in (self.root,HERE,*self.settings.get("installations",{}).values()):
+        for forbidden in (self.root,HERE,*self.settings.get("installations",{}).values(),
+                          *getattr(self,"protected_paths73",())):
             base=Path(forbidden).resolve()
             require(not target.is_relative_to(base) and not base.is_relative_to(target))
         return target
@@ -416,6 +417,12 @@ class Agent:
         fmt=asset_format(c["file"])
         individual=fmt not in ARCHIVES
         folder = self.folder(j)
+        # Au démarrage, ne jamais écrire avant d'avoir chargé les exclusions
+        # du profil, y compris pour un ordre resté en attente hors connexion.
+        if not hasattr(self,"protected_paths73"):
+            require(not (self.root/"installs72/policy.dpapi").exists() and not (self.root/"retention73.dpapi").exists())
+        from cleanup72 import protected_path
+        require(not protected_path(self,folder))
         folder.parent.mkdir(parents=True, exist_ok=True)
         archive.safe_path(folder.parent)
         require(individual or not folder.exists())

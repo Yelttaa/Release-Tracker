@@ -223,6 +223,7 @@ def tray_logo():
 def loop(agent,background):
     stop,wake=threading.Event(),threading.Event()
     client=Client(agent,wake)
+    client.retention_service()
     requests=queue.Queue()
     def tray():
         try:rt.tray(stop,requests,unified=True)

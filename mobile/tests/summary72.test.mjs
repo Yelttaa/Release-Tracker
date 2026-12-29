@@ -18,6 +18,27 @@ function simulate(answer){
   }}
 }
 
+test('Un menu de paramètres ne transforme pas les corrections et améliorations en consignes',()=>{
+  const text=['Fixed a crash when opening the settings menu.',
+    'Correction du menu des paramètres.', 'Improved the display of labels in the settings menu.',
+    'Copy config.json before opening the settings menu.', 'Warning: do not reset the settings menu.']
+  assert.deepEqual(sections(text.join('\n')).map(([,label])=>label),
+    ['Corrections','Corrections','Améliorations','Installation','Avertissements'])
+  const combined=passages(text[2]+'\n'+text[2].replace('labels','buttons'),tag,'summary','balanced')
+  assert.equal(combined.length,1)
+  assert.equal(combined[0].count,2)
+  assert.equal(combined[0].required,false)
+})
+
+test('Le glossaire corrige les articles du texte traduit sans modifier les citations ou les fichiers',()=>{
+  const raw='Fixed a crash when opening the settings menu.'
+  const groupes=[['Corrections','La crash lors de la fermeture a été corrigé.',
+    'Correction d’une erreur de plantage.', 'Fichier "La crash lors du test" et crash.ini']]
+  assert.deepEqual(displayFrench(groupes,raw),[['Corrections','Le plantage lors de la fermeture a été corrigé.',
+    'Correction d’un plantage.', 'Fichier "La crash lors du test" et crash.ini']])
+  assert.deepEqual(displayFrench(groupes,'Fixed settings.'),groupes)
+})
+
 test('Modes, seuils en caractères et absence de description',async()=>{
   for(const [length,kind] of [[1499,'full'],[1500,'simple'],[3000,'simple'],[3001,'summary']]){
     assert.equal(kindFor('é'.repeat(length)),kind)

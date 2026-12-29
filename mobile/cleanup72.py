@@ -265,7 +265,10 @@ def mark(agent,jobs,stage):
             windows.require(cursor.rowcount==1)
     for job,record in zip(jobs,prepared):
         job.update(record)
-        if stage=="done":agent.dirty.add(job["id"])
+        if stage=="done":
+            # update() ne retire pas les champs absents de la ligne SQLite.
+            job.pop("cleanupAt",None)
+            agent.dirty.add(job["id"])
 
 
 def sweep(service,snapshot,now=None):

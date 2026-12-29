@@ -39,7 +39,11 @@ function categoryOf(t,group){
   if(/\b(?:compatib\w*|support(?:ed|s)? versions?|compatible)\b/i.test(t))return 'Compatibilité'
   // Distinguer une note descriptive (« with … installed », « installer »)
   // d’une consigne. Les étapes, prérequis et chemins ne sont pas filtrés.
+  // Une correction du menu Paramètres n'est pas une consigne d'installation.
+  // Ne retirer que le nom de l'élément d'interface pour détecter les consignes
+  // éventuelles dans le reste de la phrase. Le texte à traduire reste intact.
   const descriptive=t.replace(/\b(?:installed|installers?|replaced|replacements?|reset fixes?|reset stale|staged (?:mod )?installation|export\/replace|(?:new|native) settings(?: choices)?(?: (?:and|&) dependencies)?)\b|[\x60]install[-_][^\x60]+[\x60]/gi,'')
+    .replace(/\bsettings (?:menu|panel|page|window|tab|screen|dialog)\b|\b(?:menu|panneau|page|fenêtre|onglet|écran) (?:des? )?(?:paramètres|réglages)\b/gi,'')
   if(install.test(descriptive)||/(?:^|[.!?:;]\s+)(?:please\s+)?(?:remove|erase|purge|discard|efface[rz]|purge[rz]|enleve[rz])\b/i.test(t)||
      /\b(?:place|drop|put|move|drag|rename|run|launch|execute|remove|erase|purge|discard|exécute[rz]|dépose[rz]|renomme[rz]|efface[rz]|purge[rz]|enleve[rz])\b.{0,75}(?:files?|folders?|dossiers?|fichiers?|scripts?|plugins?|mods?|\.exe|\.bat|\.cmd|\.asi|\.dll|\.lua[u]?|\.ini|\.json|\.xml)/i.test(t)||
      /\b(?:must|should|needs? to|has to|to be|already|ensure|check|verify|before|if|use|run|launch|select|start|download|open|choose)\b.{0,90}\b(?:installed|replaced|installers?)\b/i.test(t))return 'Installation'
