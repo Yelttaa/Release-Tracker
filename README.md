@@ -1,6 +1,6 @@
 # Release Tracker 7.3 Unified
 
-Branche de développement `v7.3`. La dernière version stable reste la 7.2.0. La [procédure de transition et de retour arrière](docs/TRANSITION-73.md) décrit le changement de lanceur. Publier cette branche ne met à jour aucun poste.
+Version stable **7.3.0**. Depuis la 7.2, utiliser le [lanceur de transition](docs/TRANSITION-73.md) et vérifier les [sauvegardes](docs/SAUVEGARDE-73.md) avant l’activation. Les mises à jour correctives de la série 7.3 utilisent ensuite le canal signé.
 
 Release Tracker suit les publications GitHub toutes les 30 minutes depuis Cloudflare. Windows et la PWA iPhone partagent dépôts, favoris, catégories, notifications Web Push, traductions, historiques, statistiques et file de téléchargements. Le relais fonctionne aussi quand le PC est éteint.
 
@@ -36,7 +36,7 @@ Le nettoyage facultatif après 48 heures utilise uniquement la Corbeille Windows
 | [mobile/tools/](mobile/tools/) | Génération des ressources et laboratoire isolé |
 | [mobile/demos/](mobile/demos/) | Serveur local, données fictives et aperçu Qt |
 
-Le [manifeste de développement 7.3](mobile/release73.json) énumère les fichiers du client. Les manifestes 7.1 et 7.2 conservent leurs listes historiques pour vérifier une copie de secours. Les outils et les tests restent hors du paquet.
+Le [manifeste Windows 7.3](mobile/release73.json) énumère les fichiers du client. Les manifestes 7.1 et 7.2 conservent leurs listes historiques pour vérifier une copie de secours. Les outils et les tests restent hors du paquet.
 
 ## Développement
 
