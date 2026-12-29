@@ -1,4 +1,4 @@
-const cache='tracker-shell-unified-72-translations'
+const cache='tracker-shell-unified-72-auto-3000'
 const assets=['/','/style.css','/app.js','/build.js','/art.js','/assets.js','/ui.js','/versions.js','/install72.js','/install-view.js','/translation-view.js','/outbox.js','/pages.js','/logo.svg','/apple.png','/192.png','/512.png','/app.webmanifest']
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const shell=await caches.open(cache)

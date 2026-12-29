@@ -7,6 +7,7 @@ const batchModel='@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 // Les chemins, les nombres avec unité et la casse des identifiants sont exacts.
 const terms=new RegExp([
   /\x60[^\x60\n]+\x60|"[^"\n]{1,160}"|https?:\/\/\S+/,
+  /\b[A-Z][\w-]* Native(?: v\d+(?:\.\d+)*)?(?:['’]s Layer \d+)?\b/,
   /\b[A-Za-z]:[\\/][A-Za-z0-9_+./\\ -]{1,200}\.[A-Za-z0-9]{1,10}\b/,
   /\b\d+\s*[–-]\s*\d+\s*(?:ms|fps|s|Hz|MB|GB)\b|\b[23]D\b/,
   /(?:[A-Za-z0-9_.-]*[\\/])+[A-Za-z0-9_.-]+|(?<!\w)\.(?:[a-zA-Z]{2,6}|7z)\b/,
@@ -33,14 +34,18 @@ function protect(text){
   const dict=[],refs=[]
   const masked=text.replace(terms,(v,offset)=>{
     if(common.has(v))return v
-    dict.push(v)
+    // Un possessif anglais inverse le nom et le numéro en français.
+    // Un seul marqueur évite d’attribuer le numéro au mauvais composant.
+    const term=v.replace(/^(.+ Native(?: v\d+(?:\.\d+)*)?)['’]s Layer (\d+)$/,
+      (_,name,n)=>'couche '+n+(/^[AEIOU]/.test(name)?' d’':' de ')+name)
+    dict.push(term)
     const tail=text.slice(offset+v.length,offset+v.length+18)
     const left=text.slice(Math.max(0,offset-6),offset)
     const unit=/^\d+$/.test(v)&&(
       /^-line\b/i.test(tail)?v+' lignes':/^-bit\b/i.test(tail)?v+' bits':
       /^\s+mods?\b/i.test(tail)?v+' mod'+(Number(v)>1?'s':''):
       /layer $/i.test(left)?'couche '+v:/top-$/i.test(left)?'top '+v:null)
-    refs.push(unit||v)
+    refs.push(unit||term)
     return 'QZX'+dict.length+'XZQ'
   })
   return {masked,dict,refs}
@@ -55,6 +60,7 @@ function restore(value,masked,dict,summary=false,references=dict){
   if(typeof value!=='string')return
   const markers=value.match(/QZX\d+XZQ/g)||[]
   const plain=value.replace(/QZX\d+XZQ/g,'')
+  if(/\bhooks?\b/i.test(masked)&&/\bhameçons?\b/i.test(plain))return
   // Ne jamais relâcher les invariants d'une instruction, même en mode résumé.
   const omit=summary&&!/(?<!-)\b(?:may|might|if|unless|never|not|only|before|after|must|requires?|without|cannot|should|mandatory)\b/i.test(masked)
   let last=0
@@ -86,8 +92,11 @@ function restore(value,masked,dict,summary=false,references=dict){
   if(/\b(?:do not|don.t|never|must not|cannot)\b/i.test(masked)&&
       !/(?:\bne\b|\bn['’]).{0,80}(?:pas|jamais|plus|aucun)|interdit|évite[rz]|jamais|impossible/i.test(value))return
   if(/\bback ?up\b/i.test(masked)&&!/(?:sauvegard|copie|conserv|backup)/i.test(value))return
-  if(/\b(?:if|unless)\b/i.test(masked)&&!/\b(?:si|sauf|lorsque|quand|condition|selon|cas)\b|à moins/i.test(value))return
+  if(/\bif\b/i.test(masked)&&!/\b(?:si|sauf|lorsque|quand|condition|selon|cas)\b|à moins/i.test(value))return
+  if(/\bunless\b/i.test(masked)&&!/\bsauf\b|à moins|excepté|à l['’]exception|si .{1,100}\b(?:pas|aucun)\b/i.test(value))return
   if(/\bbefore\b/i.test(masked)&&!/\bavant\b|d['’]abord|préalable/i.test(value))return
+  if(/\bafter\b/i.test(masked)&&!/\b(?:après|ensuite|puis|une fois)\b|suite à|à l['’]issue/i.test(value))return
+  if(/\b(?:minimum|at least)\b/i.test(masked)&&!/\b(?:minim\w*|au moins|ou plus|supérieur\w*|ou ultérieur\w*|ou plus récent\w*)\b/i.test(value))return
   // Charger une sauvegarde et enregistrer une partie ne sont pas la même opération.
   if(/\b(?:save[- ]loads?|load(?:ing)? (?:a |the )?(?:story )?save|load(?:ing)? (?:a )?saved game)\b/i.test(masked)&&
       (!/\b(?:chargement|charg(?:e|é)|recharg|reprise|rouv(?:rir|ert))/i.test(plain)||
@@ -98,6 +107,7 @@ function restore(value,masked,dict,summary=false,references=dict){
     .replace(/\bTous les archives\b/g,'Toutes les archives').replace(/\btous les archives\b/g,'toutes les archives')
     .replace(/\bchecksummées\b/gi,'vérifiées par somme de contrôle')
     .replace(/\boverrides de fichiers\b/gi,'remplacements de fichiers')
+    .replace(/\bprologue de hook\b/gi,'prologue du hook')
     .replace(/\bpics de temps de trame périodiques (QZX\d+XZQ)\b/gi,'ralentissements périodiques de $1')
     .replace(/QZX(\d+)XZQ/g,(_,n)=>dict[Number(n)-1])
   if(!omit||markers.length===dict.length)return translated
@@ -197,8 +207,11 @@ const limit=9000
 const maxTokens=3072
 const criticalOriginal=(t,required)=>required&&ambiguous.test(t)
 function makeBatch(pending,kind,detail,attempt){
-  const context=pending.some(x=>/\b(?:save[- ]loads?|load(?:ing)? (?:a |the )?(?:story )?save)/i.test(x.masked))?
+  let context=pending.some(x=>/\b(?:save[- ]loads?|load(?:ing)? (?:a |the )?(?:story )?save)/i.test(x.masked))?
     ' Distinguish saving from loading a save (chargement d’une sauvegarde). Keep the exact action and symptom.':''
+  if(pending.some(x=>x.technical)){
+    context+=' Use software vocabulary. Keep hook as hook, never hameçon. Use prise en charge for support, gestion for ownership, sauvegarde for game save, chargeur for runner and remplacement for file override. Do not invent extra features. Use nominal phrases for release bullets.'
+  }
   let prompt=instruction(kind,detail,true)+context
   const group=[],input={}
   const offset=attempt?((attempt-1)*3)%pending.length:0
@@ -214,7 +227,13 @@ function makeBatch(pending,kind,detail,attempt){
     size+=cost
     if(group.length>=(attempt?3:40))break
   }
-  if(kind==='summary'&&!group.some(x=>x.required))prompt=instruction(kind,detail,false)+context
+  // Lors d’une reprise, le lot peut ne contenir que des consignes.
+  // Ne pas demander au modèle de résumer puis de conserver tous les marqueurs.
+  if(kind==='summary'&&group.every(x=>x.required))prompt=instruction('full',detail,true)+context
+  else if(kind==='summary'&&!group.some(x=>x.required))prompt=instruction(kind,detail,false)+context
+  if(attempt&&group.every(x=>x.required)){
+    prompt+=' Every value is a separate literal translation. Keep every placeholder in the same position relative to the others, including the first one in a heading. Similar placeholders can represent different proper nouns.'
+  }
   const messages=[{role:'system',content:prompt},{role:'user',content:JSON.stringify(input)}]
   const observed=bytes(JSON.stringify(messages))
   return {input,group,messages,observed,max_tokens:Math.min(maxTokens,Math.ceil(size*.53)+96)}
@@ -256,8 +275,9 @@ function prepare(pieces,kind,detail,memory){
     // empêcher de traiter les consignes suivantes.
     if(bytes(JSON.stringify(masked))>limit-1600)continue
     const mode=piece.required?'full':kind==='summary'?'summary/'+detail:kind
-    const key='rt72/'+mode+'\n'+piece.text
-    if(!byKey.has(key))byKey.set(key,{key,masked,dict,refs,required:piece.required,value:memory.get(key)})
+    const technical=/\b(?:hooks?|ownership|runners?)\b/i.test(masked)
+    const key='rt72/'+mode+(technical?'/tech':'')+'\n'+piece.text
+    if(!byKey.has(key))byKey.set(key,{key,masked,dict,refs,technical,required:piece.required,value:memory.get(key)})
     piece.entry=byKey.get(key)
   }
   return [...byKey.values()].filter(x=>!x.value)

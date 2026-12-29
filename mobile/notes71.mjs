@@ -6,7 +6,7 @@ const hash=t=>createHash('sha256').update(t).digest('hex')
 const dayMs=86400000
 // Plafonds de l'application. Les autres Workers du compte peuvent consommer le même forfait.
 const limit=112, neuronBudget=8500, maxBatch=900, reserve=2200, archiveCalls=72
-const defaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:5000,
+const defaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:3000,
   preferNew:true,preferStars:true,backfill:true,keepOriginal:true}
 const get=(sql,k)=>sql.exec('SELECT content FROM notes71 WHERE k=?',k).toArray()[0]?.content
 const put=(sql,k,v)=>sql.exec('INSERT OR REPLACE INTO notes71(k,content) VALUES(?,?)',k,JSON.stringify(v))
@@ -309,6 +309,6 @@ export async function runTranslation(relay,job){
     p.aiStatus=p.translated?'partial':'retry'
     const quota=!!answer?.quota&&job.day===m.day
     p.aiAfter=quota?tomorrow(m):now+(failed?Math.min(900000,30000*2**tries):500)
-    q.push({id:p.id,detail:p.detail,manual:row.manual,tries,rounds,kind:job.kind,quota,due:p.aiAfter})
+    q.push({id:p.id,detail:p.detail,first:row.first,manual:row.manual,tries,rounds,kind:job.kind,quota,due:p.aiAfter})
   })
 }

@@ -107,14 +107,15 @@ function options(s,r){
     return group('Téléchargements',panel(rows('autoDownload','allowBeta','openFolder','deleteZip','keepOld'))+
       '<p class="muted installHelp">'+note+' Nettoyage automatique désactivé.</p>')
   }
-  const guard=r&&!canInstall?'Valide la méthode sur Windows avant toute installation automatique.':
+  const guard=r?.browserExtension72?'Ce dépôt a été identifié comme extension. Installation et nettoyage automatiques désactivés.':
+    r&&!canInstall?'Valide la méthode sur Windows avant toute installation automatique.':
     'Seules les copies validées sur Windows peuvent être automatisées. Les scripts restent manuels.'
-  return group('Méthode',panel(select('method','Destination')+rows('autoDownload','autoInstall','allowBeta'))+
+  return group('Méthode',panel(select('method','Destination')+rows('autoDownload')+(r?.browserExtension72?'':rows('autoInstall'))+rows('allowBeta'))+
     '<p class="muted installHelp">'+guard+' Les chemins personnalisés restent sur ton PC.</p>')+
     group('Protection des fichiers',panel(rows('deferGame','preserveConfig','backup','keepOld'))+
       '<p class="muted installHelp">Un conflit ou un changement du guide suspend l’installation. Le dernier point de secours est obligatoire. Sans préservation des réglages, un changement de configuration exige une comparaison sur le PC.</p>')+
     group('Après le transfert',panel(rows('openFolder','deleteZip','notify','finalOnly')+
-      cleanupSelect(r,r?raw.cleanupHours:policy.cleanupHours,inherited.cleanupHours))+
+      (r?.browserExtension72?'':cleanupSelect(r,r?raw.cleanupHours:policy.cleanupHours,inherited.cleanupHours)))+
       '<p class="muted installHelp">La corbeille concerne uniquement les dossiers temporaires intacts et validés sur le PC.</p>')
 }
 export function installSheet(s,id,offline){

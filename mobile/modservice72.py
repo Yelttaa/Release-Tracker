@@ -117,6 +117,7 @@ class Service(local72.LocalActions):
         self.receipts = self.data.setdefault("receipts",[])
         self.seen = self.data.setdefault("seen",list(getattr(client,"baseline72",())))
         self.keep = self.data.setdefault("keep",3)
+        if not self.demo:client.agent.never_cleanup72=frozenset(self.data.get("neverCleanup72",()))
         if not self.demo and not (self.home/"policy.dpapi").exists():self.save()
 
     def save(self):
@@ -252,16 +253,27 @@ class Service(local72.LocalActions):
                 plan=manager.plan(name,tag,src,mappings,proof=proof,guide=info["guideHash"],
                                   dependencies=info["dependencies"],keep_other=bool(info["update"].get("asiOnly")))
                 info["plan"]=plan
+                if plan["locations"]:
+                    info["explanation"]+=" Emplacement à confirmer sur ce PC. Autres correspondances possibles • "+" · ".join(plan["locations"][:3])
+                    info.update(safe=False,confidence="low")
+                    info["update"]["blockAuto"]=True
+                elif (custom and plan["replacement"] and method in ("multi","custom") and
+                      info["safe"] and not info["update"]["blockAuto"] and mappings==info.get("proposedRules")):
+                    # Les chemins adoptés et validés sur le PC correspondent aussi
+                    # aux instructions, sans aucune cible inconnue à ajouter.
+                    info["confidence"]="high"
                 # La signature autorise une méthode réutilisable. Le comparatif local,
                 # lui, doit couvrir la version et les octets lus des deux côtés.
-                info["comparison"]=engine._hash([plan["signature"],plan["version"],plan["proof"],plan["files"]])
+                info["comparison"]=engine._hash([plan["signature"],plan["version"],plan["proof"],
+                                                plan["files"],plan["locations"]])
                 approval=loc.get("approval",{})
                 match=approval.get("signature")==plan["signature"] and approval.get("method")==method
                 if match:info.update(approvedMethod=method,approved=True)
                 if plan["conflicts"]:info.update(state="conflict",reason="conflict")
                 elif plan["scripts"]:info.update(state="manual",reason="script",approvedMethod=None,approved=False)
                 elif (approval or plan["changes"]) and not match:info.update(state="changed",reason="changed")
-                elif info.get("verified") and info["version"]==tag and info.get("signature")==plan["signature"]:
+                elif (info.get("verified") and info["version"]==tag and info.get("signature")==plan["signature"]
+                      and all(f["action"] in ("same","keep") for f in plan["files"])):
                     info.update(state="verified",reason="verified")
                 elif info["ignored"]:info.update(state="manual",reason="manual")
                 else:info.update(state="ready")
@@ -364,6 +376,8 @@ class Service(local72.LocalActions):
             require(not (request or automatic) and row.get("repoType") in ("extension","windows","tools","other"))
             return self.external_action(row,op,params)
         require(row.get("repoType")=="mod")
+        if request or automatic:
+            require(not cleanup72.excluded(self,row),"manual")
         if op=="cancel":
             require(not (request or automatic or loc.get("transaction")))
             loc.pop("deferred",None)
@@ -457,9 +471,12 @@ class Service(local72.LocalActions):
             require(view["approved"] and not view.get("ignored") and view.get("complete",True))
             if automatic:
                 require(opts.get("autoInstall") is True and opts.get("autoDownload") is True)
-                eligible=[p for p in row["releases"] if not p.get("withdrawn") and (not p.get("prerelease",p.get("beta")) or opts.get("allowBeta"))]
+                eligible=[p for p in row["releases"] if not any(p.get(k) for k in ("withdrawn","missing","labOnly"))
+                          and (not p.get("prerelease",p.get("beta")) or opts.get("allowBeta"))]
                 require(eligible and max(eligible,key=lambda p:p.get("at") or 0)["id"]==release["id"],"unavailable")
-                require(view["confidence"]=="high" and view["method"] in COPY and not plan["changes"],"manual")
+                if view["state"]!="verified":
+                    require(view.get("verified") and plan["replacement"] and view["confidence"]=="high"
+                            and view["method"] in COPY,"manual")
         else:
             require(params.get("signature")==signature,"changed")
             # Une revue d’arrière-plan peut avoir renouvelé self.views depuis
@@ -485,6 +502,7 @@ class Service(local72.LocalActions):
             latest=next((r for r in fresh["repos"] if r["id"]==rid),None)
             require(latest and latest["active"] and latest.get("downloaded")==view["tag"],"unavailable")
             require(latest.get("repoType")=="mod" and latest.get("assetPolicy")==row.get("assetPolicy"),"changed")
+            require(not cleanup72.excluded(self,latest) and latest.get("ignore")!=view["tag"],"changed")
             require(options(fresh,latest)==opts and latest.get("releases")==row.get("releases"),"changed")
             if request:require(any(c["id"]==request and c["target"]==rid and c.get("method")==view["method"]
                                    for c in fresh.get("installRequests",[])))
@@ -521,6 +539,7 @@ class Service(local72.LocalActions):
     def call(self,op,rid="",**params):
         with self.lock:
             snapshot=self.client.load()
+            if not self.demo:cleanup72.observe_types(self,snapshot)
             rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
             if op=="scan":return self.scan_mods(rows,params.get("full") is True)
             if op=="adopt":return self.adopt_mods(rows,params["ids"])
@@ -583,6 +602,7 @@ class Service(local72.LocalActions):
                     x.get("transaction") or x.get("deferred") or x.get("allowed") or x.get("approval")
                     for x in self.local.values())):return
             snapshot=self.client.load()
+            cleanup72.observe_types(self,snapshot)
             rows={r["id"]:r for r in snapshot["repos"] if r.get("active")}
             for rid,loc in self.local.items():
                 if rid not in rows:

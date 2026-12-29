@@ -5,7 +5,7 @@ export function kindFor(raw,options={}){
   if(options.mode==='full'||options.mode==='summary')return options.mode
   const size=Array.from(raw).length
   const limit=(v,d)=>Number.isSafeInteger(v)&&v>0?v:d
-  const end=limit(options.summaryAt,5000)
+  const end=limit(options.summaryAt,3000)
   return size>end?'summary':size<Math.min(end,limit(options.simpleAt,1500))?'full':'simple'
 }
 
@@ -40,7 +40,8 @@ function categoryOf(t,group){
   // Distinguer une note descriptive (« with … installed », « installer »)
   // d’une consigne. Les étapes, prérequis et chemins ne sont pas filtrés.
   const descriptive=t.replace(/\b(?:installed|installers?|replaced|replacements?|reset fixes?|reset stale|staged (?:mod )?installation|export\/replace|(?:new|native) settings(?: choices)?(?: (?:and|&) dependencies)?)\b|[\x60]install[-_][^\x60]+[\x60]/gi,'')
-  if(install.test(descriptive)||/\b(?:place|drop|put|move|drag|rename|run|launch|execute|exécute[rz]|dépose[rz]|renomme[rz])\b.{0,75}(?:files?|folders?|dossiers?|fichiers?|scripts?|plugins?|mods?|\.exe|\.bat|\.cmd|\.asi|\.dll)/i.test(t)||
+  if(install.test(descriptive)||/(?:^|[.!?:;]\s+)(?:please\s+)?(?:remove|erase|purge|discard|efface[rz]|purge[rz]|enleve[rz])\b/i.test(t)||
+     /\b(?:place|drop|put|move|drag|rename|run|launch|execute|remove|erase|purge|discard|exécute[rz]|dépose[rz]|renomme[rz]|efface[rz]|purge[rz]|enleve[rz])\b.{0,75}(?:files?|folders?|dossiers?|fichiers?|scripts?|plugins?|mods?|\.exe|\.bat|\.cmd|\.asi|\.dll|\.lua[u]?|\.ini|\.json|\.xml)/i.test(t)||
      /\b(?:must|should|needs? to|has to|to be|already|ensure|check|verify|before|if|use|run|launch|select|start|download|open|choose)\b.{0,90}\b(?:installed|replaced|installers?)\b/i.test(t))return 'Installation'
   if(/\b(?:los(?:s|e|ing)|lost|erase|overwrit\w*|perd\w*|perte|effac\w*)\b.{0,50}(?:save|profile|data|fichier|progress|sauvegarde)|(?:save|profile|données|progress).{0,55}(?:lost|corrupt\w*|erased|perdu\w*|effac\w*)/i.test(t))return 'Avertissements'
   if(/\b(?:must|never|cannot|should not|jamais|devez|obligatoir\w*)\b/i.test(t))return 'Avertissements'
@@ -98,7 +99,7 @@ export const sensitive=/(?:github_pat_|gh[pousr]_|Authorization\s*:|Bearer\s|ntf
 export const injection=/(?:ignore[rz]?|disregard|forget|oublie[rz]?)\b.{0,65}\b(?:instructions?|previous|system|prompt|précédent\w*|consignes?)\b|\b(?:system prompt|follow these instructions instead|developer message|role\s*:\s*system|jailbreak|prompt système)\b|<\|[^|]*\|>|<\/?(?:script|iframe|system|assistant|tool)\b/i
 export const french=/\b(ajout|nouveau|nouvelle|amélioration|fichiers|paramètres|dans|vous|avant|sauvegarde|mise à jour|les|des|pour|une|avec|corrige|cette|votre|depuis|lorsque|désormais|éviter|afin|aux|est|sur|pas|sans)\b|corrigé|[àèçœ]/i
 export const english=/\b(added?|fixed?|fixes|updated?|improved?|changed?|removed?|requires?|new|warning|must|files?|delete|install|copy|backup|before|after|please|the|when|crash|with|for|and|not|support|you|your|from|now|faster|fewer|improves|no longer|can|will|are|has|was|were|is|it|in|to|on|at|as)\b/i
-export const ambiguous=/\b(?:may|might|if|unless|either|depending|possibly|optionally|otherwise|except|si|sauf|selon|éventuellement|éventuel|peut-être)\b/i
+export const ambiguous=/\b(?:may|might|if|unless|either|depending|possibly|optionally|otherwise|except|one of|alternatively|si|sauf|selon|à moins|éventuellement|éventuel|peut-être)\b/i
 
 function split(text){
   // Ne jamais couper à l'intérieur d'un nom de fichier ou d'un mot. Une
@@ -126,17 +127,17 @@ export function passages(raw,tag,kind,detail){
   const list=[]
   let compatibility=false
   for(const [line,source] of sections(raw,tag)){
-    const text=kind==='full'?line:line.replace(/\s*\(#\d+(?:,\s*#\d+)*\)/g,'')
-    if(!text.trim())continue
     // Intertitre sans contenu. Les points détaillés suivants restent distincts.
-    if(/^(?:broader |improved |extended )?(?:native )?(?:runner |platform )?compatibility:$/i.test(text)){
+    if(/^(?:broader |improved |extended )?(?:native )?(?:runner |platform )?compatibility(?:\s*\(#\d+(?:,\s*#\d+)*\))?:$/i.test(line)){
       compatibility=true
       continue
     }
-    if(!/^[\p{L}\d -]{1,60} (?:native|platform|runner):/iu.test(text))compatibility=false
+    if(!/^[\p{L}\d -]{1,60} (?:native|platform|runner):/iu.test(line))compatibility=false
     const category=compatibility&&!critical.has(source)?'Compatibilité':source
+    const required=critical.has(category)
+    const text=kind==='full'||required?line:line.replace(/\s*\(#\d+(?:,\s*#\d+)*\)/g,'')
+    if(!text.trim())continue
     const privateText=sensitive.test(text)||injection.test(text)
-    const required=critical.has(source)
     for(const part of privateText?[text]:split(text)){
       const previous=list.at(-1)
       if(kind==='summary'&&!required&&!privateText&&part.length<250&&!/^.{1,90}:\s/.test(part)&&previous?.text.length<600&&!previous.required&&previous.category===category&&

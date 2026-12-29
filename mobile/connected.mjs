@@ -459,6 +459,7 @@ function exchange(s,b,now){
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
         release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
       if(b.install72===true&&c.kind==='download')Object.assign(command,{auto72:!!c.auto72,
+        browserExtension72:!!r.browserExtension72||r.repoType==='extension',
         openFolder:policy.openFolder,keepOld:policy.keepOld,install72:policy})
     }
   }
@@ -476,7 +477,10 @@ function enforceTrust(db){
 }
 export function advance(db,now){
   const {s}=db
-  for(const r of s.repos)if(!r.repoType)refreshProject(s,r)
+  for(const r of s.repos){
+    if(!r.repoType)refreshProject(s,r)
+    if(r.repoType==='extension')r.browserExtension72=true
+  }
   db.devices=db.devices.filter(d=>d.until>now)
   for(const d of db.devices){
     if(d.recovery?.until<=now)delete d.recovery
@@ -499,6 +503,33 @@ function note(s,target){
   const {p}=found
   return {id:p.id,tag:p.tag,detail:p.detail,original:p.original,notes:p.notes,aiStatus:p.aiStatus,aiRevision:p.aiRevision,
     aiKey:p.aiKey,aiDetail:p.aiDetail,aiKind:p.aiKind}
+}
+// Cette publication sans fichier sert exclusivement à la recette. Le minuteur
+// du relais peut la détecter une fois le dernier battement Windows expiré.
+export function publishLabReference(db,b,env,now){
+  need(env.LAB71==='isolated'&&env.AI,'Recette seulement',403)
+  const {s}=db
+  const r=s.repos.find(r=>r.active&&key(r)==='demo/azur')
+  need(r?.approved,'Source de test indisponible',409)
+  const was=r.scanned
+  r.scanned=false
+  try{
+    for(const [id,tag,body,beta] of [[710001,b.tag,b.body,false],[710002,'v3.0.0-beta1','Préversion de démonstration.',true]]){
+      const at=beta?new Date(now).toISOString():b.at
+      recordRelease(s,r,{id,tag_name:tag,body,prerelease:beta,published_at:at,assets:[]},now,true)
+      const match=find(s,'gh-'+id)
+      need(match?.r===r)
+      const {p}=match
+      p.labOnly=true
+      p.detected=now
+      p.labOffline=s.pc===false
+      if(!beta&&typeof b.previous==='string'&&slug.test(b.previous))p.labPrevious=b.previous
+    }
+  }finally{r.scanned=was}
+  r.releases.sort((a,b)=>b.at-a.at)
+  r.tag=r.releases[0].tag
+  db.labBytes=Number.isSafeInteger(b.bytes)&&b.bytes>0&&b.bytes<=1073741824?b.bytes:0
+  return {labReference:true}
 }
 export function route(db,{path,body:b,session,auth},env,now){
   const {s}=db
@@ -539,23 +570,15 @@ export function route(db,{path,body:b,session,auth},env,now){
       const r=s.repos.find(r=>r.active&&key(r)==='demo/azur')
       need(r&&r.approved&&typeof b.body==='string'&&b.body.length>0&&b.body.length<16000&&
         typeof b.tag==='string'&&slug.test(b.tag)&&Number.isFinite(Date.parse(b.at))&&Date.parse(b.at)<=now)
-      // Ces fiches du laboratoire sont dépourvues de fichier et de commande PC.
-      const was=r.scanned
-      r.scanned=false
-      try{
-        for(const [id,tag,body,beta] of [[710001,b.tag,b.body,false],[710002,'v3.0.0-beta1','Préversion de démonstration.',true]]){
-          const at=beta?new Date(now).toISOString():b.at
-          recordRelease(s,r,{id,tag_name:tag,body,prerelease:beta,published_at:at,assets:[]},now,true)
-          const p=find(s,'gh-'+id)?.p
-          need(p)
-          p.labOnly=true
-          if(!beta&&typeof b.previous==='string'&&slug.test(b.previous))p.labPrevious=b.previous
-        }
-      }finally{r.scanned=was}
-      r.releases.sort((a,b)=>b.at-a.at)
-      r.tag=r.releases[0].tag
-      db.labBytes=Number.isSafeInteger(b.bytes)&&b.bytes>0&&b.bytes<=1073741824?b.bytes:0
-      return {labReference:true}
+      need(!db.labPublish,'Essai déjà programmé',409)
+      if(b.whenOffline===true){
+        need(s.seen,'Connecte une première fois le client d’essai.',409)
+        const {tag,body,at,bytes,previous}=b
+        const due=Math.max(now+10000,s.seen+76000)
+        db.labPublish={tag,body,at,bytes,previous,due}
+        return {due}
+      }
+      return publishLabReference(db,b,env,now)
     }
     if(b.op==='lab-translation'){
       need(env.LAB71==='isolated'&&env.AI,'Recette seulement',403)
@@ -651,7 +674,7 @@ export function route(db,{path,body:b,session,auth},env,now){
     const {commands,notices,installRequests,retention72,...rest}=translationView(db,now,!!env.AI)
     return {...rest,retention72:retention72?.map(({target,value})=>({target,value})),installRequests:mobileRequests(s),lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,dispatchedFile,fingerprint,...c})=>c),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
-      delivery:dev.delivery,demo:false,associationUntil:dev.until,
+      delivery:dev.delivery,demo:false,associationUntil:dev.until,labClock:env.LAB71==='isolated'?now:undefined,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,
       devices:db.devices.map(d=>({id:d.id,self:d===dev,mark:hash(d.id).slice(0,10)}))}
   }

@@ -67,6 +67,27 @@ test('Classification prudente • archives ambiguës, logiciels et extensions',(
   assert.throws(()=>t.report({state:'ready',approvedMethod:'mods'}))
   assert.throws(()=>t.request('analyze'))
 })
+test('Un aller-retour extension puis mod hors connexion du PC protège les transferts suivants',()=>{
+  const t=make()
+  t.mobile('change',{field:'repoType',before:'mod',next:'extension'})
+  t.mobile('change',{field:'repoType',before:'extension',next:'mod'})
+  t.pref('autoInstall',true,null,'global')
+  for(const view of [t.call('state',{}),t.pc('desktop')]){
+    const r=view.repos[0]
+    assert.equal(r.repoType,'mod')
+    assert.equal(r.browserExtension72,true)
+    assert.equal(installOptions(view,r).cleanupHours,0)
+    assert.equal(installOptions(view,r).autoInstall,false)
+  }
+  assert.throws(()=>t.pref('cleanupHours',24))
+  assert.throws(()=>t.mobile('change',{field:'browserExtension72',before:true,next:false}))
+  const p=t.r.releases[0]
+  t.mobile('download',p.asset,p.id)
+  const {command}=t.poll()
+  assert.equal(command.browserExtension72,true)
+  assert.equal(command.install72.cleanupHours,0)
+  assert.equal(command.install72.autoInstall,false)
+})
 test('Changement de type • révocation du plan et surveillance seule',()=>{
   const t=make()
   ready(t)

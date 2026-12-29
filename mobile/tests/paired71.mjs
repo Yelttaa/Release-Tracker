@@ -97,3 +97,6 @@ try{
   await browser.close()
   service.close()
 }
+
+// Vérification complémentaire avec le routeur réel et deux profils éphémères.
+await import('./paired72.mjs')

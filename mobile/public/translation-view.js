@@ -7,7 +7,7 @@ const modes={auto:'Automatique',summary:'Toujours résumer',full:'Traduction int
 const levels={short:'Court',balanced:'Équilibré',long:'Détaillé'}
 const flags={preferNew:'Priorité aux nouveautés',preferStars:'Priorité aux favoris',
   backfill:'Traduire les anciennes publications',keepOriginal:'Conserver le texte original sur cet appareil'}
-export const translationDefaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:5000,
+export const translationDefaults={mode:'auto',detail:'balanced',simpleAt:1500,summaryAt:3000,
   preferNew:true,preferStars:true,backfill:true,keepOriginal:true}
 export function translationOptions(s,r){
   const options={...translationDefaults,...s.translationPrefs,...r?.translationPrefs}

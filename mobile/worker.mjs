@@ -1,6 +1,6 @@
 import {initHistory,append,historyPage,normalized} from './history71.mjs'
 import {DurableObject} from 'cloudflare:workers'
-import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth,transmit} from './connected.mjs'
+import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth,transmit,publishLabReference} from './connected.mjs'
 import {need,find,digest,alert} from './domain.mjs'
 import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation} from './notes71.mjs'
 import {delivered} from './parallel.mjs'
@@ -82,17 +82,38 @@ export class PrivateRelay extends DurableObject{
       Math.max(db.aiBusy||0,Math.min(...(db.translationQueue||[]).map(x=>x.due))):Infinity
     const next=Math.max(Date.now()+250,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due),
       db.s.digestDue||Infinity,translationDue,db.labTrial?.due||Infinity,db.labSeries?.due||Infinity,
+      this.env.LAB71==='isolated'&&db.labPublish?.due||Infinity,
       db.s.notices.some(n=>n.deferred)?Math.floor(Date.now()/60000)*60000+60000:Infinity))
     // Un lecteur fréquent ne doit jamais repousser l’alarme qui livre une notification.
     if(!Number.isFinite(next)||this.alarmAt&&this.alarmAt<=next)return
     this.alarmAt=next
     this.ctx.waitUntil(this.ctx.storage.setAlarm(next).catch(()=>{this.alarmAt=0}))
   }
+  queueLabReference(db,now){
+    const {p}=find(db.s,'gh-710001')
+    if(![5,72].includes(p.summaryRevision)||p.original){
+      db.translationQueue=(db.translationQueue||[]).filter(x=>x.id!==p.id)
+      delete p.aiAfter
+    }
+    storeNotes(this.sql,p)
+    queueTranslation(db,p,now,true)
+    return {queued:true,offline:!db.s.pc}
+  }
   async alarm(){
     this.alarmAt=0
     // Le réseau reste en dehors de la mutation. Une réservation bornée évite deux envois concurrents.
     const batch=this.update((db,now)=>{
       advance(db,now)
+      if(this.env.LAB71==='isolated'&&db.labPublish?.due<=now){
+        const reference=db.labPublish
+        delete db.labPublish
+        // Si un client s'est reconnecté, ne pas annoncer un essai hors ligne.
+        if(db.s.pc===false&&this.env.AI&&db.s.repos.some(r=>r.active&&r.approved&&
+           (r.owner+'/'+r.slug).toLowerCase()==='demo/azur')){
+          publishLabReference(db,reference,this.env,now)
+          this.queueLabReference(db,now)
+        }
+      }
       if(this.env.LAB71==='isolated'&&db.labSeries?.due<=now){
         const {index,device}=db.labSeries
         const type=['release','release','transfer','failure'][index]
@@ -273,16 +294,7 @@ export class PrivateRelay extends DurableObject{
           append(this.sql,events)
           return {received:events.length}
         }
-        if(this.env.LAB71==='isolated'&&answer.labReference){
-          const {p}=find(db.s,'gh-710001')
-          if(![5,72].includes(p.summaryRevision)||p.original){
-            db.translationQueue=(db.translationQueue||[]).filter(x=>x.id!==p.id)
-            delete p.aiAfter
-          }
-          storeNotes(this.sql,p)
-          queueTranslation(db,p,now,true)
-          return {queued:true,offline:!db.s.pc}
-        }
+        if(this.env.LAB71==='isolated'&&answer.labReference)return this.queueLabReference(db,now)
         if(data.path==='/api/pc'&&data.body.op==='lab-translation'&&answer.demoText){
           const {p}=find(db.s,'gh-803')||{}
           need(p&&this.env.LAB71==='isolated'&&this.env.AI,'Essai indisponible',409)

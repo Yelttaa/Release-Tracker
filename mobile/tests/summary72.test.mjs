@@ -19,12 +19,13 @@ function simulate(answer){
 }
 
 test('Modes, seuils en caractères et absence de description',async()=>{
-  for(const [length,kind] of [[1499,'full'],[1500,'simple'],[5000,'simple'],[5001,'summary']]){
+  for(const [length,kind] of [[1499,'full'],[1500,'simple'],[3000,'simple'],[3001,'summary']]){
     assert.equal(kindFor('é'.repeat(length)),kind)
     assert.equal(kindFor('🪁'.repeat(length)),kind)
   }
   assert.equal(kindFor('Un peu plus long',{simpleAt:5,summaryAt:12}),'summary')
   assert.equal(kindFor('Un peu plus long',{simpleAt:5,summaryAt:16}),'simple')
+  assert.equal(kindFor('x'.repeat(5000),{summaryAt:5000}),'simple')
   assert.equal(kindFor('Brief',opts),'summary')
   assert.equal(kindFor('Very long.'.repeat(600),{mode:'full'}),'full')
   for(const raw of ['',' \r\n','\t']){
@@ -156,6 +157,64 @@ test('Pas de clé ou nom privé dans la requête, avertissement sur les textes o
   assert.doesNotMatch(text(result),/example|disabled|Authorization|script|QZX|Ignore/)
 })
 
+test('Une consigne isolée ou un détail de compatibilité reste intégral, même en résumé court',()=>{
+  const raw=['Remove old.dll (#123).','Please purge the old folder.','Effacez la copie obsolète.',
+    'Broader native compatibility:','Linux platform: arm64 only (#456).','Removed the old menu.']
+  const list=passages(raw.join('\n'),tag,'summary','short')
+  assert.deepEqual(list.filter(p=>p.required).map(p=>p.text),[raw[0],raw[1],raw[2],raw[4]])
+  assert.equal(list.at(-2).category,'Compatibilité')
+  assert.equal(list.at(-1).required,false)
+})
+
+test('Un intertitre avec références de PR garde les contraintes des plateformes dans la même section',()=>{
+  const raw=['- **Extended platform compatibility (#12, #14):**',
+    '  - **Example Native:** use version 3 or later.',
+    '  - **Linux platform:** arm64 only.',
+    '- Faster start.']
+  const list=passages(raw.join('\n'),tag,'summary','short')
+  assert.deepEqual(list.map(p=>[p.category,p.required]),[
+    ['Compatibilité',true],['Compatibilité',true],['Performances',false]])
+  assert.match(list[0].text,/version 3 or later/)
+})
+
+test('La reprise d’un lot de compatibilité seul ne demande aucune condensation',async()=>{
+  const raw='Example Native: requires Example Native v3 with module.dll.'
+  const ai={run:async(_,q)=>{
+    assert.doesNotMatch(q.messages[0].content,/summari[sz]e/i)
+    assert.deepEqual(JSON.parse(q.messages[1].content),{c0:'QZX1XZQ: requires QZX2XZQ with QZX3XZQ.'})
+    return {response:{c0:'QZX1XZQ nécessite QZX2XZQ avec QZX3XZQ.'}}
+  }}
+  const result=await translateBatch(ai,raw,tag,new Map(),1,{mode:'summary'})
+  assert.equal(result.failed,0)
+  assert.equal(result.notes[0][1],'Example Native nécessite Example Native v3 avec module.dll.')
+})
+
+test('Un nom et sa couche gardent leur association malgré l’inversion du possessif',async()=>{
+  const raw="Added support for Example Native's Layer 2 in module.dll."
+  const ai={run:async(_,q)=>{
+    assert.deepEqual(JSON.parse(q.messages[1].content),{s0:'Added support for QZX1XZQ in QZX2XZQ.'})
+    return {response:{s0:'Ajout de la prise en charge de la QZX1XZQ dans QZX2XZQ.'}}
+  }}
+  const result=await translateBatch(ai,raw,tag)
+  assert.equal(result.failed,0)
+  assert.equal(result.notes[0][1],'Ajout de la prise en charge de la couche 2 d’Example Native dans module.dll.')
+})
+
+test('Un hook logiciel garde son sens technique, y compris en reprise',async()=>{
+  const raw='Added a hook for loading resources.'
+  const mock=answer=>({run:async(_,q)=>{
+    assert.match(q.messages[0].content,/software vocabulary/)
+    return {response:{s0:answer}}
+  }})
+  const cache=new Map()
+  const bad=await translateBatch(mock('Ajout d’un hameçon pour charger les ressources.'),raw,tag,cache)
+  assert.equal(bad.failed,1)
+  assert.equal(cache.size,0)
+  const good=await translateBatch(mock('Ajout d’un hook pour charger les ressources.'),raw,tag,cache,1)
+  assert.equal(good.failed,0)
+  assert.match(good.notes[0][1],/hook/)
+})
+
 test('Marqueurs, négations, conditions et opérations inventées refusés',async()=>{
   for(const [source,reply] of [
     ['Added a feature.','Supprimez un dossier.'],
@@ -171,6 +230,9 @@ test('Marqueurs, négations, conditions et opérations inventées refusés',asyn
     ['A clean install is mandatory.','Une mise à jour est recommandée.'],
     ['Replace only Unit.asi.','Remplacez QZX1XZQ et ses composants.'],
     ['Copy Unit.asi if game is closed.','Copiez QZX1XZQ maintenant.'],
+    ['Copy Unit.asi after the update.','Copiez QZX1XZQ avant la mise à jour.'],
+    ['Copy Unit.asi unless the game is open.','Copiez QZX1XZQ si le jeu est ouvert.'],
+    ['Use at least v3.2.','Utilisez au maximum QZX1XZQ.'],
     ['Requires v3.2 and v5.0.','Nécessite QZX1XZQ et QZX1XZQ.'],
     ['Requires v3.2 and v5.0.','Nécessite QZX2XZQ et QZX1XZQ.']
   ]){

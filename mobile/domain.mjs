@@ -231,6 +231,8 @@ export function act(s,{kind,target,value},device,now){
         if(next==='watch')s.commands=s.commands.filter(c=>c.sent||!['download','open'].includes(c.kind)||
           !r.releases.some(p=>p.id===c.target))
       }
+      // La protection survit à un reclassement effectué hors ligne sur le PC.
+      if(typeOf(r)==='extension'||next==='extension')r.browserExtension72=true
       r.repoType=next
       r.repoTypeManual=true
       delete r.repoTypeConflict

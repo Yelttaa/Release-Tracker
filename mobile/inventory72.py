@@ -211,16 +211,24 @@ def _analyse(manager, refs, declared, out):
     state = manager._load()["installed"]
     files = {f["path"]: f for f in out["files"]}
     by_digest = defaultdict(list)
+    modules = defaultdict(set)
     for path, f in files.items():
         by_digest[f["sha256"]].append(path)
+        if f["role"] == "module":
+            modules[_key(f["name"])].add(path)
     owners = {_key(p): repo for repo, item in state.items() for p in item["owned"]}
     groups = _references(manager, refs, out)
     candidates = defaultdict(list)
     for (repo, tag), group in groups.items():
         paths, missing, rules, ambiguous = [], [], [], False
+        alternatives = set()
         for (src, dest, digest), personal in group["items"].items():
             names = [p for p in by_digest[digest] if _key(Path(p).name) == _key(Path(src).name)]
             exact = [p for p in names if not dest or _key(p) == _key(dest)]
+            if not personal and names:
+                # Une autre copie, même d'empreinte différente, peut correspondre
+                # à une autre version. Le nom seul ne donne jamais la propriété.
+                alternatives.update(modules.get(_key(Path(src).name), ()))
             if len(exact) != 1:
                 if not personal:
                     missing.append(src)
@@ -234,8 +242,10 @@ def _analyse(manager, refs, declared, out):
                 if repo not in files[path]["candidates"]:
                     files[path]["candidates"].append(repo)
             rules.append(dict(source=src, destination=Path(path).parent.as_posix()))
+        others = sorted(alternatives.difference(paths))
         candidates[repo].append(dict(tag=tag, files=sorted(set(paths)), rules=rules, missing=missing,
-                                     manual=group["manual"], failed=group["failed"], uncertain=ambiguous))
+                                     manual=group["manual"], failed=group["failed"], uncertain=ambiguous or bool(others),
+                                     locations=others))
     for path, f in files.items():
         owner = owners.get(_key(path))
         f["owners"] = [owner] if owner else []
@@ -282,6 +292,9 @@ def _analyse(manager, refs, declared, out):
                          reason="Plusieurs versions correspondent aux mêmes fichiers ou coexistent.")
         elif best["uncertain"] or best["manual"] or not best["primary"]:
             match.update(state="probable", reason="Méthode ou destination à confirmer sur le PC.")
+            if best["locations"]:
+                match["locations"] = best["locations"]
+                match["reason"] = "Autre emplacement possible. Vérifie les chemins avant l’adoption."
         elif best["missing"] or best["failed"]:
             match.update(state="partial", reason="Certains fichiers ou certaines preuves manquent.")
         elif len(complete) == 1:

@@ -496,6 +496,43 @@ test('Anciennes publications sur le relais, partage PC et mobile sans pulsation 
   assert.equal((await pc({op:'lab-reference'})).status,403)
 })
 
+test('Laboratoire • la détection différée passe par l’alarme sans agent Windows et choisit le résumé automatique',async t=>{
+  const fixture=`
+    const old=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async(_,q)=>({response:Object.fromEntries(
+        Object.keys(JSON.parse(q.messages[1].content)).map(k=>[k,'Ajout de commandes pour le clavier.']))})}
+      return old.call(this,(db,now)=>{
+        const result=fn(db,now)
+        if(db.labPublish){db.s.seen=now-80000;db.labPublish.due=now+100}
+        return result
+      })
+    }
+  `
+  const {call,pc}=await isolatedWorker(t,'',{LAB71:{type:'text',value:'isolated'}},fixture)
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  await pc({op:'poll',sources:[{repo:'demo/azur'}]})
+  const ref={op:'lab-reference',tag:'v1',at:new Date(Date.now()-1000).toISOString(),
+    body:'Added keyboard shortcuts in the toolbar.\n'.repeat(90),whenOffline:true}
+  const response=await pc(ref)
+  assert.equal(response.status,200)
+  assert.ok((await response.json()).due>Date.now())
+  let state,p
+  for(let n=0;n<40;n++){
+    state=await (await call('state',null,cookie)).json()
+    p=state.repos[0].releases.find(p=>p.id==='gh-710001')
+    if(p?.aiState==='ready')break
+    await new Promise(r=>setTimeout(r,200))
+  }
+  assert.equal(p?.aiState,'ready')
+  assert.equal(p.aiKind,'summary')
+  assert.ok(p.labOffline&&state.labClock>=p.detected)
+  assert.equal(state.pc,false)
+  assert.equal(state.notices.length,0)
+  assert.equal(state.commands.length,0)
+})
+
 test('Laboratoire uniquement • les quatre essais ciblent le demandeur sans aucune commande',async t=>{
   const fixture=`
     const old=PrivateRelay.prototype.update

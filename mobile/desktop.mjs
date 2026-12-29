@@ -29,6 +29,7 @@ export function desktop(s){
     commands:s.commands.map(({target,kind,file})=>({target,kind,file})),installRequests:requests(s),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       repoType:r.repoType||'unknown',repoTypeManual:!!r.repoTypeManual,assetPolicy:r.assetPolicy,translationPrefs:r.translationPrefs,
+      browserExtension72:!!r.browserExtension72||r.repoType==='extension',
       install72:r.install72,installState:r.installState,downloadOnly:r.downloadOnly,extracted:r.extracted,downloadRecycled:r.downloadRecycled,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,installAfter:r.installAfter,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,verifiedTag:r.verifiedTag,verifiedAt:r.verifiedAt,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,

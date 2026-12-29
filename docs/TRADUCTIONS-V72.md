@@ -9,8 +9,10 @@ Le mode automatique compte les caractères des notes brutes avant le retrait du 
 | Longueur | Traitement |
 | --- | --- |
 | Moins de 1 500 caractères | Traduction intégrale des changements |
-| De 1 500 à 5 000 inclus | Traduction détaillée en français plus simple |
-| Plus de 5 000 | Résumé directement en français |
+| De 1 500 à 3 000 inclus | Traduction détaillée en français plus simple |
+| Plus de 3 000 | Résumé directement en français |
+
+Un seuil déjà enregistré reste prioritaire, y compris si sa valeur correspond à un ancien réglage par défaut. Les paramètres propres à un dépôt prennent le pas sur les paramètres généraux.
 
 Il est aussi possible de privilégier la traduction intégrale, le résumé ou le texte original. Le mode **Texte original** ne déclenche aucun appel au modèle. Une publication sans description ne reçoit aucune note inventée.
 
@@ -20,13 +22,15 @@ Le niveau de détail **Court**, **Équilibré** ou **Détaillé** agit sur le re
 
 Les instructions, les changements de compatibilité, les avertissements et les problèmes connus détectés restent séparés des passages à condenser. Une consigne conditionnelle reconnue peut être accompagnée de son extrait original. Contrôler particulièrement les versions intermédiaires, les paramètres, les sauvegardes et la différence entre un remplacement et une réinstallation.
 
-Le relais masque les noms techniques reconnus, les chemins, les nombres et les versions avant l’appel. Il vérifie ensuite les marqueurs, leur ordre, les négations et certaines obligations. Une réponse incomplète ou incohérente peut être refusée. Les traductions valides restent réutilisables lors d’une nouvelle tentative. Un passage trop long ou non traduit peut rester dans sa langue d’origine. Un passage susceptible de contenir une donnée sensible ou une tentative de détournement est écarté de l’envoi et de la synthèse. Consulter alors l’original.
+Le relais masque les noms techniques reconnus, les chemins, les nombres et les versions avant l’appel. Il vérifie ensuite les marqueurs, leur ordre, les négations et certaines obligations. Il contrôle notamment les indications de minimum, les exceptions et les termes qui imposent un ordre aux étapes. Une réponse incomplète ou incohérente peut être refusée. Les traductions valides restent réutilisables lors d’une nouvelle tentative. Un passage trop long ou non traduit peut rester dans sa langue d’origine. Un passage susceptible de contenir une donnée sensible ou une tentative de détournement est écarté de l’envoi et de la synthèse. Consulter alors l’original.
 
 Dans un résumé, les références chiffrées et les noms de fichiers détectés qui ne figurent plus dans une phrase descriptive sont repris à côté de cette phrase. Les instructions et les avertissements reconnus imposent toujours la conservation complète des marqueurs. Le contrôle distingue notamment le chargement d’une sauvegarde de son enregistrement et refuse une affirmation de gratuité sans indication de prix dans l’original.
 
 Ces contrôles sont des heuristiques. Une abréviation inhabituelle, une dépendance décrite uniquement par une image ou un guide externe, une formule ambiguë ou une traduction incorrecte peuvent leur échapper. Le modèle ne reçoit aucun accès au système de fichiers du PC. Il ne dispose d’aucun outil d’exécution. Les résultats restent du texte non fiable.
 
 ## Interpréter la durée et la consommation
+
+La file de traduction donne la priorité aux demandes explicites. Par défaut, les nouveautés passent avant les anciennes publications à rattraper. Entre publications de même priorité, les favoris passent d’abord. Une tâche déjà commencée peut céder la place à une autre entre deux lots. Une nouvelle publication interrompue garde son statut à la reprise, même après une journée sans connexion.
 
 Le relais regroupe les passages et demande au maximum une inférence par lot. Les notes longues avancent par étapes. Un résultat partiel ne prouve pas qu’un modèle est encore en cours d’exécution. Un cache de passages permet de réutiliser les réponses validées entre versions. Les résumés de niveau de détail différent et les traductions intégrales sont séparés. Les consignes traduites intégralement peuvent être partagées.
 

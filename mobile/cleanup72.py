@@ -13,6 +13,63 @@ WAITING={"pending","game","manual","installing","ready","changed","conflict","er
          "partial","probable","ambiguous","reinstall"}
 
 
+def browser_extension(record):
+    return bool(record.get("browserExtension72") or record.get("repoType")=="extension"
+                or record.get("externalType")=="extension")
+
+
+def excluded(service,row):
+    return (browser_extension(row) or browser_extension(service.local.get(row["id"],{}))
+            or row["repo"].casefold() in service.data.get("neverCleanup72",()))
+
+
+def observe_types(service,snapshot):
+    """Un changement de type, même hors ligne, ne réarme pas une ancienne échéance."""
+    agent=service.client.agent
+    known=set(service.data.get("neverCleanup72",()))
+    with agent.lock:
+        known.update(j["command"]["repo"].casefold() for j in agent.jobs.values()
+                     if browser_extension(j) or browser_extension(j.get("command",{})))
+    dirty=len(known)!=len(service.data.get("neverCleanup72",()))
+    for row in snapshot["repos"]:
+        loc=service.local.get(row["id"],{})
+        name=row["repo"].casefold()
+        if browser_extension(row) or browser_extension(loc) or name in known:
+            loc=service.local.setdefault(row["id"],{})
+            if name not in known or not loc.get("browserExtension72"):
+                loc["browserExtension72"]=True
+                known.add(name)
+                dirty=True
+        if row.get("repoType")!="mod" or not row.get("active") or browser_extension(loc):
+            for key in ("temporary72","approval","deferred"):
+                if key in loc:
+                    loc.pop(key)
+                    dirty=True
+    if dirty:
+        service.data["neverCleanup72"]=sorted(known)
+        if hasattr(service,"save"):service.save()
+    agent.never_cleanup72=frozenset(known)
+
+
+def extension_files(folder):
+    """En cas de doute, conserver même un manifeste imbriqué, invalide ou non lisible."""
+    pending=[folder]
+    count=0
+    while pending:
+        with os.scandir(az.safe_path(pending.pop())) as entries:
+            for entry in entries:
+                count+=1
+                if count>az.COUNT*3 or entry.name.casefold()=="manifest.json":return True
+                if entry.is_dir(follow_symlinks=False):pending.append(Path(entry.path))
+    return False
+
+
+def protected_transfer(agent,job):
+    cmd=job.get("command",{})
+    return (browser_extension(job) or browser_extension(cmd)
+            or cmd.get("repo","").casefold() in getattr(agent,"never_cleanup72",()))
+
+
 def identity(folder):
     folder=az.safe_path(folder)
     info=folder.stat()
@@ -22,6 +79,12 @@ def identity(folder):
 
 def remember(agent,job):
     """Marquer seulement les nouvelles sorties après contrôle du transfert."""
+    if protected_transfer(agent,job):
+        job.update(browserExtension72=True,cleanupAt=0)
+        return
+    if job.get("command",{}).get("file","").casefold()=="manifest.json":
+        job["cleanupAt"]=0
+        return
     if (getattr(agent,"install_capable72",False) and job.get("layout")==2
             and job.get("naming")==71 and not job.get("retained") and not job.get("recycled")
             and job.get("verified") and job.get("completedAt") and
@@ -42,6 +105,7 @@ def trash(folder):
 
 def deadline(job,hours=48):
     at=job.get("completedAt")
+    if browser_extension(job) or browser_extension(job.get("command",{})):return None
     if type(hours) is not int or not 1<=hours<=8760 or job.get("pinned72"):return None
     if (job.get("state")=="done" and job.get("output72") and not job.get("recycled")
             and not job.get("recycling72") and type(at) is int and at>0):
@@ -55,10 +119,17 @@ def delay(snapshot,row):
 
 def receipt(service,row,jobs,version):
     """Conserver les identifiants locaux exacts, jamais tous les fichiers d’un tag."""
+    if row.get("repoType")!="mod" or excluded(service,row):return
     loc=service.local[row["id"]]
     ready=loc.setdefault("temporary72",{})
     for j in jobs:
+        if protected_transfer(service.client.agent,j):continue
         if j.get("output72") and not j.get("location71") and j["command"]["tag"]==version:
+            if j.get("extracted"):
+                try:
+                    if extension_files(service.client.agent.folder(j)):continue
+                except (OSError,ValueError):
+                    continue
             ready[j["id"]]=dict(version=version,identity=j["output72"],root=service.data.get("root"))
     service.client.cleanup_at=0
 
@@ -88,7 +159,7 @@ def control(service,op,jid,receipt_id=None,snapshot=None):
 
 def job_hours(snapshot,job):
     row=next((r for r in snapshot["repos"] if r["repo"].lower()==job["command"]["repo"]),None)
-    if row and row.get("active") and row.get("repoType")=="mod":return delay(snapshot,row)
+    if row and row.get("active") and row.get("repoType")=="mod" and not browser_extension(row):return delay(snapshot,row)
     return 0
 
 
@@ -110,6 +181,7 @@ def protected(service,folder,group,snapshot):
     if repo in agent.settings.get("installations",{}):return True
     row=next((r for r in snapshot["repos"] if r["repo"].lower()==repo),None)
     if not row or not row.get("active") or row.get("repoType")!="mod":return True
+    if excluded(service,row) or any(protected_transfer(agent,j) for j in group):return True
     if row.get("approved") is False or row.get("downloadOnly"):return True
     if any(j.get("location71") or j.get("pinned72") for j in group):return True
     if folder.parent not in (agent.root/"files",agent.root/"files"/"_Archives"):return True
@@ -133,6 +205,7 @@ def intact(agent,folder,group):
                and j.get("output72")==marker and not j.get("retained")
                and j["command"]["repo"]==group[0]["command"]["repo"]
                and j["command"]["release"]==group[0]["command"]["release"] for j in group):return False
+    if extension_files(folder):return False
     if any(j.get("extracted") for j in group):
         return len(group)==1 and bool(group[0].get("proof")) and agent.valid_folder(group[0])
     # Un seul fichier supplémentaire, même un dossier vide, protège tout le lot.
@@ -164,6 +237,7 @@ def sweep(service,snapshot,now=None):
     """Une seule passe locale après synchronisation. Lecture longue hors verrou."""
     now=int(time.time()*1000) if now is None else now
     agent=service.client.agent
+    observe_types(service,snapshot)
     if not agent.settings.get("cleanup48",True):return 0
     moved=0
     with agent.lock:
@@ -199,6 +273,7 @@ def sweep(service,snapshot,now=None):
 
 def synchronize(service,snapshot):
     """Les commandes distantes peuvent seulement allonger la conservation."""
+    observe_types(service,snapshot)
     agent=service.client.agent
     with agent.lock:
         for req in getattr(agent,"retention_requests",[]):
@@ -209,7 +284,7 @@ def synchronize(service,snapshot):
             agent.retention_ack=getattr(agent,"retention_ack",set())|{req["id"]}
         if hasattr(service,"cleanup_list"):
             for group in service.cleanup_list(snapshot):
-                at=0 if group["pinned"] else group["deadline"]
+                at=0 if group["pinned"] else group["deadline"] or 0
                 for jid in group["ids"]:
                     job=agent.jobs[jid]
                     if not job.get("recycled") and job.get("cleanupAt")!=at:

@@ -187,6 +187,18 @@ class TranslationUI(unittest.TestCase):
             deferred[0]((self.record, ""))
         self.assertFalse(self.win.translation_views)
 
+    def test_isolated_cloud_preview_uses_the_desktop_transport(self):
+        del self.client.call
+        self.p.update(aiState="ready", aiKind="summary")
+        self.record.update(aiKind="summary", notes=[["Performances", "Chargement accéléré."]])
+        self.client.api.send.return_value = self.record
+        self.sync()
+        reader = self.notes()
+        self.client.api.send.assert_called_once_with(op="desktop-notes", target="r1")
+        self.assertIn("Chargement accéléré", reader.body.toPlainText())
+        reader.controls["original"].click()
+        self.assertIn("Original", reader.body.toPlainText())
+
     def test_production_shape_transport_and_original_read_on_demand(self):
         self.p.update(aiState="ready")
         self.snapshot["translationPrefs"] = dict(keepOriginal=False)
@@ -210,6 +222,8 @@ class TranslationUI(unittest.TestCase):
         self.click(self.ui.TITLE)
         editor = self.win.translation_views[self.box()].__self__
         self.assertEqual(editor.read(), self.ui.DEFAULTS)
+        self.assertEqual(editor.read()["simpleAt"], 1500)
+        self.assertEqual(editor.read()["summaryAt"], 3000)
         self.assertFalse(editor.save.isEnabled())
         self.geometry()
         editor.fields["summaryAt"].setValue(1200)
@@ -231,6 +245,17 @@ class TranslationUI(unittest.TestCase):
         editor.local.click()
         self.click("Enregistrer")
         self.client.change.assert_called_with(kind="translationSettings", target="a", value=None)
+
+    def test_explicit_summary_threshold_preserved(self):
+        self.snapshot["translationPrefs"] = dict(self.ui.DEFAULTS, summaryAt=5000)
+        self.sync()
+        self.win.settings(0)
+        self.settle()
+        self.click(self.ui.TITLE)
+        editor = self.win.translation_views[self.box()].__self__
+        self.assertEqual(editor.read()["summaryAt"], 5000)
+        self.assertFalse(editor.save.isEnabled())
+        self.client.change.assert_not_called()
 
     def test_preference_conflict_and_error_do_not_discard_edited_value(self):
         editor = self.ui.Preferences(self.win, self.repo)

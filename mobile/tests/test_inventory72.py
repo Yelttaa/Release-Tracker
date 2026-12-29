@@ -106,6 +106,23 @@ class InventoryTests(unittest.TestCase):
         match = inv.scan(self.pc, [ref], declared={self.repo:"v0"})["matches"][self.repo]
         self.assertEqual(match["state"], "declared")
 
+    def test_existing_copy_elsewhere_blocks_adoption_even_after_apparent_match(self):
+        self.put("plugins/module.asi",src=True)
+        self.put("bin/plugins/module.asi")
+        ref=self.ref()
+        report=inv.scan(self.pc,[ref])
+        self.assertTrue(report["matches"][self.repo]["adoptable"])
+        extra=self.put("mods/ancien/MODULE.asi",b"autre")
+        with self.assertRaises(engine.Blocked):
+            inv.adopt(self.pc,report,[self.repo])
+        for data in (b"autre",b"alpha"):
+            extra.write_bytes(data)
+            current=inv.scan(self.pc,[ref],full=True)["matches"][self.repo]
+            self.assertEqual(current["state"],"probable")
+            self.assertEqual(current["locations"],["mods/ancien/MODULE.asi"])
+            self.assertFalse(current["adoptable"])
+        self.assertFalse(self.pc._load()["installed"])
+
     def test_overlap_with_another_mod_or_game(self):
         self.put("mods/common.dll")
         self.put("common.dll", src=True)

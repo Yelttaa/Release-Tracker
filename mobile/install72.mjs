@@ -36,6 +36,7 @@ export function refreshProject(s,r,items=[]){
   if(!r.repoTypeManual&&!r.repoTypeConflict){
     const raw=items.find(a=>'gh-'+a?.id===p?.id)
     const type=inferType(p,raw?.assets||[])
+    if(type==='extension'||r.repoType==='extension')r.browserExtension72=true
     if(!r.repoType||r.repoType==='unknown')r.repoType=type
     else if(type!=='unknown'&&type!==r.repoType){
       revokePlan(s,r)
@@ -84,6 +85,7 @@ function settings(s,target,value){
     Number.isSafeInteger(next)&&next>=0&&next<=8760:typeof next==='boolean'))
   if(!global&&next!==null){
     need(typeOf(r)!=='watch','Ce dépôt est en surveillance uniquement.',403)
+    if(r.browserExtension72&&field==='cleanupHours')need(next===0,'Les téléchargements de cette extension sont protégés.',403)
     if(typeOf(r)!=='mod')need(['autoDownload','allowBeta','openFolder','deleteZip','keepOld','notify','finalOnly'].includes(field),
       'Ce réglage est réservé aux mods.',403)
   }
@@ -119,7 +121,7 @@ function eligibleJob(s,target){
   const j=s.jobs.find(job=>job.id===target)
   if(j?.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||j.cleanupAt<=0)return false
   const r=s.repos.find(row=>row.releases.some(p=>p.id===j.release))
-  return trusted(s,r)&&typeOf(r)==='mod'
+  return trusted(s,r)&&typeOf(r)==='mod'&&!r.browserExtension72
 }
 export function retention(s,target,value,device,now){
   need(['keep','delay'].includes(value)&&eligibleJob(s,target),'Dossier non éligible ou déjà nettoyé.',409)

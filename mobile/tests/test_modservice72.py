@@ -124,6 +124,58 @@ class Service(unittest.TestCase):
         self.service.review()
         self.assertEqual(self.action("view","demo")["backups"],1)
 
+    def test_auto_install_needs_an_installed_component_even_after_approval(self):
+        self.approve()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        self.service.review()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.api.sent[-1]["value"]["state"],"manual")
+        self.assertTrue(self.install()["verified"])
+
+    def test_existing_unmanaged_copy_blocks_automatic_replacement(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        other=self.root/"mods"/"ancien"/"module.asi"
+        other.parent.mkdir(parents=True)
+        other.write_text("externe")
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v1")
+        self.assertEqual(other.read_text(),"externe")
+        result=self.action("analyze","demo")
+        self.assertEqual(result["plan"]["locations"],["mods/ancien/module.asi"])
+        self.assertFalse(result["plan"]["replacement"])
+        self.assertTrue(result["update"]["blockAuto"])
+        self.assertNotIn("ancien",json.dumps(self.api.sent))
+
+    def test_adopted_destination_and_approval_enable_safe_replacement(self):
+        self.file=self.root/"bin/plugins/sous/module.asi"
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("v1")
+        self.action("scan",full=True)
+        self.action("adopt",ids=["demo"])
+        self.approve()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.version(2,auto=True)
+        self.service.review()
+        self.assertEqual(self.file.read_text(),"v2",self.action("analyze","demo"))
+        self.assertFalse((self.root/"bin/plugins/module.asi").exists())
+        self.assertEqual(self.action("restore","demo")["version"],"v1")
+
+    def test_extension_history_survives_restart_and_revokes_automatic_installation(self):
+        self.install()
+        self.row["install72"]=dict(autoDownload=True,autoInstall=True)
+        self.row["repoType"]="extension"
+        self.service.review()
+        self.row["repoType"]="mod"
+        self.version(2,auto=True)
+        service=mod.Service(self.client)
+        service.review()
+        self.assertEqual(self.file.read_text(),"v1")
+        self.assertNotIn("approval",service.local["demo"])
+        self.assertIn(self.row["repo"],service.data["neverCleanup72"])
+
     def test_manual_download_never_silently_installs(self):
         self.install()
         self.row["install72"]=dict(autoDownload=True,autoInstall=True)

@@ -212,6 +212,59 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(self.run_sweep())
         self.trash.assert_not_called()
 
+    def test_browser_extension_never_becomes_temporary_after_type_change(self):
+        from local72 import LocalActions
+        job,folder=self.create()
+        self.row["repoType"]="extension"
+        self.agent.settings["cleanup48"]=False
+        self.assertFalse(self.run_sweep())
+        self.assertNotIn("temporary72",self.s.local["r"])
+        self.row["repoType"]="mod"
+        self.agent.settings["cleanup48"]=True
+        clean.receipt(self.s,self.row,[job],"v1")
+        self.assertFalse(self.run_sweep())
+        self.s.cleanup_list=lambda snapshot:LocalActions.cleanup_list(self.s,snapshot)
+        clean.synchronize(self.s,self.snap)
+        self.assertEqual(job["cleanupAt"],0)
+        self.assertIsNone(self.s.cleanup_list(self.snap)[0]["deadline"])
+        self.assertTrue(folder.exists())
+        self.trash.assert_not_called()
+
+    def test_offline_extension_reclassification_cannot_restore_an_old_receipt(self):
+        job,folder=self.create()
+        self.row["browserExtension72"]=True
+        self.assertFalse(self.run_sweep())
+        self.row.pop("browserExtension72")
+        self.row["id"]="nouveau"
+        self.s.local["nouveau"]={"temporary72":{job["id"]:dict(version="v1",identity=job["output72"],
+                                                            root=self.s.data["root"])}}
+        self.assertFalse(self.run_sweep())
+        self.assertTrue(folder.exists())
+        self.trash.assert_not_called()
+
+    def test_transfer_marker_ignores_later_repo_changes_and_does_not_archive(self):
+        job,folder=self.create("exemple.zip",archive=True)
+        job["command"]["browserExtension72"]=True
+        self.agent.update(job,state="done")
+        self.assertIsNone(clean.deadline(job))
+        next_job=dict(job,command=dict(job["command"],tag="v2",browserExtension72=False),
+                      browserExtension72=False,completedAt=self.now)
+        self.agent.archive_previous(next_job)
+        self.assertTrue(folder.exists())
+        self.assertFalse(self.run_sweep())
+        self.trash.assert_not_called()
+
+    def test_nested_manifest_with_valid_proof_protects_the_whole_archive(self):
+        job,folder=self.create("exemple.zip",archive=True)
+        inner=folder/"version"/"navigateur"
+        inner.mkdir(parents=True)
+        (inner/"Manifest.json").write_text('{"manifest_version":3}')
+        self.agent.update(job,proof=windows.archive.fingerprint(folder))
+        self.assertTrue(self.agent.valid_folder(job))
+        self.assertFalse(self.run_sweep())
+        self.assertTrue(inner.exists())
+        self.trash.assert_not_called()
+
     def test_individual_delay_and_pin(self):
         j,folder=self.create(age=86400000)
         self.snap["prefs"]={"install72":{"cleanupHours":168}}

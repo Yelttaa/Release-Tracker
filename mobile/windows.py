@@ -528,6 +528,10 @@ class Agent:
     def archive_previous(self,current):
         # Déplacer uniquement les sorties intactes appartenant à ce profil, jamais un dossier associé.
         from Receiver import compare_versions
+        managed=getattr(self,"install_capable72",False)
+        if managed:
+            import cleanup72
+            if cleanup72.protected_transfer(self,current):return
         for j in list(self.jobs.copy().values()):
             if (j is current or j.get("recycled") or j.get("recycling72") or j["state"]!="done" or not j.get("extracted") or j.get("archived71")
                     or j.get("layout")!=2 or j["command"]["repo"]!=current["command"]["repo"]
@@ -536,6 +540,7 @@ class Agent:
             try:
                 src=self.folder(j)
                 if src.parent!=self.folder(current).parent or not self.valid_folder(j):continue
+                if managed and (cleanup72.protected_transfer(self,j) or cleanup72.extension_files(src)):continue
                 if any(Path(p).is_relative_to(src) or src.is_relative_to(Path(p)) for p in self.settings.get("installations",{}).values()):continue
                 dest=self.folder(dict(j,archived71=True))
                 dest.parent.mkdir(exist_ok=True)

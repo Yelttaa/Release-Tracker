@@ -196,6 +196,86 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.manager.restore(MOD)["version"], "v1")
         self.assertEqual(pref.read_bytes(), b"x=55")
 
+    def test_configuration_scripts_and_player_data_stay_personal(self):
+        core=self.write(self.src/"module.asi",b"v1")
+        names=["config/preset.lua","profil/slot.luau","my_settings.lua","audio.prefs"]
+        for name in names:self.write(self.src/name,b"standard")
+        self.install()
+        core.write_bytes(b"v2")
+        for name in names:
+            (self.root/"bin/plugins"/name).write_bytes(b"personnel")
+            (self.src/name).write_bytes(b"nouveau")
+        plan=self.plan("v2")
+        self.assertEqual(sum(f["action"]=="keep" for f in plan["files"]),len(names))
+        self.assertTrue(self.manager.install(plan,approved=plan["signature"])["verified"])
+        self.manager.restore(MOD)
+        for name in names:self.assertEqual((self.root/"bin/plugins"/name).read_bytes(),b"personnel")
+
+    def test_flattened_config_role_survives_updates_and_restore(self):
+        module = self.write(self.src / "module.asi", b"v1")
+        for name in ("bindings.lua", "audio.luau"):
+            self.write(self.src / "config" / name, b"initial")
+        rules = [dict(source="module.asi", destination="bin/plugins"),
+                 dict(source="config", destination="bin/scripts")]
+        self.install(rules=rules)
+        bindings = self.root / "bin/scripts/bindings.lua"
+        audio = self.root / "bin/scripts/audio.luau"
+        bindings.write_bytes(b"personnel")
+        self.assertTrue(self.make().verify(MOD)["verified"])
+        module.write_bytes(b"v2")
+        for name in ("bindings.lua", "audio.luau"):
+            (self.src / "config" / name).write_bytes(b"nouveau")
+        self.write(self.src / "config/keys.lua", b"initial")
+        plan = self.plan("v2", rules=rules)
+        self.assertFalse(plan["conflicts"])
+        self.assertEqual({f["source"] for f in plan["files"] if f["action"] == "keep"},
+                         {"config/bindings.lua", "config/audio.luau"})
+        self.assertTrue(self.manager.install(plan, approved=plan["signature"])["verified"])
+        self.assertEqual(bindings.read_bytes(), b"personnel")
+        self.assertEqual(audio.read_bytes(), b"initial")
+        keys = self.root / "bin/scripts/keys.lua"
+        keys.write_bytes(b"local")
+        self.assertTrue(self.make().restore(MOD)["verified"])
+        self.assertEqual(keys.read_bytes(), b"local")
+        self.assertEqual(bindings.read_bytes(), b"personnel")
+        self.assertEqual(audio.read_bytes(), b"initial")
+
+    def test_flattened_config_omitted_from_new_method_stays_protected(self):
+        module = self.write(self.src / "module.asi", b"v1")
+        self.write(self.src / "config/bindings.lua", b"initial")
+        rules = [dict(source="module.asi", destination="bin/plugins"),
+                 dict(source="config", destination="bin/scripts")]
+        self.install(rules=rules)
+        module.write_bytes(b"v2")
+        bindings = self.root / "bin/scripts/bindings.lua"
+        normal = self.plan("v2", rules=rules[:1])
+        self.assertFalse(any(f["action"] == "remove" for f in normal["files"]))
+        bindings.write_bytes(b"personnel")
+        self.assertTrue(self.install("v2", rules=rules[:1], keep_other=True)["verified"])
+        module.write_bytes(b"v3")
+        plan = self.plan("v3", rules=rules[:1], guide="guide")
+        info = dict(complete=True, guideHash="guide", update=dict(kind="clean", codes=["clean"]))
+        consent = self.make().reinstall_plan(plan, info)
+        self.assertTrue(consent["eligible"], consent["reason"])
+        self.assertTrue(self.manager.reinstall(plan, info, approved=consent["consent"])["verified"])
+        self.assertEqual(bindings.read_bytes(), b"personnel")
+        self.assertTrue(self.make().restore(MOD)["verified"])
+        self.assertEqual(bindings.read_bytes(), b"personnel")
+
+    def test_automatic_replacement_rechecks_competing_paths_before_write(self):
+        module=self.write(self.src/"module.asi",b"v1")
+        first=self.plan()
+        self.assertFalse(first["replacement"])
+        self.manager.install(first,approved=first["signature"])
+        module.write_bytes(b"v2")
+        second=self.plan("v2")
+        self.assertTrue(second["replacement"])
+        other=self.write(self.root/"bin/scripts/ailleurs/MODULE.asi",b"v0")
+        self.blocked("changed",self.manager.install,second,approved=second["signature"])
+        self.assertEqual(other.read_bytes(),b"v0")
+        self.assertEqual((self.root/"bin/plugins/module.asi").read_bytes(),b"v1")
+        self.assertFalse(self.plan("v2")["replacement"])
+
     def test_change_detector_and_script_gate(self):
         dll = self.write(self.src / "outil.dll", b"a")
         before = self.install(guide="instructions", dependencies=["A"])

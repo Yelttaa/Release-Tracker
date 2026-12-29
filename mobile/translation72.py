@@ -12,7 +12,7 @@ from art65 import Card, ComboBox, DIM, INK, COLORS, NumberField, Switch, badge, 
 
 
 TITLE = "Traduction et résumés"
-DEFAULTS = dict(mode="auto", detail="balanced", simpleAt=1500, summaryAt=5000,
+DEFAULTS = dict(mode="auto", detail="balanced", simpleAt=1500, summaryAt=3000,
                 preferNew=True, preferStars=True, backfill=True, keepOriginal=True)
 MODES = {"auto":"Automatique (recommandé)", "summary":"Toujours résumer",
          "full":"Toujours traduire intégralement", "original":"Texte original uniquement"}
@@ -201,7 +201,9 @@ class Reader(QWidget):
         token, client, key = self.token, self.win.client, self.key
         self.fetching = True
         def query():
-            return (client.call("notes", dict(target=key)) if client.preview
+            # La recette HTTPS isole les fichiers comme la démo, mais reste
+            # authentifiée avec le transport du client Windows.
+            return (client.call("notes", dict(target=key)) if client.preview and callable(getattr(client, "call", None))
                     else client.api.send(op="desktop-notes", target=key))
         def display(result):
             if not self.active():
@@ -508,7 +510,7 @@ def diagnostic(win):
             value = fields[key] = text("—", 13, win.accent, True)
             _row(card.col, title, value)
         layout.addWidget(card)
-    if win.client.preview:
+    if win.client.preview and callable(getattr(win.client, "call", None)):
         layout.addWidget(text("Démonstration locale sans appel à Workers AI.", 12, DIM, wrap=True))
     layout.addWidget(text("Les compteurs et le budget interne de Release Tracker ne mesurent pas le quota officiel de Cloudflare. "
                           "Heures affichées sur ce PC. Un tiret indique une donnée indisponible.", 12, DIM, wrap=True))

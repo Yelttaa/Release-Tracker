@@ -129,7 +129,9 @@ function tick(){
   if($('#next'))$('#next').textContent=offline||!state.next?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
 }
 function readOnly(){
-  for(const el of dlg.querySelectorAll('form[data-form=translation] button'))el.disabled=offline
+  for(const el of dlg.querySelectorAll('form[data-form=translation] button')){
+    el.disabled=offline||!!el.form.dataset.saving||el.form.dataset.conflict==='true'&&el.dataset.action!=='reloadTranslation'
+  }
   for(const control of document.querySelectorAll('select[data-option],select[data-repo-type],[data-action=installVerify],[data-action=installAnalyze],[data-action=installRequest],[data-action=cancelInstall],[data-action=roles],form[data-form=roles] button,form[data-form=delay] button'))control.disabled=offline
   for(const control of document.querySelectorAll('[data-action],input[data-hour],form[data-form=add] button')){
     const name=control.dataset.action
@@ -138,6 +140,50 @@ function readOnly(){
     if(!name||['keepFolder','delayFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
+  }
+}
+// Un changement depuis Windows rafraîchit une fiche intacte. Une saisie
+// locale attend une relecture explicite pour ne pas écraser le choix distant.
+function editingTranslation(form){
+  return [...form.querySelectorAll('input,select')].some(el=>el.tagName==='SELECT'?
+    !el.selectedOptions[0]?.defaultSelected:el.type==='checkbox'?el.checked!==el.defaultChecked:el.value!==el.defaultValue)
+}
+function refreshTranslationForm(){
+  const form=dlg.querySelector('form[data-form=translation]')
+  if(!form||form.dataset.saving==='sending')return
+  const [,html]=sheet(state,popup,item,offline)
+  if(html===lastSheet)return
+  if(editingTranslation(form)){
+    if(form.dataset.conflict)return
+    form.dataset.conflict='true'
+    form.insertAdjacentHTML('afterbegin','<div class="translationHead" role="alert">'+
+      '<p class="muted">Les réglages ont changé sur un autre appareil. Ta saisie est conservée ici. Relire remplacera ce brouillon.</p>'+
+      btn('reloadTranslation','Relire les réglages synchronisés','secondary wide space','',item)+'</div>')
+    dlg.scrollTop=0
+    return
+  }
+  const y=dlg.scrollTop
+  $('#sheet-body').innerHTML=html
+  lastSheet=html
+  dlg.scrollTop=y
+}
+async function saveTranslation(form,prefs){
+  if(!form||offline||busy||form.dataset.conflict||form.dataset.saving)return
+  const {id}=form.dataset
+  form.dataset.saving='checking'
+  readOnly()
+  try{
+    if(!await sync(true)||!form.isConnected||form.dataset.conflict)return
+    if(prefs&&JSON.stringify(prefs)!==JSON.stringify(settingsFrom(form)))return
+    form.dataset.saving='sending'
+    latestNote=null
+    if(await act('translationSettings',id,prefs)&&form.isConnected){
+      if(id==='global')hide()
+      else show('repoInfo',id)
+    }
+  }finally{
+    delete form.dataset.saving
+    if(form.isConnected)readOnly()
   }
 }
 function render(animated=false){
@@ -175,6 +221,7 @@ function render(animated=false){
   nav.hidden=false
   $('#offline').hidden=!offline
   if(offline)$('#offline').textContent='Hors ligne · Données du '+short(lastSync)+' à '+clock(lastSync)
+  if(dlg.open&&popup==='translationSettings')refreshTranslationForm()
   if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','diag','detail','repoInfo','installation','history'].includes(popup)){
     const [,html]=sheet(state,popup,item,offline,translationView)
     const content=$('#sheet-body')
@@ -224,7 +271,7 @@ function show(type,id=''){
   if(type==='installation')void loadGuide()
   const content=sheet(state,type,id,offline)
   if(content)modal(...content)
-  if(['repoInfo','installation'].includes(type)&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
+  if(['repoInfo','installation','translationSettings'].includes(type)&&state.prefs.sync)nextSync=Math.min(nextSync,Date.now()+3000)
 }
 function go(name){
   if(!state||!tabs.includes(name))return
@@ -374,7 +421,7 @@ function apply(value){
 }
 function plan(){
   const activeNote=state&&popup==='detail'&&['working','queued'].includes(stateOf(currentNote(item)||{}))
-  const moving=(['repoInfo','installation'].includes(popup)||activeNote)&&state?.prefs.sync||state?.pc&&(state.installRequests?.length||state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+  const moving=(['repoInfo','installation','translationSettings'].includes(popup)||activeNote)&&state?.prefs.sync||state?.pc&&(state.installRequests?.length||state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
   nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
@@ -543,11 +590,8 @@ document.addEventListener('click',async ev=>{
   if(!b||!state||busy||b.disabled||Date.now()<preventTap)return
   if(b.closest('.reveal')&&b.classList.contains('publication')){b.parentElement.classList.remove('reveal');return}
   const {action:k,id}=b.dataset
-  if(k==='translationSettings')return show(k,id)
-  if(k==='inheritTranslation'){
-    if(await act('translationSettings',id,null))show('repoInfo',id)
-    return
-  }
+  if(k==='translationSettings'||k==='reloadTranslation')return show('translationSettings',id)
+  if(k==='inheritTranslation')return saveTranslation(b.form,null)
   if(k==='refreshNotes')return loadNotes(id,true)
   if(['chooseTranslation','copyTranslation','retryTranslation'].includes(k)){
     const p=releases(state).find(v=>v.p.id===id)?.p
@@ -753,15 +797,9 @@ document.addEventListener('change',async ev=>{
 document.addEventListener('submit',async ev=>{
   ev.preventDefault()
   if(ev.target.dataset.form==='translation'){
-    const {id}=ev.target.dataset
     const prefs=settingsFrom(ev.target)
     if(prefs.summaryAt<=prefs.simpleAt)return message('Le seuil du résumé doit dépasser celui de la simplification.')
-    latestNote=null
-    if(await act('translationSettings',id,prefs)){
-      if(id==='global')hide()
-      else show('repoInfo',id)
-    }
-    return
+    return saveTranslation(ev.target,prefs)
   }
   if(ev.target.dataset.form==='roles'){
     const {id,release,tag}=ev.target.dataset

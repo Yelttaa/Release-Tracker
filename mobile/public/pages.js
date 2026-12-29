@@ -83,7 +83,7 @@ export function cleanupLabel(at){
   return 'Nettoyage prévu dans '+(mins>=60?Math.floor(mins/60)+' h ':'')+(mins%60)+' min'
 }
 function retention(s,r,j){
-  if(j.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||typeOf(r)!=='mod')return ''
+  if(j.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||typeOf(r)!=='mod'||r.browserExtension72)return ''
   if(!j.cleanupAt)return '<p class="sub">Dossier conservé sur le PC</p>'
   const pending=s.retention72?.find(c=>c.target===j.id)
   return '<p class="sub" data-cleanup="'+j.cleanupAt+'">'+cleanupLabel(j.cleanupAt)+'</p>'+

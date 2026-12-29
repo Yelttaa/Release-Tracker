@@ -94,6 +94,65 @@ test('Rang réel, priorité aux nouveautés, puis aux favoris et aux demandes ex
   assert.equal(l.db.s.pc,null)
 })
 
+test('Deux nouveautés passent réellement devant 128 archives, le favori est traité en premier',async t=>{
+  const l=lab(t),star=l.repo({star:true}),regular=l.repo(),archiveStar=l.repo({star:true})
+  const older=[]
+  for(const r of [regular,archiveStar]){
+    for(let i=0;i<64;i++){
+      const p=l.publish(r,'Added a menu for profile '+i+'.',{detected:start-2*86400000})
+      older.push(p)
+      l.enqueue(p,false,r)
+    }
+  }
+  assert.equal(l.stats().waiting,128)
+  const newRegular=l.publish(regular,'Added a menu for profile 200.',{detected:start})
+  const newStar=l.publish(star,'Added a menu for profile 201.',{detected:start})
+  for(const p of [newRegular,newStar]){l.enqueue(p,true);l.enqueue(p,true)}
+  assert.equal(l.stats().waiting,130)
+  assert.deepEqual([newStar,newRegular,older[64],older[0]].map(p=>l.state(p).aiPosition),[1,2,3,67])
+  for(const p of [newStar,newRegular]){
+    const job=l.take()
+    assert.equal(job.id,p.id)
+    await l.run(job)
+    assert.equal(l.state(p).aiState,'ready')
+  }
+  assert.equal(l.stats().waiting,128)
+  assert.equal(l.calls.length,2)
+  assert.equal(l.take().id,older[64].id)
+  assert.equal(l.db.s.notices.length,0)
+})
+
+test('La reprise d’une nouveauté reste prioritaire après 24 h même sans rattrapage',async t=>{
+  const l=lab(t),r=l.repo()
+  l.settings({backfill:false})
+  const p=l.publish(r,undefined,{detected:start})
+  l.enqueue(p,true)
+  await l.run(l.take(),()=>{throw Object.assign(Error('Indisponible'),{status:503})})
+  l.at(start+86400001)
+  const retry=l.take()
+  assert.equal(retry?.id,p.id)
+  await l.run(retry)
+  assert.equal(l.state(p).aiState,'ready')
+  assert.equal(l.stats().waiting,0)
+})
+
+test('Le relais applique les nouveaux seuils uniquement en l’absence de consignes explicites',t=>{
+  for(const [length,global,local,expected] of [
+    [1499,{},null,'full'],[1500,{},null,'simple'],[3000,{},null,'simple'],[3001,{},null,'summary'],
+    [3001,{summaryAt:5000},null,'simple'],[3001,{}, {summaryAt:5000},'simple'],
+    [3001,{summaryAt:5000},{summaryAt:2500},'summary']
+  ]){
+    const l=lab(t),r=l.repo()
+    assert.equal(l.view().translationPrefs.simpleAt,1500)
+    assert.equal(l.view().translationPrefs.summaryAt,3000)
+    l.settings(global)
+    if(local)l.settings(local,r.id)
+    const p=l.publish(r,'🪁'.repeat(length))
+    l.enqueue(p)
+    assert.equal(l.take()?.kind,expected)
+  }
+})
+
 test('Sans priorité aux favoris les publications du même âge suivent la file',t=>{
   const l=lab(t)
   l.settings({preferStars:false})

@@ -1,0 +1,139 @@
+"""Client Qt hors écran, profil temporaire et transport limité à la boucle locale."""
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+os.environ["QT_QPA_PLATFORM"]="offscreen"
+os.environ["NO_PROXY"]="127.0.0.1"
+import desk71
+import translation72
+import unified71
+import windows
+from PySide6.QtWidgets import QComboBox,QDialog,QPushButton,QScrollArea
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from shiboken6 import isValid
+
+
+class Loopback(windows.Transport):
+    def __init__(self):
+        port=int(sys.argv[1])
+        assert 0<port<=65535
+        self.origin=f"http://127.0.0.1:{port}"
+        self.credential=sys.stdin.readline().strip()
+        assert re.fullmatch(r"[\w-]{43}",self.credential)
+
+
+def wait():
+    for _ in range(160):
+        win.tick()
+        QTest.qWait(30)
+        if not win.pending and not win.busy:return
+    raise AssertionError("Le client Qt attend toujours le relais local.")
+
+
+def row():
+    return win.data["repos"][0]
+
+
+def translations(repo,simple,summary,detail,update=None):
+    form=translation72.Preferences(win,repo)
+    QTest.qWait(90)
+    assert form.fields["simpleAt"].value()==simple
+    assert form.fields["summaryAt"].value()==summary
+    assert form.fields["detail"].currentData()==detail
+    assert form.fields["mode"].currentData()=="auto"
+    if repo is not None:assert form.local.isChecked()==("translationPrefs" in repo)
+    assert not form.save.isEnabled()
+    if update is None:
+        form.box.reject()
+        return
+    if update=="inherit":
+        form.local.click()
+    else:
+        new_simple,new_summary,level=update
+        form.fields["simpleAt"].setValue(new_simple)
+        form.fields["summaryAt"].setValue(new_summary)
+        field=form.fields["detail"]
+        field.setCurrentIndex(field.findData(level))
+    QTest.qWait(100)
+    assert form.save.isEnabled()
+    if repo and update!="inherit":
+        assert form.box.grab().save(".local/qt72-paired-translation.png")
+    form.save.click()
+    wait()
+    assert not isValid(form.box) or not form.box.isVisible()
+    win.received(client.load())
+
+
+def cleanup(expected,change=None):
+    win.mods.preferences(row(),row().get("installState"))
+    QTest.qWait(100)
+    dialog=next(d for d in win.findChildren(QDialog) if d.isVisible() and
+                any("Nettoyage" in c.accessibleName() for c in d.findChildren(QComboBox)))
+    combo=next(c for c in dialog.findChildren(QComboBox) if "Nettoyage" in c.accessibleName())
+    assert combo.currentData()==expected
+    expected_mode={None:None,24:False,168:True,0:None}[expected]
+    for label in ("Ouvrir le dossier après téléchargement","Une seule confirmation finale"):
+        switch=next(c for c in dialog.findChildren(QComboBox) if c.accessibleName()==label)
+        assert switch.currentData() is expected_mode
+        if change is not None:
+            target=True if change==168 else None
+            switch.setCurrentIndex(next(i for i in range(switch.count()) if switch.itemData(i) is target))
+    if change is None:
+        dialog.reject()
+        return
+    combo.setCurrentIndex(combo.findData(change))
+    assert combo.currentData()==change
+    area=next(a for a in dialog.findChildren(QScrollArea) if a.isAncestorOf(combo))
+    area.ensureWidgetVisible(combo,20,60)
+    QTest.qWait(60)
+    if change==168:assert dialog.grab().save(".local/qt72-paired-installation.png")
+    next(b for b in dialog.findChildren(QPushButton) if b.text()=="Enregistrer").click()
+    wait()
+    win.received(client.load())
+    assert row()["install72"]["cleanupHours"]==change
+
+
+with tempfile.TemporaryDirectory(prefix="rt72-paired-") as root:
+    agent=SimpleNamespace(api=Loopback(),root=Path(root),settings={},jobs={})
+    client=unified71.Client(agent,threading.Event())
+    # Garder le vrai chargement et les envois du client. L'interface de prévisualisation
+    # empêche tout enregistrement dans le profil ou démarrage des automatismes Windows.
+    client.preview=True
+    app=desk71.application()
+    win=desk71.Unified(client)
+    win.setAttribute(Qt.WA_DontShowOnScreen,True)
+    win.resize(1320,908)
+    win.show()
+    win.sync_timer.stop()
+    win.timer.stop()
+    try:
+        for line in sys.stdin:
+            command=line.strip()
+            win.received(client.load())
+            assert row()["repoType"]=="mod"
+            if command=="initial":
+                translations(None,1500,3000,"balanced")
+                translations(row(),1500,3000,"balanced")
+                cleanup(None)
+            elif command=="edit":
+                translations(None,1200,3400,"long", (1500,3000,"balanced"))
+                translations(row(),1400,4300,"long",(1700,5300,"short"))
+                cleanup(24,168)
+            elif command=="reset":
+                translations(row(),1700,5300,"short","inherit")
+                cleanup(168,0)
+            elif command=="verify":
+                translations(row(),1500,3000,"balanced")
+                cleanup(0)
+            else:
+                raise AssertionError("Étape de vérification inattendue.")
+            print("ok-"+command,flush=True)
+    finally:
+        win.shutdown()

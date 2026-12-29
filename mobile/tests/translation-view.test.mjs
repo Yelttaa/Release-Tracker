@@ -47,6 +47,10 @@ test('Lecture • vues, copie française, notes vides, confidentialité et repli
 })
 test('Préférences et compteurs • héritage et distinction du budget interne',()=>{
   assert.deepEqual(translationOptions({}),translationDefaults)
+  assert.equal(translationDefaults.simpleAt,1500)
+  assert.equal(translationDefaults.summaryAt,3000)
+  assert.equal(translationOptions({translationPrefs:{summaryAt:5000}}).summaryAt,5000)
+  assert.equal(translationOptions({},{translationPrefs:{summaryAt:5000}}).summaryAt,5000)
   const s={translationPrefs:{mode:'summary',summaryAt:13000,keepOriginal:false}}
   assert.equal(translationOptions(s,{translationPrefs:{mode:'auto'}}).mode,'auto')
   assert.equal(translationOptions(s,{translate:false}).mode,'original')

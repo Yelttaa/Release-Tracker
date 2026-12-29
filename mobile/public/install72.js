@@ -98,6 +98,10 @@ export const reasons={
 export const simpleMethods=['mods','plugins','scripts','custom','multi']
 export function installOptions(s,r){
   const value={...defaults,deleteZip:!s.prefs.keepZip,...s.prefs.install72,...r?.install72}
+  if(r?.browserExtension72){
+    value.autoInstall=false
+    value.cleanupHours=0
+  }
   if(r&&typeOf(r)!=='mod'){
     value.autoInstall=false
     value.method='download'
@@ -115,7 +119,7 @@ export const guideRelease=r=>r?.releases.find(p=>p.tag===(r.installState?.tag||r
 export function approvedCopy(s,r){
   const {method}=installOptions(s,r)
   const approved=r.installState?.approvedMethod
-  return typeOf(r)==='mod'&&r.active&&r.approved!==false&&!r.downloadOnly&&simpleMethods.includes(approved)&&
+  return typeOf(r)==='mod'&&!r.browserExtension72&&r.active&&r.approved!==false&&!r.downloadOnly&&simpleMethods.includes(approved)&&
     !r.installState.conflicts&&
     (method==='auto'||method===approved)&&!['manual','changed','error','conflict','reinstall','ambiguous','partial','probable'].includes(r.installState.state)
 }
