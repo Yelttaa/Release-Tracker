@@ -1,0 +1,499 @@
+import {readFileSync,readdirSync} from 'node:fs'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {Miniflare} from 'miniflare'
+import {randomBytes,randomUUID,createECDH} from 'node:crypto'
+import {generateVAPIDKeys} from 'web-push'
+import {chromium} from 'playwright'
+import {hash} from '../connected.mjs'
+
+test('Distribution • le site public et le Worker excluent les outils, tests et exemples',()=>{
+  const config=JSON.parse(readFileSync('wrangler.jsonc','utf8'))
+  assert.equal(config.main,'worker.mjs')
+  assert.equal(config.assets.directory,'./public')
+  const assets=readdirSync(config.assets.directory,{withFileTypes:true})
+  assert.ok(assets.every(entry=>entry.isFile()))
+  assert.deepEqual(assets.map(entry=>entry.name).sort(),[
+    '_headers','192.png','512.png','app.js','app.webmanifest','apple.png','art.js','assets.js',
+    'build.js','index.html','logo.svg','outbox.js','pages.js','style.css','sw.js','ui.js','versions.js'
+  ].sort())
+
+  // Inspecter les sources effectivement assemblées par Wrangler, dépendances transitives comprises.
+  const map=JSON.parse(readFileSync('.local/build/worker.js.map','utf8'))
+  const sources=map.sources.map(path=>path.replaceAll('\\','/'))
+    .filter(path=>!path.split('/').includes('node_modules'))
+    .map(path=>path.replace(/^([.][.]\/)+/,''))
+  assert.deepEqual(sources.sort(),[
+    'connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','notes71.mjs',
+    'notifications71.mjs','parallel.mjs','public/assets.js','public/versions.js','token-watch.mjs','worker.mjs'
+  ].sort())
+  const sample=JSON.parse(readFileSync('demos/sample.json','utf8'))
+  assert.ok(!readFileSync('.local/build/worker.js','utf8').includes(sample.id))
+})
+
+async function isolatedWorker(t,network,bindings={},fixture=''){
+  const origin='https://tracker.example.invalid'
+  const token=randomBytes(32).toString('base64url')
+  const keys=generateVAPIDKeys()
+  const mf=new Miniflare({workers:[{config:{
+    name:'relay',compatibilityDate:'2026-03-01',compatibilityFlags:['nodejs_compat'],
+    manifest:{mainModule:'worker.js',modules:{'worker.js':{type:'esm',contents:network+readFileSync('.local/build/worker.js','utf8')+fixture}}},
+    exports:{PrivateRelay:{type:'durable-object',storage:'sqlite'}},
+    env:{...bindings,RELAY:{type:'durable-object',worker:'relay',exportName:'PrivateRelay'},
+      VAPID_PUBLIC:{type:'text',value:keys.publicKey},VAPID_PRIVATE:{type:'text',value:keys.privateKey},
+      VAPID_SUBJECT:{type:'text',value:origin},PUBLIC_ORIGIN:{type:'text',value:origin},PC_HASH:{type:'text',value:hash(token)}}
+  }}]})
+  t.after(()=>mf.dispose())
+  const call=(path,data,cookie='',headers={})=>mf.dispatchFetch(origin+'/api/'+path,{
+    method:data?'POST':'GET',headers:{'content-type':'application/json','x-rt-client':'mobile',origin,cookie,...headers},
+    body:data?JSON.stringify(data):undefined})
+  const sign=(fields)=>({...fields,stamp:Date.now(),nonce:randomUUID()})
+  const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
+  return {mf,origin,call,sign,pc}
+}
+
+test('Migration V7 déjà initialisée • copie privée unique et écriture atomique',async t=>{
+  // Dans le Worker local seulement, reproduire la ligne SQLite de V7 Mobile
+  // et interrompre la première écriture du nouveau format.
+  const fixture=String.raw`
+    const originalUpdate=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      const read=id=>this.sql.exec('SELECT body FROM profile WHERE id=?',id).toArray()[0]?.body
+      if(!this.seeded){
+        this.seeded=true
+        originalUpdate.call(this,db=>{db.s.activity=[]})
+        const old=JSON.parse(read(1))
+        delete old.history71
+        old.downloadHistoryV1=true
+        old.s.activity=[{at:12345,text:'Test de reprise',icon:'box'}]
+        old.s.prefs.color='menthe'
+        const raw=JSON.stringify(old)
+        this.sql.exec('UPDATE profile SET body=? WHERE id=1',raw)
+        this.sql.exec('DELETE FROM history71')
+        const {repos,jobs,activity,prefs,notices,last,next}=old.s
+        this.expected=JSON.stringify({repos,jobs,activity,prefs,notices,last,next})
+        this.sql.exec("CREATE TRIGGER stop71 BEFORE INSERT ON profile WHEN NEW.id=1 BEGIN SELECT RAISE(ABORT,'arrêt simulé'); END")
+        let failed=false
+        try{originalUpdate.call(this,db=>{db.s.prefs.color='bleu'})}catch{failed=true}
+        this.sql.exec('DROP TRIGGER stop71')
+        if(!failed||read(1)!==raw||read(2)||this.sql.exec('SELECT k FROM history71').toArray().length)
+          throw new Error('Conversion interrompue non atomique')
+        originalUpdate.call(this,db=>{db.s.prefs.color='bleu'})
+      }
+      const result=originalUpdate.call(this,fn)
+      if(read(2)!==this.expected||!JSON.parse(read(1)).history71)
+        throw new Error('Copie absente ou remplacée')
+      return result
+    }
+  `
+  const {pc}=await isolatedWorker(t,'',{},fixture)
+  assert.equal((await pc({op:'status'})).status,200)
+  const history=await pc({op:'desktop-history'})
+  assert.equal(history.status,200)
+  assert.equal((await history.json()).events.filter(e=>e.at===12345).length,1)
+})
+
+test('Worker SQLite local • fermeture par défaut et appairage concurrent à usage unique',async t=>{
+  // Le module de test intercepte toutes les sorties. Aucun accès au réseau réel.
+  const network=`
+    const fetch=async (url,options)=>{
+      // Faire valider les options par workerd avant de simuler la réponse du service distant.
+      const outgoing=new Request(url,options)
+      if(outgoing.redirect!=='manual')throw new Error('Redirection interdite')
+      const address=new URL(outgoing.url)
+      if(address.host==='api.github.com'&&address.pathname==='/repos/sample/project/releases'){
+        return Response.json([{id:701,tag_name:'v1.0',body:'Test',published_at:new Date().toISOString(),assets:[]}])
+      }
+      if(address.host==='web.push.apple.com'){
+        const h=new Headers(options.headers)
+        const bytes=new Uint8Array(options.body)
+        if(options.method.toUpperCase()==='POST'&&h.get('content-encoding')==='aes128gcm'&&
+           h.has('authorization')&&bytes.length>100&&bytes.length<=4096&&!new TextDecoder().decode(bytes).includes('gh-701')){
+          return new Response(null,{status:201})
+        }
+      }
+      return new Response(null,{status:404})
+    }
+  `
+  const {mf,origin,call,sign,pc}=await isolatedWorker(t,network)
+  assert.equal((await call('start',{})).status,401)
+  assert.equal((await call('pc',sign({op:'pair'}))).status,403)
+  const {pin}=await (await pc({op:'pair'})).json()
+  assert.ok(pin)
+  const attempts=await Promise.all([call('join',{pin}),call('join',{pin})])
+  assert.deepEqual(attempts.map(r=>r.status).sort(),[200,403])
+  const session=attempts.find(r=>r.ok).headers.get('set-cookie')
+  assert.ok(['Secure','HttpOnly','SameSite=Strict','__Host-rt7='].every(v=>session.includes(v)))
+  const cookie=session.split(';')[0]
+  await pc({op:'poll',sources:[{repo:'sample/project',star:true}]})
+  const resp=await call('state',null,cookie)
+  const s=await resp.json()
+  assert.equal(s.repos[0].star,true)
+  assert.equal(s.live,true)
+  assert.equal((await call('state',null,cookie,{'if-none-match':resp.headers.get('etag')})).status,304)
+  await pc({op:'poll'})
+  assert.equal((await call('state',null,cookie,{'if-none-match':resp.headers.get('etag')})).status,304)
+  const until=async predicate=>{
+    for(let i=0;i<55;i++){
+      const state=await (await call('state',null,cookie)).json()
+      if(predicate(state))return state
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
+    assert.fail('Le relais n’a pas confirmé le résultat attendu')
+  }
+  assert.equal((await call('action',sign({kind:'check'}),cookie)).status,200)
+  const monitored=await until(s=>s.monitor==='Active')
+  assert.equal(monitored.repos[0].releases[0].id,'gh-701')
+  assert.equal(monitored.notices.length,0)
+  assert.equal((await call('action',sign({kind:'check'}),cookie)).status,429)
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  const subscription={endpoint:'https://web.push.apple.com/'+randomBytes(20).toString('base64url'),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
+  assert.equal((await call('action',sign({kind:'subscribe',value:subscription}),cookie)).status,200)
+  const hint=hash(subscription.endpoint+'\n'+subscription.keys.auth)
+  // Les réponses ne confirment ni l’existence du téléphone ni celle de sa session.
+  for(const key of [hash(subscription.endpoint),hint,hint]){
+    const response=await call('reconnect',{hint:key})
+    assert.equal(response.status,200)
+    assert.equal(await response.text(),'{}')
+    assert.equal(response.headers.has('set-cookie'),false)
+  }
+  assert.equal((await call('reconnect/finish',{proof:randomBytes(32).toString('base64url')})).status,401)
+  assert.equal((await call('state')).status,401)
+  assert.equal((await call('action',sign({kind:'test',target:'gh-701'}),cookie)).status,200)
+  const delivered=await until(s=>s.delivery)
+  assert.equal(delivered.delivery.status,'accepted')
+  assert.equal((await (await pc({op:'status'})).json()).push,0)
+  for(const kind of ['pc','pair','publish','exec']){
+    assert.equal((await call('action',sign({kind}),cookie)).status,403)
+  }
+  const action=sign({kind:'star',target:s.repos[0].id,value:false})
+  assert.equal((await call('action',action,cookie,{origin:'https://other.invalid'})).status,403)
+  assert.equal((await call('action',action,cookie)).status,200)
+  assert.equal((await call('action',action,cookie)).status,409)
+  const reply=await (await pc({op:'poll',sources:[{repo:'sample/project',star:true}]})).json()
+  assert.equal(reply.sources[0].star,false)
+  await call('action',sign({kind:'logout'}),cookie)
+  assert.equal((await call('state',null,cookie)).status,401)
+  const fresh=await (await pc({op:'pair'})).json()
+  const browser=await chromium.launch({channel:'chrome'})
+  try{
+    const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'})
+    page.setDefaultTimeout(5000)
+    const errors=[]
+    let disconnected=false
+    page.on('pageerror',()=>errors.push('JavaScript'))
+    await page.route('**/*',async r=>{
+      const req=r.request()
+      const url=new URL(req.url())
+      if(url.origin!==origin)return r.abort()
+      if(url.pathname.startsWith('/api/')){
+        if(disconnected)return r.abort('internetdisconnected')
+        const response=await mf.dispatchFetch(url.href,{method:req.method(),headers:await req.allHeaders(),body:req.postData()||undefined})
+        const status=response.status
+        return r.fulfill({status,headers:Object.fromEntries(response.headers),body:status===304?undefined:Buffer.from(await response.arrayBuffer())})
+      }
+      const file=url.pathname==='/'?'/index.html':url.pathname
+      if(!/^\/[a-z0-9.-]+$/.test(file))return r.abort()
+      return r.fulfill({path:'public'+file})
+    })
+    await page.goto(origin+'/#pair='+fresh.pin)
+    await page.locator('nav [aria-current]').waitFor()
+    assert.ok(!page.url().includes('pair='))
+    await page.locator('nav [data-id=repo]').tap()
+    await page.locator('.source').waitFor()
+    await page.locator('[data-action=star]').tap()
+    await page.locator('button.gold').waitFor()
+    const result=await (await pc({op:'poll',sources:[]})).json()
+    assert.equal(result.sources[0].star,true)
+    disconnected=true
+    await page.goto('about:blank')
+    await page.goto(origin+'/#p/gh-701')
+    assert.equal(new URL(page.url()).hash,'#p/gh-701')
+    await page.getByText('Connexion indisponible.',{exact:false}).waitFor()
+    disconnected=false
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+    await page.locator('dialog[open] .sheet-head').waitFor()
+    assert.match(await page.locator('dialog .transition').innerText(),/v1\.0/)
+    await page.locator('dialog [data-action=close]').tap()
+    await page.locator('nav [data-id=settings]').tap()
+    assert.equal(await page.locator('[data-action=publish],[data-action=pc]').count(),0)
+    await page.locator('[data-action=subscribe]').waitFor()
+    await page.locator('[data-id=cache]').tap()
+    await page.locator('[data-id=cache][aria-checked=true]').waitFor()
+    await page.reload()
+    await page.locator('[data-action=logout]').tap()
+    await page.locator('[data-action=confirm]').tap()
+    await page.locator('form[data-form=join]').waitFor()
+    assert.equal(await page.evaluate(()=>localStorage.getItem('rt-demo')),null)
+    assert.deepEqual(errors,[])
+  }finally{await browser.close()}
+})
+
+test('Déclencheur autonome • première lecture, nouveauté, livraison unique et réponse inchangée sans agent Windows',async t=>{
+  const access=randomBytes(32).toString('hex')
+  const expiry=Date.now()+365*86400000
+  const network=`
+    const fetch=async (url,options)=>{
+      const req=new Request(url,options)
+      const h=req.headers
+      if(req.redirect!=='manual')throw new Error('Redirection refusée')
+      if(url==='https://api.github.com/repos/sample/project/releases?per_page=100'){
+        if(h.get('authorization')!=='Bearer ${access}')return new Response(null,{status:401})
+        const prev=h.get('if-none-match')
+        const headers={'github-authentication-token-expiration':'${new Date(expiry).toISOString()}'}
+        if(prev==='"v2"')return new Response(null,{status:304,headers})
+        if(prev&&prev!=='"v1"')return new Response(null,{status:400})
+        const entry=id=>({id,tag_name:'v'+id,body:'Exemple',assets:[],
+          published_at:new Date(Date.now()-(3-id)*60000).toISOString()})
+        headers.etag=prev?'"v2"':'"v1"'
+        return Response.json(prev?[entry(2),entry(1)]:[entry(1)],{headers})
+      }
+      if(h.get('authorization')==='Bearer ${access}')throw new Error('Identifiant hors de GitHub')
+      if(url.startsWith('https://web.push.apple.com/')&&req.method==='POST'&&h.get('content-encoding')==='aes128gcm')
+        return new Response(null,{status:201})
+      return new Response(null,{status:404})
+    }
+  `
+  const {mf,pc,call,sign}=await isolatedWorker(t,network,{V7_PUBLIC_GITHUB_READ:{type:'text',value:access}})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=(kind,value)=>call('action',sign({kind,value}),cookie)
+  assert.equal((await mobile('add','https://github.com/sample/project')).status,200)
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  assert.equal((await mobile('subscribe',{endpoint:'https://web.push.apple.com/'+randomUUID(),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}})).status,200)
+  const worker=await mf.getWorker('relay')
+  const start=Math.floor(Date.now()/1800000)*1800000
+  const cron=async i=>{
+    const run=await worker.scheduled({scheduledTime:new Date(start+i*1800000),cron:'*/30 * * * *'})
+    assert.equal(run.outcome,'ok')
+    return (await call('state',null,cookie)).json()
+  }
+  const first=await cron(0)
+  assert.equal(first.repos[0].releases.length,1)
+  assert.equal(first.notices.length,0)
+  assert.equal(first.expiryConfirmed,true)
+  assert.equal(first.expires,Math.floor(expiry/1000)*1000)
+  assert.equal((await cron(0)).repos[0].releases.length,1)
+  const second=await cron(1)
+  assert.deepEqual(second.repos[0].releases.map(p=>p.tag),['v2','v1'])
+  assert.equal(second.notices.length,1)
+  assert.equal(second.notices[0].release,'gh-2')
+  const third=await cron(2)
+  assert.equal(third.notices.length,1)
+  assert.ok(!JSON.stringify(third).includes(access))
+  let status
+  for(let i=0;i<50;i++){
+    status=await (await pc({op:'status'})).json()
+    if(status.pushStatus[0]?.status==='accepted')break
+    await new Promise(resolve=>setTimeout(resolve,100))
+  }
+  assert.equal(status.pushStatus[0]?.status,'accepted')
+  assert.equal(status.pushStatus[0]?.type,'release')
+  assert.equal(status.push,0)
+  assert.equal(status.seen,0)
+  assert.deepEqual(status.checks,[2,1,0].map(i=>({at:start+i*1800000,result:'ok',online:false})))
+})
+
+test('Historique SQLite privé paginé sur deux appareils, ordre stable et double import',async t=>{
+  const {call,pc,sign}=await isolatedWorker(t,'')
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  assert.equal((await call('history',{})).status,401)
+  const sources=[{repo:'demo/atlas',star:true}]
+  await pc({op:'poll',sources})
+  const snap=await (await pc({op:'desktop'})).json()
+  const id=snap.repos[0].id
+  assert.equal((await pc({op:'desktop-seed',revision:snap.revision,items:[{id}],
+    legacy:{rules:[{id}],prefs:{},transfers:[]}})).status,200)
+  const at=Date.now()-100
+  const upload=events=>pc({op:'desktop-import-history',events})
+  const events=Array.from({length:100},(_,ordinal)=>({ordinal,at,source:id,tag:'v2',kind:'release'}))
+  for(let i=0;i<2;i++)assert.equal((await upload(events)).status,200)
+  await upload([{...events[0],at:at-1,kind:'down'}])
+  assert.equal((await upload([{...events[0],tag:'private/path'}])).status,400)
+  const first=await (await call('history',{},cookie)).json()
+  assert.equal(first.events.length,100)
+  assert.deepEqual(first,await (await pc({op:'desktop-history'})).json())
+  const last=await (await call('history',{cursor:first.next},cookie)).json()
+  assert.equal(last.events.length,1)
+  assert.equal(last.next,null)
+  assert.equal((await call('history',{cursor:[1,'bad']},cookie)).status,400)
+  assert.equal((await call('action',sign({kind:'desktop-import-history'}),cookie)).status,403)
+})
+
+test('Vingt dépôts à cent publications et plusieurs ZIP, textes hors profil et second contrôle 304',async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      const m=/sample(\\d+)\\/releases/.exec(url)
+      if(!m)return new Response(null,{status:404})
+      if(new Headers(options.headers).has('If-None-Match'))return new Response(null,{status:304})
+      const start=Number(m[1])*100
+      const rows=Array.from({length:100},(_,i)=>({
+        id:start+i,tag_name:'v'+(start+i),published_at:new Date(Date.now()-(i+1)*60000).toISOString(),
+        author:{id:123,login:'demo'},body:'Version '+(start+i)+'\\n'+'Éléments publics. '.repeat(350),
+        assets:Array.from({length:8},(_,j)=>({name:'exemple-public-'+j+'-v1234567890.zip',id:10*(start+i)+j,size:2048}))
+      }))
+      return Response.json(rows,{headers:{etag:'"v1"'}})
+    }
+  `
+  const {mf,pc,call}=await isolatedWorker(t,network)
+  const sources=Array.from({length:20},(_,i)=>({repo:'demo/sample'+(i+1)}))
+  await pc({op:'poll',sources})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const worker=await mf.getWorker('relay')
+  for(let i=0;i<2;i++){
+    const run=await worker.scheduled({scheduledTime:new Date(Math.floor(Date.now()/1800000)*1800000+i*1800000),cron:'*/30 * * * *'})
+    assert.equal(run.outcome,'ok')
+    const status=await (await pc({op:'status'})).json()
+    assert.equal(status.scanUsage.requests,20)
+    assert.equal(status.scanUsage.unchanged,i*20)
+    const s=await (await call('state',null,cookie)).json()
+    assert.equal(s.notices.length,0)
+    assert.equal(s.repos.length,20)
+    assert.ok(s.repos.every(r=>r.releases.length===100))
+    const p=s.repos[0].releases[0]
+    assert.equal(p.archives.length,8)
+    assert.equal(p.original,'')
+    const note=await (await call('notes',{target:p.id},cookie)).json()
+    assert.ok(note.original.length>5000)
+    assert.deepEqual(note,await (await pc({op:'desktop-notes',target:p.id})).json())
+    assert.equal((await call('notes',{target:p.id})).status,401)
+  }
+})
+
+if(process.env.RT71_FULL_CLOCK==='1')test('Essai différé de deux minutes sans pulsation du PC, puis remise unique au réveil',{timeout:165000},async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      const req=new Request(url,options)
+      if(!url.startsWith('https://web.push.apple.com/')||req.method!=='POST'||
+        req.headers.get('content-encoding')!=='aes128gcm')throw Error('Envoi non prévu')
+      return new Response(null,{status:201})
+    }
+  `
+  const {call,pc,sign}=await isolatedWorker(t,network,{LAB71:{type:'text',value:'isolated'}})
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=(kind,target,value)=>call('action',sign({kind,target,value}),cookie)
+  const src={repo:'demo/azur',bootstrap:[{id:803,tag_name:'v1.2.0',body:'Essai',
+    published_at:new Date().toISOString(),assets:[{name:'exemple.zip',id:503,size:291}]}]}
+  await pc({op:'poll',sources:[src]})
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  const sub={endpoint:'https://web.push.apple.com/'+randomUUID(),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
+  assert.equal((await mobile('subscribe','',sub)).status,200)
+  const start=Date.now()
+  assert.equal((await mobile('lab-delay')).status,200)
+  assert.equal((await mobile('lab-delay')).status,409)
+  await new Promise(resolve=>setTimeout(resolve,121000))
+  let status
+  for(let i=0;i<30;i++){
+    status=await (await pc({op:'status'})).json()
+    if(status.pushStatus[0]?.status==='accepted')break
+    await new Promise(resolve=>setTimeout(resolve,500))
+  }
+  assert.equal(status.labResult.offline,true)
+  assert.ok(status.labResult.at>=start+119500)
+  assert.equal(status.pushStatus[0].status,'accepted')
+  assert.equal(status.push,0)
+  assert.equal((await mobile('download','gh-803')).status,200)
+  assert.equal((await mobile('download','gh-803')).status,409)
+  const c=(await (await pc({op:'poll'})).json()).command
+  assert.equal(c.kind,'download')
+  assert.equal(c.release,'gh-803')
+  assert.equal((await (await pc({op:'poll',ack:c.id,accepted:true})).json()).command,null)
+  assert.equal((await (await pc({op:'status'})).json()).transfers,1)
+})
+
+test('Anciennes publications sur le relais, partage PC et mobile sans pulsation Windows',async t=>{
+  const network=`
+    const fetch=async url=>{
+      if(!url.startsWith('https://api.github.com/'))return new Response(null,{status:404})
+      const rows=Array.from({length:5},(_,i)=>({id:40-i,tag_name:'v'+(40-i),body:'Fixed a crash in config.ini.',
+        published_at:new Date(Date.now()-(i+3)*86400000).toISOString(),assets:[]}))
+      return Response.json(rows)
+    }
+  `
+  const ai=`
+    const old=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async(_,q)=>({response:{s0:'Correction du plantage dans QZX1XZQ.'}})}
+      return old.call(this,fn)
+    }
+  `
+  const {mf,pc,call,sign}=await isolatedWorker(t,network,{},ai)
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  assert.equal((await call('action',sign({kind:'add',value:'https://github.com/demo/atlas'}),cookie)).status,200)
+  const worker=await mf.getWorker('relay')
+  const run=await worker.scheduled({scheduledTime:new Date(),cron:'*/30 * * * *'})
+  assert.equal(run.outcome,'ok')
+  let status
+  for(let n=0;n<40;n++){
+    status=await (await pc({op:'status'})).json()
+    if(status.ai?.translated&&status.translations===0)break
+    await new Promise(resolve=>setTimeout(resolve,250))
+  }
+  assert.equal(status.seen,0)
+  assert.equal(status.translations,0)
+  assert.equal(status.ai?.calls,1)
+  assert.equal(status.push,0)
+  for(const id of [36,40]){
+    const target='gh-'+id
+    const a=await (await call('notes',{target},cookie)).json()
+    assert.equal(a.aiStatus,'ready')
+    assert.match(a.notes[0][1],/Correction.*config.ini/)
+    assert.equal(a.original,'Fixed a crash in config.ini.')
+    assert.deepEqual(a,await (await pc({op:'desktop-notes',target})).json())
+  }
+  assert.equal((await call('action',sign({kind:'lab-series'}),cookie)).status,403)
+  assert.equal((await pc({op:'lab-reference'})).status,403)
+})
+
+test('Laboratoire uniquement • les quatre essais ciblent le demandeur sans aucune commande',async t=>{
+  const fixture=`
+    const old=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      this.env.AI={run:async()=>({response:{s0:'Nouvelle option de menu.'}})}
+      return old.call(this,(db,now)=>{
+        const result=fn(db,now)
+        if(db.labSeries)db.labSeries.due=now+100
+        return result
+      })
+    }
+  `
+  const network="const fetch=async url=>new Response(null,{status:url.startsWith('https://web.push.apple.com/')?201:403});\n"
+  const {call,pc,sign}=await isolatedWorker(t,network,{LAB71:{type:'text',value:'isolated'}},fixture)
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=(kind,target,value)=>call('action',sign({kind,target,value}),cookie)
+  await pc({op:'poll',sources:[{repo:'demo/azur'}]})
+  const device=createECDH('prime256v1')
+  device.generateKeys()
+  const sub={endpoint:'https://web.push.apple.com/'+randomUUID(),
+    keys:{auth:randomBytes(16).toString('base64url'),p256dh:device.getPublicKey().toString('base64url')}}
+  assert.equal((await mobile('subscribe','',sub)).status,200)
+  assert.equal((await pc({op:'lab-reference',tag:'v2',at:new Date(Date.now()-10000).toISOString(),body:'New menu option.'})).status,200)
+  const state=async()=>await (await call('state',null,cookie)).json()
+  for(let n=0;n<40;n++){
+    if((await state()).repos[0].releases.some(p=>p.aiStatus==='ready'))break
+    await new Promise(resolve=>setTimeout(resolve,200))
+  }
+  assert.equal((await mobile('lab-series')).status,200)
+  assert.equal((await mobile('lab-series')).status,409)
+  for(let n=0;n<40;n++){
+    if((await state()).notices.length===4)break
+    await new Promise(resolve=>setTimeout(resolve,200))
+  }
+  const s=await state()
+  assert.deepEqual(s.notices.map(n=>n.type),['failure','transfer','release','release'])
+  assert.ok(s.notices.every(n=>n.trial))
+  assert.equal(s.commands.length,0)
+  assert.equal(s.jobs.length,0)
+  assert.equal((await mobile('download','gh-710001')).status,409)
+})

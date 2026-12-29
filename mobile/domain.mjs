@@ -1,6 +1,5 @@
 import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
-import sample from './sample.json' with {type:'json'}
-// Machine d’états du banc local. Les cibles sont des identifiants, jamais des chemins.
+// États partagés entre le relais et la démonstration. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
 export const id=()=>randomUUID()
 const day=86400000
@@ -176,22 +175,6 @@ export function tick(s,now){
   consume(s,now)
   progress(s,now)
 }
-// La publication et les rappels appartiennent au moniteur et restent indépendants du PC.
-export function ingest(s,record,now){
-  const r=s.repos.find(repo=>repo.id===record.source&&repo.active)
-  need(r,'Dépôt de démonstration non suivi')
-  if(find(s,record.id,false)||r.releases.some(v=>v.tag===record.tag))return false
-  need(/^[a-zA-Z0-9_-]{1,60}$/.test(record.id)&&/^v?[0-9]+(?:[.][0-9]+){1,3}$/.test(record.tag))
-  need(Array.isArray(record.notes)&&record.notes.every(g=>Array.isArray(g)&&g.every(line=>typeof line==='string'&&line.length<=1200)))
-  need(!record.file||(allowedName(record.file)&&record.size>0&&record.size<=1024))
-  const {id,tag,notes,file,size,beta,original}=record
-  r.releases.unshift({id,tag,notes,file,size,beta,original,at:now,read:false})
-  r.tag=tag
-  activity(s,r.name+' '+tag+' disponible','box',now)
-  alert(s,id,'Nouvelle publication · '+r.name+' '+tag,now)
-  return true
-}
-
 function enqueueDownloads(s,target,value,device,now,repeat){
   const found=find(s,target)
   need(found,'Publication indisponible',409)
@@ -260,11 +243,6 @@ export function act(s,{kind,target,value},device,now){
     s.commands.splice(index,1)
     activity(s,'Commande retirée de la file','cross',now)
     return 'Commande annulée'
-  }
-  if(kind==='publish'){
-    need(!s.live)
-    need(ingest(s,sample,now),'Publication déjà reçue',409)
-    return 'Publication fictive synchronisée'
   }
   if(kind==='check'){
     need(now-s.checked>=10000,'Contrôle déjà effectué',429)

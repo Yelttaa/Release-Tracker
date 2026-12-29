@@ -5,7 +5,7 @@ import sys
 
 base=Path(__file__).resolve().parent
 sys.path.insert(0,str(base))
-from fetch_model import FILES,ROOT,matches
+from tools.fetch_model import FILES,ROOT,matches
 
 
 def main():

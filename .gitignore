@@ -1,20 +1,40 @@
+# Environnements et dépendances
 .venv/
-__pycache__/
-*.py[cod]
-checkpoints.json
-*.dat
-*.bin
-*.log
-*.part
-.env
-Apercu-V6.png
-preview65/
-*.ini
-*.pyz
-*.tmp
-*.zip
-*.part.*
-*.ico
+node_modules/
 .translation/
 .translation-libs/
+
+# Données locales, secrets et profils Windows
+.local/
+.env*
+.dev.vars*
 *.local.json
+*.dpapi
+*.dat
+*.bin
+*.sqlite*
+*.pem
+*.key
+*.ini
+checkpoints.json
+
+# Fichiers temporaires, téléchargements et archives de distribution
+*.log
+*.tmp
+*.part
+*.part.*
+*.pyz
+*.zip
+*.ico
+preview65/
+
+# Python, tests et déploiement local
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.wrangler/
+playwright-report/
+test-results/

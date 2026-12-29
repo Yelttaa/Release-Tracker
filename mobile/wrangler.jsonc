@@ -1,7 +1,7 @@
 {
   "name": "release-tracker-mobile",
   "main": "worker.mjs",
-  "build": {"command": "node build-version.mjs"},
+  "build": {"command": "node tools/build-version.mjs"},
   "compatibility_date": "2026-03-01",
   "compatibility_flags": [
     "nodejs_compat"
