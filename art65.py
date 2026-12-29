@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, QPointF, QSize, QByteArray
 from PySide6.QtGui import QIcon, QPixmap, QColor, QPainter, QPen, QLinearGradient, QPainterPath, QFont
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QSpinBox, QStyle, QStyleOptionSpinBox,
     QDialog, QToolTip, QCheckBox, QComboBox, QGraphicsDropShadowEffect, QSizePolicy, QStyleFactory, QStyledItemDelegate)
 
 INK="#edf2f8"
@@ -185,6 +186,47 @@ def choose_item(parent,title,prompt,items,current=0,editable=False):
         dialog.deleteLater()
 
 
+class NumberField(QSpinBox):
+    """Keep the spin box’s native input and draw symbols in its actual hit areas."""
+    def __init__(self):
+        super().__init__()
+        self.setAlignment(Qt.AlignCenter)
+        self.setProperty("rtSteps",True)
+
+    def stepBy(self,steps):
+        super().stepBy(steps)
+        # Qt selects the number after stepping. Keep selection for explicit editing only.
+        self.lineEdit().deselect()
+
+    def mouseReleaseEvent(self,event):
+        super().mouseReleaseEvent(event)
+        # A mouse step is complete. Only the editable centre needs a caret.
+        if event.button()==Qt.LeftButton:
+            option=QStyleOptionSpinBox()
+            self.initStyleOption(option)
+            hit=self.style().hitTestComplexControl(QStyle.CC_SpinBox,option,event.position().toPoint(),self)
+            if hit in (QStyle.SC_SpinBoxDown,QStyle.SC_SpinBoxUp):
+                self.clearFocus()
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        option=QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            for up,control,flag in (
+                (False,QStyle.SC_SpinBoxDown,self.StepEnabledFlag.StepDownEnabled),
+                (True,QStyle.SC_SpinBoxUp,self.StepEnabledFlag.StepUpEnabled),
+            ):
+                rect=self.style().subControlRect(QStyle.CC_SpinBox,option,control,self)
+                center=QPointF(rect.center())+QPointF(.5,.5)
+                enabled=self.isEnabled() and bool(option.stepEnabled & flag)
+                painter.setPen(QPen(QColor(INK if enabled else "#667587"),1.65,
+                                    Qt.SolidLine,Qt.RoundCap))
+                painter.drawLine(center-QPointF(5,0),center+QPointF(5,0))
+                if up:painter.drawLine(center-QPointF(0,5),center+QPointF(0,5))
+
+
 class ComboItem(QStyledItemDelegate):
     def sizeHint(self,option,index):
         size=super().sizeHint(option,index)
@@ -350,7 +392,16 @@ QLineEdit QToolButton {min-height:22px}
 QComboBox QAbstractItemView {padding:4px;border-radius:6px}
 QComboBox QAbstractItemView::item {padding:0 6px;border-radius:5px}
 QComboBox QAbstractItemView::item:selected {color:ACCENT;background:TINT}
-QSpinBox {min-width:76px}
+QSpinBox[rtSteps="true"] {min-width:56px;padding:7px 5px;selection-background-color:ACCENT;selection-color:#0d1117}
+QSpinBox[rtSteps="true"] QLineEdit {border:0;background:transparent;padding:0}
+QSpinBox[rtSteps="true"]::up-button,QSpinBox[rtSteps="true"]::down-button {
+subcontrol-origin:border;width:32px;height:30px;border:0;border-radius:6px;background:transparent}
+QSpinBox[rtSteps="true"]::up-button {subcontrol-position:center right;right:3px}
+QSpinBox[rtSteps="true"]::down-button {subcontrol-position:center left;left:3px}
+QSpinBox[rtSteps="true"]::up-arrow,QSpinBox[rtSteps="true"]::down-arrow {image:none;width:0;height:0}
+QSpinBox[rtSteps="true"]::up-button:hover,QSpinBox[rtSteps="true"]::down-button:hover {background:TINT}
+QSpinBox[rtSteps="true"]::up-button:pressed,QSpinBox[rtSteps="true"]::down-button:pressed {background:#334653}
+QSpinBox[rtSteps="true"]::up-button:off,QSpinBox[rtSteps="true"]::down-button:off {background:transparent}
 QPushButton {font-weight:550}
 QPushButton:hover,QToolButton:hover,QComboBox:hover {background:#273443;border-color:#405368}
 QPushButton:disabled {color:#738196}

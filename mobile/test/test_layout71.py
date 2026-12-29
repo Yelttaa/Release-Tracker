@@ -154,6 +154,45 @@ class Layout(unittest.TestCase):
             middle = sum(y for _,y in pixels)/len(pixels)
             self.assertLess(abs(middle-image.height()/2),2*dpr)
 
+    def test_numeric_controls_step_without_caret_and_keep_manual_input(self):
+        from art65 import NumberField
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QStyleOptionSpinBox, QStyle
+        win = self.win
+        win.resize(1100,950)
+        win.navigate(8)
+        win.settings(1)
+        self.settle()
+        fields = [f for f in win.findChildren(NumberField) if f.isVisible()]
+        self.assertEqual([(f.minimum(),f.maximum()) for f in fields],[(1,4),(0,500)])
+        with patch.object(win,"save"):
+            for field in fields:
+                field.setValue(2)
+                option = QStyleOptionSpinBox()
+                field.initStyleOption(option)
+                for control, expected in [(QStyle.SC_SpinBoxUp,3),(QStyle.SC_SpinBoxDown,2)]:
+                    rect = field.style().subControlRect(QStyle.CC_SpinBox,option,control,field)
+                    self.assertTrue(field.rect().contains(rect))
+                    self.assertGreaterEqual(rect.width(),24)
+                    self.assertFalse(rect.intersects(field.lineEdit().geometry()))
+                    QTest.mouseClick(field,Qt.LeftButton,Qt.NoModifier,rect.center())
+                    self.assertEqual(field.value(),expected)
+                    self.assertFalse(field.hasFocus() or field.lineEdit().hasFocus())
+                    self.assertFalse(field.lineEdit().hasSelectedText())
+                QTest.mouseClick(field.lineEdit(),Qt.LeftButton)
+                self.assertTrue(field.hasFocus() or field.lineEdit().hasFocus())
+                field.selectAll()
+                QTest.keyClicks(field,str(field.maximum()))
+                QTest.keyClick(field,Qt.Key_Up)
+                self.assertEqual(field.value(),field.maximum())
+                QTest.keyClick(field,Qt.Key_Down)
+                self.assertEqual(field.value(),field.maximum()-1)
+                self.assertFalse(field.lineEdit().hasSelectedText())
+                field.setValue(field.minimum())
+                field.stepDown()
+                self.assertEqual(field.value(),field.minimum())
+
     def test_cancel_forms_and_reopen(self):
         from PySide6.QtCore import QTimer, Qt
         from PySide6.QtTest import QTest

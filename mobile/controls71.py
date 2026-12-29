@@ -1,6 +1,6 @@
 """Paramètres du PC. Aucun accès au démarrage ni aux mises à jour dans la démonstration."""
-from art65 import Card,Switch,text,line,button,INK,DIM
-from PySide6.QtWidgets import QSpinBox,QMessageBox
+from art65 import Card,Switch,NumberField,text,line,button,INK,DIM
+from PySide6.QtWidgets import QMessageBox
 import windows
 
 
@@ -73,7 +73,8 @@ def controls(win,area):
     option("Ouvrir le dossier après vérification","open_folder")
     option("Garder les versions précédentes hors de _Archives","keep_versions")
     for key,label,limit,default in (("parallel","Transferts simultanés",4,2),("bandwidth","Limite globale en Mo/s · 0 pour illimité",500,0)):
-        field=QSpinBox()
+        field=NumberField()
+        field.setAccessibleName(label)
         field.setRange(1 if key=="parallel" else 0,limit)
         field.setValue(win.cfg.get(key,default))
         def save(value,k=key):

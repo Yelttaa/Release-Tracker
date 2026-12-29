@@ -1,4 +1,4 @@
-# Release Tracker 7.1.4 Unified
+# Release Tracker 7.1.5 Unified
 
 Release Tracker suit les publications publiques GitHub depuis Windows et une application web installable sur iPhone. Les deux interfaces utilisent un catalogue commun. Le relais Cloudflare contrôle les publications toutes les 30 minutes, y compris quand le PC est éteint.
 

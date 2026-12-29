@@ -110,7 +110,8 @@ def downloads(win,row):
 
 
 def options(win,row,archive=False):
-    from PySide6.QtWidgets import QCheckBox,QSpinBox
+    from PySide6.QtWidgets import QCheckBox
+    from art65 import NumberField
     from desk71 import patch
     name=row[0].lower()
     r=row[3]["source"]
@@ -137,7 +138,8 @@ def options(win,row,archive=False):
         h.addWidget(text("Silence à Paris"))
         hours=[]
         for n in r.get("silentHours") or [0,0]:
-            hour=QSpinBox()
+            hour=NumberField()
+            hour.setAccessibleName("Fin du silence" if hours else "Début du silence")
             hour.setRange(0,23)
             hour.setValue(n)
             hour.setSuffix(" h")

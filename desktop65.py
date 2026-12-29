@@ -13,14 +13,14 @@ from PySide6.QtCore import (Qt, QTimer, QSize, QByteArray, QEasingCurve, QProper
                             QLocale, QLibraryInfo, QTranslator, QSettings, QStandardPaths, QEvent, QRect)
 from PySide6.QtGui import (QColor, QPixmap, QKeySequence, QShortcut, QPainter)
 from PySide6.QtWidgets import (QApplication,QMainWindow,QLabel,QVBoxLayout,
-    QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QSpinBox,QDialog,QBoxLayout,
+    QGridLayout,QScrollArea,QLineEdit,QPlainTextEdit,QDialog,QBoxLayout,
     QFileDialog,QMessageBox,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QStyleFactory,
     QMenu,QProgressBar,QTextBrowser,QTabWidget,QCheckBox,QGraphicsOpacityEffect,QInputDialog,
     QColorDialog)
 from shiboken6 import isValid
 import model65 as model
 import archives65 as az
-from art65 import (choose_item, ComboBox as QComboBox,Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,set_avatar,COLORS,INK,DIM)
+from art65 import (choose_item, NumberField, ComboBox as QComboBox,Card,Switch,Trend,button,badge,text,glyph,line,icon,theme,set_avatar,COLORS,INK,DIM)
 
 PAGES=["Vue d’ensemble","Mes dépôts","Mises à jour","Téléchargements","Notifications",
        "Historique","Sauvegardes","Statistiques","Paramètres"]
@@ -800,7 +800,8 @@ class Window(QMainWindow):
         def task(fn):
             return simulation if self.demo else fn
         def number(key,title,hint,low,high,default):
-            field=QSpinBox()
+            field=NumberField()
+            field.setAccessibleName(title)
             field.setRange(low,high)
             field.setValue(int(self.cfg.get(key,default)))
             field.valueChanged.connect(lambda value:store(key,value))
@@ -1356,7 +1357,8 @@ class Window(QMainWindow):
         hours=[]
         for field,title in [("start","Silence de"),("end","à")]:
             h.addWidget(text(title))
-            hour=QSpinBox()
+            hour=NumberField()
+            hour.setAccessibleName("Début du silence" if field=="start" else "Fin du silence")
             hour.setRange(0,23)
             hour.setSuffix(" h")
             hour.setValue(rule.get(field,0))
