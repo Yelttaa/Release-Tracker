@@ -149,6 +149,77 @@ def _launcher_env(root):
 _INCOMPLETE=(OSError,ValueError,TypeError,KeyError,AttributeError,RecursionError)
 
 
+def _session_files73(root,name,entry,game,profile):
+    """Empreinte de l'hôte contrôlé. Refaire le relevé avant une attestation."""
+    base=root/"bin"
+    files=[root/"lmb.toml",base/"version.json",base/"larp.exe",base/(name+"-bundle.json"),
+           base/(name+".ini"),base/"profiles"/(entry["target_build"]+".json"),game/profile["executable"]]
+    required=files[:2]+files[3:6]+[base/entry["core_library"],base/entry["entry_proxy"]]
+    for path in (root/"env.ini",root/"options.ini",root/"larp-launcher.exe"):
+        if engine._safe(path).exists():files.append(path)
+    for directory in (base,base/"plugins",base/"plugins"/".disabled",base/"plugins"/"disabled"):
+        if engine._safe(directory).exists():
+            files.extend(p for p in directory.iterdir() if p.suffix.lower() in {".dll",".asi"})
+    check(len(files)<=2048)
+    evidence=[]
+    for p in sorted(files):
+        stamp=engine._stamp(p)
+        if os.name=="nt":
+            st=p.stat()
+            stamp.append(st.st_birthtime_ns if hasattr(st,"st_birthtime_ns") else st.st_ctime_ns)
+        digest=engine._digest(p) if p in required or p.suffix.lower()==".ini" else None
+        evidence.append((engine._key(str(p)),stamp,digest))
+    home=root.stat()
+    return (engine._hash([engine._key(str(root)),home.st_dev,home.st_ino,evidence]),
+            max(max(s[3:]) for _,s,_ in evidence))
+
+
+def _session_log73(root,name,entry,profile,latest):
+    session=root/"logs/session.json"
+    meta=_metadata(session)
+    start=meta["start"]
+    check(type(start) is int and 0<start<=time.time() and latest<=start*10**9)
+    end=engine._stamp(session)[3]
+    check(start*10**9<=end and end<=(time.time()+1)*10**9)
+    base=root/"bin"
+    path=engine._safe(base/(name+".log"))
+    if not path.exists():return None
+    log=_read_stable(path,8*1024**2).decode("utf-8-sig")
+    check(start*10**9<=engine._stamp(path)[3]<=end+10**9)
+    starts=list(re.finditer(r"(?m)^\[INFO\] [\w .-]{1,70} started; version=([\w.-]+); root=(.+?)\r?$",log))
+    check(bool(starts))
+    header=starts[-1]
+    check(header[1].removeprefix("v")==entry["version"].removeprefix("v") and Path(header[2])==base)
+    lines=log[header.end():].splitlines()
+    matches=[i for i,line in enumerate(lines) if line.startswith("[INFO] matched target image: ")]
+    check(len(matches)==1 and lines[matches[0]].startswith(
+        f"[INFO] matched target image: build='{entry['target_build']}' executable='{profile['executable']}'"))
+    return "\n".join(lines[matches[0]+1:])
+
+
+def _image_build73(image,stamp,expected):
+    """Le profil authentifié et l'en-tête PE du jeu doivent désigner le même build."""
+    if isinstance(expected,str):
+        check(re.fullmatch(r"0[xX][0-9a-fA-F]{1,8}|[0-9]{1,10}",expected))
+        expected=int(expected,16 if expected.lower().startswith("0x") else 10)
+    check(type(expected) is int and 0<expected<0xffffffff and stamp[2]>=64)
+    with image.open("rb") as stream:
+        check(os.path.samestat(image.lstat(),os.fstat(stream.fileno())))
+        dos=stream.read(64)
+        check(len(dos)==64 and dos[:2]==b"MZ")
+        offset=int.from_bytes(dos[60:64],"little")
+        check(64<=offset<=stamp[2]-24)
+        stream.seek(offset)
+        header=stream.read(24)
+        check(len(header)==24 and header[:4]==b"PE\0\0")
+        sections=int.from_bytes(header[6:8],"little")
+        optional=int.from_bytes(header[20:22],"little")
+        check(0<sections<=96 and offset+24+optional+sections*40<=stamp[2])
+        check(int.from_bytes(header[8:12],"little")==expected)
+    check(engine._stamp(image)==stamp)
+    return expected
+
+
 def _environment(root,name,entry,hashes,game):
     """Le profil officiel doit décrire les octets du jeu, pas seulement le nom de l'exécutable."""
     base=root/"bin"
@@ -163,16 +234,28 @@ def _environment(root,name,entry,hashes,game):
     executable=profile["executable"]
     check(profile["build"]==build and re.fullmatch(r"[\w .-]+\.exe",executable,re.I))
     image=game/executable
+    image_stamp=engine._stamp(image)
     check(engine._digest(image)==profile["sha256"])
     core,proxy=entry["core_library"],entry["entry_proxy"]
     check(re.fullmatch(r"[\w.-]+\.dll",proxy,re.I) and matches(proxy))
     proof={core.lower():True,proxy.lower():True}
     active={}
+    context={}
+    try:context["gameBuild"]=_image_build73(image,image_stamp,profile["coff_timestamp"])
+    except _INCOMPLETE:pass
+    check(engine._stamp(image)==image_stamp)
     try:
-        log=_read_stable(base/(name+".log"),8*1024**2).decode("utf8")
-        last=log.rsplit("matched target image: ",1)
-        check(len(last)==2 and last[1].startswith(f"build='{build}' executable='{executable}'"))
-        log=last[1]
+        identity,latest=_session_files73(root,name,entry,game,profile)
+        session=_metadata(root/"logs/session.json")
+        if "start" in session:
+            context["_session73"]=engine._hash([identity,session])
+            log=_session_log73(root,name,entry,profile,latest) or ""
+        else:
+            # Compatibilité des anciens lanceurs, jamais une attestation de session.
+            log=_read_stable(base/(name+".log"),8*1024**2).decode("utf8")
+            last=log.rsplit("matched target image: ",1)
+            check(len(last)==2 and last[1].startswith(f"build='{build}' executable='{executable}'"))
+            log=last[1]
     except _INCOMPLETE:log=""
     ini=name+".ini"
     try:
@@ -187,19 +270,29 @@ def _environment(root,name,entry,hashes,game):
             all(s.lower() in {"["+name+"]","[luau]"} or re.fullmatch(r"[\w]+\s*=\s*[^=]+",s)
                 for s in lines) and len(set(keys))==len(keys) and "tick_hz" in keys)
     except _INCOMPLETE:proof[ini]=False
+    kit=bool(proof.get(ini))
     for lib in entry.get("compat_libraries",[])+entry.get("bundled_plugins",[]):
-        if not re.fullmatch(r"(?:plugins/[\w.-]+\.asi|[\w.-]+\.dll)",lib,re.I):continue
+        if not re.fullmatch(r"(?:plugins/[\w.-]+\.asi|[\w.-]+\.dll)",lib,re.I):
+            kit=False
+            continue
         key=Path(lib).name.lower()
         try:
-            proof[key]=matches(lib)
+            proof[key]=engine._safe(base/lib).exists() and matches(lib)
+            present=proof[key]
             if key.endswith(".asi"):
+                inactive=[p for sub in ("disabled",".disabled")
+                          if (p:=engine._safe(base/"plugins"/sub/key)).exists()]
+                if inactive:
+                    # Désactivé volontairement, le composant est bien livré mais inutilisable.
+                    present=(len(inactive)==1 and not (base/lib).exists() and
+                             engine._digest(inactive[0])==hashes.get(lib))
                 # L'activation est une propriété de l'arborescence et des
                 # réglages actuels. Le journal seul n'atteste pas un nouveau binaire.
-                active[key]=bool(proof[key] and proof.get(ini) and
-                    not any(engine._safe(base/"plugins"/sub/key).exists() for sub in ("disabled",".disabled")) and
+                active[key]=bool(proof[key] and proof.get(ini) and not inactive and
                     f"loaded plugin '{key}'" in log.lower() and
                     not re.search(rf"(?i)(?:disabled|unloaded|failed).{{0,64}}{re.escape(key)}",log))
-        except _INCOMPLETE:proof[key]=False
+            kit=kit and present
+        except _INCOMPLETE:proof[key]=kit=False
     try:
         receipt=_metadata(base/("."+name+"-install-manifest.json"))["file_hashes"]
         state=_metadata(base/(name+"-install-state.json"))
@@ -208,7 +301,10 @@ def _environment(root,name,entry,hashes,game):
     except _INCOMPLETE:managed=False
     try:env=_launcher_env(root)
     except _INCOMPLETE:env={}
+    enabled=bool(kit and context.get("_session73") and re.search(r"(?im)^\[INFO\] .*?\boverlay active\b",log)
+                 and re.search(r"(?im)^\[INFO\] luau [\w ]+ active: ",log))
     return dict(game=build,loader=True,components=proof,enabled=active,managed=managed,env=env,
+                kitVerified=kit,kitEnabled=enabled,**context,
                 hostClosed=not engine.game_running(root,image))
 
 
@@ -216,8 +312,28 @@ def runtime_evidence(root,references=()):
     if not root:return {}
     root=engine._safe(Path(root))
     result={}
-    try:result["lmb"],game=_host(root)
+    try:
+        result["lmb"],game=_host(root)
+        result["host"]="lmb"
     except _INCOMPLETE:game=None
+    if game:
+        # La présence d'un réglage natif suffit à signaler le conflit, même
+        # désactivé. Son absence ne prouve pas qu'un autre hôte ne l'offre pas.
+        try:
+            import tomllib
+            controls=tomllib.loads(_read_stable(root/"lmb.toml").decode("utf-8-sig"))["controls"]
+            if type(controls["first_person"]) is bool and "pad_first_person" in controls:
+                result["nativeConflict"]=True
+        except _INCOMPLETE:pass
+        try:
+            modules=[]
+            for sub in ("bin","bin/plugins"):
+                for path in engine._safe(root/sub).iterdir():
+                    if path.suffix.casefold() in {".asi",".dll"}:
+                        engine._stamp(path)
+                        modules.append(path.name.casefold())
+            result["installedModules"]=sorted(modules)
+        except _INCOMPLETE:pass
     try:
         mf=_metadata(root/"release-manifest.json")
         if (mf["files"]["larp-launcher.exe"]["sha256"]==engine._digest(root/"larp-launcher.exe")
@@ -229,7 +345,7 @@ def runtime_evidence(root,references=()):
     if len(bundles)!=1:return result
     path=bundles[0]
     name=path.name[:-len("-bundle.json")].lower()
-    if name in {"lmb","game","launcher","loader","managed","backup","enabled","components"}:return result
+    if name in {"lmb","host","game","launcher","loader","managed","backup","enabled","components","env","_session73"}:return result
     try:
         check(re.fullmatch(r"[a-z0-9_-]{1,60}",name))
         blob=_read_stable(path)
@@ -253,6 +369,154 @@ def runtime_evidence(root,references=()):
         if receipt[core]==core_sha and receipt[path.name]==bundle_sha:result[name]=ver
     except _INCOMPLETE:pass
     return result
+
+
+def _observed_modules73(root,owned,start):
+    """L'inventaire passé par le gestionnaire doit toujours correspondre au disque."""
+    check(isinstance(owned,dict) and 0<len(owned)<=az.COUNT)
+    evidence={}
+    scripts=set()
+    plugins=set()
+    for path,digest in owned.items():
+        rel=engine._rel(path)
+        key=engine._key(rel)
+        check(engine.SHA.fullmatch(digest) and key not in evidence and
+              key.startswith(("bin/plugins/","bin/scripts/","mods/")))
+        file=engine._safe(root/rel)
+        stamp=engine._stamp(file)
+        # Le gestionnaire laisse évoluer les réglages personnels. Relier la
+        # session à leur état réel sans les assimiler à un binaire modifié.
+        actual=engine._digest(file)
+        check(stamp==engine._stamp(file),"changed")
+        check(actual==digest or file.suffix.casefold() in engine.CONFIG,"conflict")
+        check(stamp[3]<=start*10**9)
+        if os.name=="nt":
+            stat=file.stat()
+            check((stat.st_birthtime_ns if hasattr(stat,"st_birthtime_ns") else stat.st_ctime_ns)<=start*10**9)
+        evidence[key]=[actual,stamp]
+        if key.endswith(".asi"):
+            check(Path(key).parent==Path("bin/plugins"))
+            plugins.add(Path(key).name)
+        elif key.endswith((".luau",".lua")):
+            check(key.startswith("bin/scripts/"))
+            scripts.add(key)
+    check(plugins or scripts)
+    return engine._hash(evidence),plugins,scripts
+
+
+def _observed_load73(root,log,plugins,scripts):
+    # Une mention par un autre module, une texture et un bilan global « zéro
+    # erreur » ne constituent pas une preuve de chargement individuel.
+    seen=set()
+    for line in log.splitlines():
+        loaded=re.fullmatch(r"\[INFO\] loaded (plugin|script) '([^']{1,512})'",line,re.I)
+        if loaded:
+            item=engine._key(loaded[2].replace("\\","/"))
+            if loaded[1].lower()=="plugin" and item in plugins:
+                seen.add(item)
+            elif loaded[1].lower()=="script":
+                candidates=set()
+                for base in (root,root/"bin",root/"bin/scripts"):
+                    path=base/item
+                    if path.is_relative_to(root):
+                        key=engine._key(path.relative_to(root).as_posix())
+                        if key in scripts:candidates.add(key)
+                if len(candidates)==1:seen.update(candidates)
+        elif re.match(r"^\[(?:WARN|ERROR|FATAL|INFO)\] ",line,re.I) and re.search(
+                r"(?i)\b(?:failed|error|fatal|conflict|panic|disabled|unloaded|incompatible|rejected)\b",line):
+            names={engine._key(Path(s.replace("\\","/")).name)
+                   for s in re.findall(r"(?i)['\"]([^'\"]{1,512}\.(?:asi|lua|luau))['\"]",line)}
+            names.update(engine._key(s) for s in re.findall(r"(?i)(?<![\w.-])[\w.-]{1,255}\.(?:asi|lua|luau)\b",line))
+            if names&plugins or any(Path(s).name in names for s in scripts):return "conflict"
+    return "loaded" if seen==plugins|scripts else "unknown"
+
+
+def _plugin_errors73(root,plugins,start,end):
+    """Un journal propre au module peut invalider, jamais prouver seul, un chargement."""
+    for plugin in sorted(plugins):
+        path=engine._safe((root/"bin/plugins"/plugin).with_suffix(".log"))
+        if not path.exists():continue
+        stamp=engine._stamp(path)
+        if not start*10**9<=stamp[3]<=end+10**9:continue
+        text=_read_stable(path,2*1024**2).decode("utf-8-sig")
+        if re.search(r"(?im)^(?:\[?(?:error|fatal)\]?(?:\s|:)|[\w .-]{1,80}: (?:"
+                     r"failed to (?:initialize|load|attach)|initialization failed|"
+                     r"unsupported (?:host|build)|incompatible (?:build|host|runtime))\b)",text):
+            return True
+    return False
+
+
+def _observation73(root,vault,repo,tag,owned,runtime,confirm):
+    """Le registre ne contient que des empreintes et un état. Jamais de texte de journal."""
+    from unified71 import save_private
+    root,vault=engine._safe(Path(root)),engine._safe(Path(vault))
+    engine._disjoint(root,vault)
+    check(isinstance(repo,str) and repo and isinstance(tag,str) and tag and runtime.get("hostClosed") is True
+          and runtime.get("loader") is True and runtime.get("_session73"))
+    session=root/"logs/session.json"
+    first=engine._stamp(session)
+    meta=_metadata(session)
+    start=meta["start"]
+    check(type(start) is int and 0<start<=time.time() and meta.get("launch_id"))
+    host,game=_host(root)
+    check(host==runtime.get("lmb"))
+    base=root/"bin"
+    bundle,=list(engine._safe(base).glob("*-bundle.json"))
+    name=bundle.name[:-len("-bundle.json")].lower()
+    entry=_metadata(bundle)
+    build=entry["target_build"]
+    check(re.fullmatch(r"\d+(?:\.\d+){1,3}",build) and build==runtime.get("game")
+          and runtime.get(name)==entry["version"].removeprefix("v"))
+    profile=_metadata(base/"profiles"/(build+".json"))
+    check(re.fullmatch(r"[\w .-]+\.exe",profile["executable"],re.I))
+    context,latest=_session_files73(root,name,entry,game,profile)
+    check(engine._hash([context,meta])==runtime["_session73"] and latest<=start*10**9)
+    files,plugins,scripts=_observed_modules73(root,owned,start)
+    signature=engine._hash([context,repo.casefold(),tag,files,profile["sha256"]])
+    current=engine._hash(meta)
+    path=engine._safe(vault/("observation-"+engine._hash(repo.casefold())+".dpapi"))
+    previous={}
+    if path.exists():
+        try:
+            record=json.loads(windows.protect(_read_stable(path,16384),True))
+            if isinstance(record,dict) and record.get("signature")==signature:previous=record
+        except _INCOMPLETE:pass
+    log=_session_log73(root,name,entry,profile,latest)
+    failed=_plugin_errors73(root,plugins,start,first[3])
+    check(engine._stamp(session)==first)
+    if log is None and not failed:
+        # Après rotation, une preuve chiffrée reste consultable pour la même
+        # session exclusivement. Aucune nouvelle validation sans le journal.
+        if not confirm and previous.get("session")==current and previous.get("status") in ("loaded","tested","conflict"):
+            return previous["status"]
+        return "unknown"
+    status="conflict" if failed else _observed_load73(root,log,plugins,scripts)
+    log_hash=engine._hash(log)
+    if status=="loaded":
+        if previous.get("status")=="tested" and (
+                previous.get("session")!=current or previous.get("log")==log_hash):
+            status="tested"
+        elif confirm and previous.get("status")=="loaded" and previous.get("session")==current and previous.get("log")==log_hash:
+            status="tested"
+    record=dict(signature=signature,session=current,status=status,log=log_hash)
+    if record!=previous and (status!="unknown" or previous):
+        engine._mkdir(vault)
+        save_private(path,record)
+        check(json.loads(windows.protect(_read_stable(path,16384),True))==record)
+    return status
+
+
+def observation73(root,vault,repo,tag,owned,runtime):
+    try:return _observation73(root,vault,repo,tag,owned,runtime,False)
+    except engine.Blocked as exc:return "conflict" if exc.code=="conflict" else "unknown"
+    except _INCOMPLETE:return "unknown"
+
+
+def confirm_test73(root,vault,repo,tag,owned,runtime):
+    """Réservé au clic de confirmation explicite sur le PC après un essai en jeu."""
+    try:return _observation73(root,vault,repo,tag,owned,runtime,True)
+    except engine.Blocked as exc:return "conflict" if exc.code=="conflict" else "unknown"
+    except _INCOMPLETE:return "unknown"
 
 
 def _profile_sources(root):

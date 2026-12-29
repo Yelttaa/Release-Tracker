@@ -1081,14 +1081,13 @@ def _verified_requirement(line, runtime):
     hit = _DEPENDENCY.fullmatch(line.strip(" #*-\x60"))
     if not hit or not isinstance(runtime,dict):
         return False
-    version = runtime.get(hit[1].casefold())
-    if not isinstance(version,str) or not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
+    version = _version_tuple(runtime.get(hit[1].casefold()))
+    requested = _version_tuple(hit[3])
+    if not version or not requested:
         return False
-    def parts(v):
-        return tuple(int(n) for n in v.split(".")) + (0,)*(3-v.count("."))
     if hit[2] or hit[4]:
-        return parts(version)>=parts(hit[3])
-    return parts(version)==parts(hit[3])
+        return version>=requested
+    return version==requested
 
 
 _GAMEPLAY = re.compile(
@@ -1204,6 +1203,13 @@ _MIN_RUNNER = re.compile(rf"(?i)\brequires\s+([a-z][\w-]{{0,40}})\s+v?({_NUMBER}
 _LOADER_VERSION = re.compile(rf"(?i)\b([a-z][\w-]{{0,40}})\s+loader\b.{{0,64}}?\bv?({_NUMBER})\+\s+minimum\b")
 _VERSION_CHOICES = re.compile(rf"(?i)\bneeds?\s+[\w -]{{1,35}}?\s+v?({_NUMBER})\s+and\s+([a-z][\w-]{{0,40}})"
                               rf"\s+v?({_NUMBER})\s+or\s+v?({_NUMBER})(?:[.]|$)")
+_STOCK_HOST = re.compile(r"(?i)\bgame \(build (\d{5,12})\) and stock ([a-z][\w-]{0,40})\b")
+_FIRST_RUN = re.compile(rf"(?i)\binstall ([a-z][\w-]{{0,40}}) v?({_NUMBER}) or (?:newer|later) and start the game once\b")
+_FAMILY = re.compile(rf"(?i)\bv?({_NUMBER})(?:, running under| on) ([a-z][\w-]{{0,40}}) or one of its forks\b")
+_MENU_HOST = re.compile(r"(?im)^[ \t-]*([a-z][\w-]{0,40}) with its menu, installed separately\.")
+_INCOMPATIBLE_MODULE = re.compile(r"(?i)\b(?:do not|don['’]t) run it together with ([\w-]{1,60})\b")
+_EXCLUSIVE_BUILD = re.compile(rf"(?i)\bgame (?:version|build) v?({_NUMBER}) only\b")
+_UNSUPPORTED_HOST = re.compile(rf"(?im)(?:^|[.!?] )[ \t-]*([a-z][\w-]{{0,40}}) is not supported in v?({_NUMBER})\b")
 _MANUAL_BLOCK = re.compile(r"(?ims)^\s*(?:by hand|manual installation|à la main|installation manuelle)\s*:\s*"
                            r"(.+?)(?=^#{1,6}\s|\Z)")
 _EXPLICIT_FILES = re.compile(r"(?i)\b((?:plugins|scripts|mods)/(?:[\w.-]+/)*[\w.-]+\.(?:asi|dll|ini|txt|luau|lua|json|xml))\b")
@@ -1230,6 +1236,97 @@ def _version_tuple(value):
     if not isinstance(value,str) or not re.fullmatch(_NUMBER,value):
         return None
     return tuple(int(v) for v in value.split(".")) + (0,)*(3-value.count("."))
+
+
+def supplemental73(src,records):
+    """Lire le guide d'un correctif ASI, sans autoriser ni effectuer la copie.
+
+    Seul le manifeste fourni par _scan détermine les noms. Une destination
+    « mods ou plugins » reste une instruction pour l'utilisateur, jamais un
+    chemin calculé par le programme.
+    """
+    if not isinstance(records,dict) or not 2<=len(records)<=az.COUNT:
+        return {}
+    try:
+        files=set()
+        module=readme=None
+        for rel,entry in records.items():
+            path="/".join(_parts(rel))
+            key=path.casefold()
+            if (path!=rel or key in files or not isinstance(entry,tuple) or len(entry)!=2
+                    or not isinstance(entry[0],str) or not re.fullmatch(r"[a-f0-9]{64}",entry[0])
+                    or type(entry[1]) is not int or not 0<=entry[1]<=az.LIMIT):
+                return {}
+            files.add(key)
+            if key=="readme.txt":
+                readme=path
+            elif key.endswith(".asi"):
+                if module or "/" in key or not entry[1]:
+                    return {}
+                module=path
+            elif "/" not in key or not key.endswith(".txt") or key.endswith("/readme.txt"):
+                return {}
+        if not readme or not module:
+            return {}
+        expected,size=records[readme]
+        if not 0<size<=65536:
+            return {}
+        root=az.safe_path(Path(src))
+        path=az.safe_path(root/readme)
+        stamp=az.stamp(path)
+        if stamp[2]!=size or az.stamp(az.safe_path(root/module))[2]!=records[module][1]:
+            return {}
+        with path.open("rb") as stream:
+            stat=os.fstat(stream.fileno())
+            if (stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns)!=tuple(stamp):
+                return {}
+            raw=stream.read(size)
+        if az.stamp(az.safe_path(path))!=stamp or len(raw)!=size or hashlib.sha256(raw).hexdigest()!=expected:
+            return {}
+        source=raw.decode("utf-8-sig")
+    except (OSError,ValueError,TypeError,RuntimeError):
+        return {}
+    if re.search(r"[<>\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]",source):
+        return {}
+    text=source.replace("\r\n","\n").strip()
+    header=re.match(
+        rf"(?i)\A([\w .'-]{{1,90}}) v?({_NUMBER}) - beta \d{{1,4}}\n={{3,}}\n"
+        rf"A test version\. You need \1 v?({_NUMBER}) installed\. This replaces one file\.(?:\n|$)",text)
+    if not header or _version_tuple(header[3])>=_version_tuple(header[2]):
+        return {}
+    body=text[header.end():]
+    name=re.escape(module)
+    section=re.search(
+        rf"(?im)^Install\n1\. Close the game and its launcher\.\n"
+        rf"2\. Find {name} in your install\. It is in the mods folder, or in the plugins folder if you use [\w-]{{1,40}}\.\n"
+        r"[ \t]+Only replace the one you find\. Do not put a second copy in the other folder\.\n"
+        r"3\. Move the old file out of that folder, to your desktop for example, so you can go back\.\n"
+        rf"4\. Copy {name} from this zip to the same place\.(?:\n\n|\Z)",body)
+    if not section:
+        return {}
+    other=body[:section.start()]+body[section.end():]
+    other=re.sub(rf"(?i)Go back\nClose the game, delete the new {name} and put the old one back\.\Z","",other)
+    if re.search(r"(?i)\b(?:upgrade|update|install\w*|requires?|needs?|copy|put a copy|move|replace|"
+                 r"delete|remove|execute|run|extract|rename|launch|mandatory|plugins?|mods|"
+                 r"compatib\w*|incompatib\w*|powershell|setup|cmd|overwrite)\b"
+                 r"|\.(?:asi|dll|ini|bat|cmd|ps1|exe|vbs|msi|zip)\b|://",other):
+        return {}
+    return dict(file=module,previous=header[3],notes=source)
+
+
+def _module_present(runtime,name,*,running=False):
+    """Une absence de journal ou de fichier isolé ne prouve pas une absence de module."""
+    key=name.strip().casefold()
+    active=runtime.get("enabled")
+    if isinstance(active,dict) and any(active.get(key+ext) is True for ext in (".asi",".dll")):
+        return True
+    installed=runtime.get("installedModules")
+    if not running and isinstance(installed,(list,tuple)) and any(
+            isinstance(n,str) and n.casefold() in {key+".asi",key+".dll"} for n in installed):
+        return True
+    states=runtime.get("conflictingModules")
+    value=states.get(key) if isinstance(states,dict) else None
+    return value if type(value) is bool else None
 
 
 def _proof_text(record):
@@ -1333,12 +1430,22 @@ def _requirements(record, names, runtime):
     runner, full = _RUNNER.search(text), _FULL_RUNNER.search(text)
     minimum, loader = _MIN_RUNNER.search(text), _LOADER_VERSION.search(text)
     alternatives = _VERSION_CHOICES.search(text)
+    release=_plain_proof(record.get("release",""))
+    stock,first_run=_STOCK_HOST.search(release),_FIRST_RUN.search(release)
+    family,menu=_FAMILY.search(release),_MENU_HOST.search(release)
     game = {next(x for x in found if x) for found in _GAME_VERSION.findall(text)}
-    checked, missing = set(),set()
-    def need(key, valid):
+    checked, missing, conflicts = set(),set(),set()
+    def need(key, valid, *, contradicted=False):
         (checked if valid else missing).add(key)
+        if not valid and contradicted:
+            conflicts.add(key)
     kind = None
-    if runner and _MANUAL_BLOCK.search(text):
+    if stock and first_run:
+        kind = "stock"
+    elif family and menu:
+        kind = "menu"
+        game.update(value for value,_ in _FAMILY.findall(text))
+    elif runner and _MANUAL_BLOCK.search(text):
         kind = "folders"
     elif full and re.search(r"(?i)\bmerge .{0,30}scripts folder into the game root",text):
         kind = "merge"
@@ -1352,29 +1459,69 @@ def _requirements(record, names, runtime):
     if not kind:
         return None
     engine_name = (alternatives[2] if kind=="alternatives" else
-                   {"folders":runner,"merge":full,"single":minimum,"host":loader}[kind][1]).casefold()
+                   {"folders":runner,"merge":full,"single":minimum,"host":loader,
+                    "stock":first_run,"menu":menu}[kind][1]).casefold()
     engine_ver = _version_tuple(runtime.get(engine_name))
     need("loader",runtime.get("loader") is True)
     need("engine",bool(engine_ver) and engine_name not in {"game","launcher","components","lmb","env","enabled"})
     # Une version de pilote « testée avec » n'est ni un minimum ni une limite haute.
     # En revanche, tout numéro de jeu explicite doit coïncider exactement.
-    if kind=="host":
+    if kind=="stock":
+        # Le numéro d'image n'est pas la version commerciale. Une autre
+        # distribution non mentionnée n'est pas une incompatibilité avérée.
+        actual=runtime.get("gameBuild")
+        need("numericBuild",type(actual) in {int,str} and str(actual)==stock[1])
+        need("stockHost",runtime.get("host")==stock[2].casefold() and runtime.get("stockHost") is True)
+        need("initialRun",runtime.get("initialRun") is True)
+        need("minimum",bool(engine_ver) and engine_ver>=_version_tuple(first_run[2]),
+             contradicted=bool(engine_ver) and engine_ver<_version_tuple(first_run[2]))
+        for component in re.findall(r"(?i)\bfolder that contains ([\w.-]+\.dll)\b",release):
+            proof=runtime.get("components")
+            need("hostFiles",isinstance(proof,dict) and proof.get(component.casefold()) is True)
+        if re.search(r"(?i)\bmove older .{1,60} files out of your mods folders, or disable them\b",release):
+            need("migration",False)
+    elif kind=="host":
         need("testedTag",bool(record.get("tag")) and runtime.get("testedTag")==record["tag"])
         need("game",bool(_version_tuple(runtime.get("game"))) and (not game or game=={runtime["game"]}))
         if re.search(r"(?i)\bdoes not already ship a native\b",text):
-            need("nativeConflict",runtime.get("nativeConflict") is False)
+            need("nativeConflict",runtime.get("nativeConflict") is False,
+                 contradicted=runtime.get("nativeConflict") is True)
     else:
-        need("game",bool(_version_tuple(runtime.get("game"))) and game=={runtime["game"]})
+        actual=runtime.get("game")
+        exclusive=bool(_EXCLUSIVE_BUILD.search(text) or
+                       re.search(r"(?i)\bon any other build it turns\s+itself off\b",text))
+        need("game",bool(_version_tuple(actual)) and game=={actual},
+             contradicted=bool(_version_tuple(actual)) and len(game)==1 and exclusive and actual not in game)
     for engine,version in _MIN_RUNNER.findall(text)+_LOADER_VERSION.findall(text):
-        need("minimum",engine.casefold()==engine_name and bool(engine_ver) and engine_ver>=_version_tuple(version))
+        need("minimum",engine.casefold()==engine_name and bool(engine_ver) and engine_ver>=_version_tuple(version),
+             contradicted=engine.casefold()==engine_name and bool(engine_ver) and engine_ver<_version_tuple(version))
     for engine, version in _FULL_RUNNER.findall(text):
         need("exact",engine.casefold()==engine_name and engine_ver==_version_tuple(version))
     if kind=="single":
         need("managed",runtime.get("managed") is True)
+        if re.search(r"(?i)\bmenu kit and the script runner\b",text):
+            need("kit",runtime.get("kitVerified") is True)
+            need("kitEnabled",runtime.get("kitEnabled") is True)
+    if kind=="menu":
+        need("host",bool(_version_tuple(runtime.get("lmb"))) and runtime.get("host","lmb")=="lmb"
+             and family[2].casefold()=="larp")
+        need("menu",runtime.get("kitVerified") is True)
+        need("kitEnabled",runtime.get("kitEnabled") is True)
+        for excluded,version in _UNSUPPORTED_HOST.findall(text):
+            tag=str(record.get("tag","")).lstrip("vV")
+            if (runtime.get("host")==excluded.casefold() and _version_tuple(tag)
+                    and (tag==version or tag.startswith(version+"."))):
+                need("host",False,contradicted=True)
+        for mod in _INCOMPATIBLE_MODULE.findall(text):
+            present=_module_present(runtime,mod,running=True)
+            need("incompatibleModule",present is False,contradicted=present is True)
+        if re.search(r"(?i)\bgo through the setup\b",text):
+            need("userSetup",False)
     if kind=="alternatives":
         need("versionList",engine_ver in (_version_tuple(alternatives[3]),_version_tuple(alternatives[4])))
-        if re.search(r"(?i)\bremove [\w -]{1,60} if you have it\b",text):
-            need("removal",False)
+        for name in re.findall(r"(?i)\bremove ([\w -]{1,60}) if you have it\b",text):
+            present=_module_present(runtime,name)
+            need("removal",present is False,contradicted=present is True)
     if kind=="merge":
         need("hostClosed",runtime.get("hostClosed") is True)
     backup = bool(re.search(r"(?i)\b(?:back up|backup|sauvegarde[rz]?)\b.{0,85}\b(?:scripts|save\w*|profile\w*|progress\w*)\b",text))
@@ -1399,14 +1546,71 @@ def _requirements(record, names, runtime):
             for name in re.findall(r"(?i)\b([\w.-]+\.asi)\)?\s+enabled\b",body):
                 need("enabled",enabled.get(name.casefold()) is True)
             for version in re.findall(rf"(?i)\b{re.escape(engine_name)}\s+v?({_NUMBER})\s+or (?:newer|later)\b",body):
-                need("minimum",bool(engine_ver) and engine_ver>=_version_tuple(version))
+                need("minimum",bool(engine_ver) and engine_ver>=_version_tuple(version),
+                     contradicted=bool(engine_ver) and engine_ver<_version_tuple(version))
         route = _MANUAL_BLOCK.search(text)[1]
         for name in re.findall(r"(?i)\b([\w.-]+\.(?:dll|ini))\b",route):
             need("hostFiles",proof.get(name.casefold()) is True)
         for name in re.findall(r"(?i)\band its ([\w.-]+\.dll)\b",text):
             need("component",proof.get(name.casefold()) is True)
         need("root",bool(re.search(r"(?i)\blmb\s*:\s*(?:the\s+)?bin\s+(?:directory|folder)\b",route)))
-    return dict(kind=kind,verified=sorted(checked-missing),missing=sorted(missing),backup=backup)
+    return dict(kind=kind,verified=sorted(checked-missing),missing=sorted(missing),backup=backup,
+                conflicts=sorted(conflicts))
+
+
+def _diagnosis(record, runtime, proof, dependencies, complete, intermediate):
+    """Les compatibilités et les dépendances sont deux constats distincts.
+
+    Ni une copie réussie, ni la présence d'un dossier, ni une recommandation
+    distante ne constituent une preuve d'exécution ou de compatibilité.
+    """
+    runtime=runtime if isinstance(runtime,dict) else {}
+    if (not complete or record.get("default") or record.get("withdrawn") or record.get("missing")
+            or record.get("wikiComplete") is False
+            or any(not item.get("complete") or item.get("withdrawn") for item in intermediate)):
+        return "unknown","unknown"
+    if not proof:
+        # Pour une consigne simple, ne retenir comme contradiction que
+        # l'échec d'un minimum explicite, jamais une version non mentionnée.
+        eligible=bool(dependencies)
+        for line in dependencies:
+            hit=_DEPENDENCY.fullmatch(line.strip(" #*-\x60"))
+            if hit and (hit[2] or hit[4]):
+                current=_version_tuple(runtime.get(hit[1].casefold()))
+                minimum=_version_tuple(hit[3])
+                if current and minimum and current<minimum:
+                    return "unknown","conflict"
+            eligible &= _verified_requirement(line,runtime)
+        if dependencies:
+            return "unknown","verified" if eligible else "unknown"
+        # Un guide absent ne documente même pas l'absence de prérequis.
+        text=_proof_text(record)
+        return "unknown","none" if text.strip() and not DEPS.search(text) else "unknown"
+    missing=set(proof["missing"])
+    verified=set(proof["verified"])
+    conflicts=set(proof.get("conflicts",()))
+    # Une liste de versions sans mention exclusive ne préjuge pas du
+    # fonctionnement d'une version plus récente ou non répertoriée.
+    compatibility={"game","host","numericBuild","stockHost","engine","minimum","exact",
+                   "versionList","nativeConflict","incompatibleModule","removal","testedTag","env"}
+    required={"engine","loader","minimum","exact","versionList","hostFiles","component","enabled",
+              "kit","menu","kitEnabled","managed","env","requirements"}
+    if "kit" in verified:
+        # Le contenu du kit est attesté. La méthode d'installation du moteur
+        # reste un contrôle distinct et continue à interdire la copie.
+        required.discard("managed")
+    compatible="unknown" if missing & compatibility else "documented"
+    satisfied="unknown" if missing & required else "verified"
+    if proof["kind"] not in {"stock","menu","alternatives"} and "procedure" in missing:
+        # Une consigne inconnue peut porter sur un prérequis supplémentaire.
+        satisfied="unknown"
+    if record.get("wiki") or intermediate:
+        compatible=satisfied="unknown"
+    if conflicts & compatibility:
+        compatible="conflict"
+    if conflicts & required:
+        satisfied="conflict"
+    return compatible,satisfied
 
 
 def _manual_files(text, names, proposed, ignored):
@@ -1837,6 +2041,7 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
             alerts.add("missing")
         deps.extend(item for item in d if item not in deps)
         warnings.extend(item for item in w if item not in warnings)
+    declared=tuple(deps)
     if smart and deps and runtime:
         deps = [d for d in deps if not _verified_requirement(d,runtime)]
         if not deps:
@@ -2071,6 +2276,7 @@ def analyze(record, names=(), *, repo_type=None, intermediate=(), owned=(), sele
                 safe=confidence == "high", complete=complete,
                 guide="\n\n".join(f"{n}\n{v}" for n, v in original.items())[:240000],
                 guideHash=signature, files=list(names), proposedRules=proposed, luaConfirmed=lua)
+    result["compat73"],result["deps73"]=_diagnosis(record,runtime,requirements,declared,complete,intermediate)
     recommended = [s for s in documented if not _INSTALLER.search(s) and
                    any(not _NEGATION.search(line) and "script" in _signals(line) and
                        _mentions(s, line) for line in steps)]

@@ -1,7 +1,10 @@
 """Vérification locale des exigences de copie. Aucun fichier du jeu n'est utilisé."""
 from pathlib import Path
+import hashlib
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import modguide72 as guide
@@ -46,7 +49,184 @@ def copied(info):
     return [r["source"] for r in info["proposedRules"] if r.get("destination")]
 
 
+class PackagedNotes(unittest.TestCase):
+    sample="""Example Pack 1.3.0 - beta 1
+===========================
+A test version. You need Example Pack v1.2.0 installed. This replaces one file.
+
+Install
+1. Close the game and its launcher.
+2. Find Demo.asi in your install. It is in the mods folder, or in the plugins folder if you use Runner.
+   Only replace the one you find. Do not put a second copy in the other folder.
+3. Move the old file out of that folder, to your desktop for example, so you can go back.
+4. Copy Demo.asi from this zip to the same place.
+
+Go back
+Close the game, delete the new Demo.asi and put the old one back.
+"""
+
+    def setUp(self):
+        area=tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.root=Path(area.name).resolve()
+        self.readme=self.root/"README.txt"
+        (self.root/"Demo.asi").write_bytes(b"fixture")
+
+    def manifest(self,notes):
+        self.readme.write_bytes(notes)
+        return {"README.txt":(hashlib.sha256(notes).hexdigest(),len(notes)),
+                "Demo.asi":(hashlib.sha256(b"fixture").hexdigest(),7)}
+
+    def test_only_authenticated_text_is_opened(self):
+        original=self.sample.replace("\n","\r\n")
+        records=self.manifest(original.encode())
+        opened=[]
+        opener=Path.open
+        def watch(path,*args,**kwargs):
+            opened.append((path,args))
+            return opener(path,*args,**kwargs)
+        with patch.object(Path,"open",watch):
+            info=guide.supplemental73(self.root,records)
+        self.assertEqual(opened,[(self.readme,("rb",))])
+        self.assertEqual(info,dict(file="Demo.asi",previous="1.2.0",notes=original))
+
+    def test_ambiguity_missing_proof_executable_and_tampering(self):
+        records=self.manifest(self.sample.encode())
+        item=records["README.txt"]
+        for variant in (None,{},{"README.txt":item},{"Demo.asi":records["Demo.asi"]},
+                        dict(records,**{"Readme.txt":item}),dict(records,**{"copy/README.txt":item}),
+                        dict(records,**{"../README.txt":item}),dict(records,**{"alt.asi":item}),
+                        dict(records,**{"run.bat":item}),dict(records,**{"README.txt":("a"*64,item[1])}),
+                        dict(records,**{"README.txt":(item[0],item[1]-1)})):
+            self.assertEqual(guide.supplemental73(self.root,variant),{})
+        self.readme.write_bytes(self.sample.replace("1.2.0","1.1.0").encode())
+        self.assertEqual(guide.supplemental73(self.root,records),{})
+        oversized=self.manifest(b"x"*65537)
+        with patch.object(Path,"open",side_effect=AssertionError("Lecture hors limite")):
+            self.assertEqual(guide.supplemental73(self.root,oversized),{})
+
+    def test_different_file_missing_base_or_additional_step(self):
+        for line in (self.sample.replace("Demo.asi","Demo2.asi",1),self.sample.replace("1.2.0","1.3.0"),
+                     self.sample.replace("Example Pack v1.2.0","another package"),
+                     self.sample.replace("Do not put a second copy","Put a second copy"),
+                     self.sample+"\nRun prepare.cmd.",self.sample+"\nCopy another file.",
+                     self.sample.replace("Install","<script>"),self.sample.replace("Demo.asi","Demo.\u202easi")):
+            self.assertEqual(guide.supplemental73(self.root,self.manifest(line.encode())),{})
+        self.assertEqual(guide.supplemental73(self.root,self.manifest(b"\xff"+self.sample.encode())),{})
+
+
 class ProofTests(unittest.TestCase):
+    def test_exact_engine_not_documented_does_not_prove_conflict(self):
+        record=dict(tag="v1",complete=True,files=["example.zip"],docs={},
+                release="Windows · Test Title 1.2.3.4 · Full Runner 1.3.0 runner required separately\n"
+                "Back up your entire scripts folder including all profiles and saves.\n"
+                "Merge the extracted scripts folder into the game root. Only matching files.\n"
+                "Keep scripts/.data and your profiles.")
+        files=["scripts/demo.luau"]
+        info=review(record,files,environment(hostClosed=True))
+        self.assertEqual((info["compat73"],info["deps73"]),("unknown","unknown"))
+        self.assertFalse(info["smartEligible"])
+        info=review(record,files,environment(hostClosed=True,backup=True,runner="1.3.0"))
+        self.assertEqual((info["compat73"],info["deps73"]),("documented","verified"))
+        self.assertTrue(info["smartEligible"])
+
+    def test_engine_list_and_obsolete_module_are_independent(self):
+        rec=dict(tag="v2.1",complete=True,files=["demo.asi"],docs={},
+             release="Put demo.asi in the plugins folder. Remove Legacy if you have it.\n"
+                     "Needs Test Title 1.2.3.4 and Runner 1.0.0 or 1.1.0.")
+        unknown=review(rec,["demo.asi"],environment(installedModules=[]))
+        self.assertEqual(unknown["compat73"],"unknown")
+        self.assertEqual(unknown["deps73"],"unknown")
+        self.assertIn("removal",unknown["requirements73"]["missing"])
+        present=review(rec,["demo.asi"],environment(installedModules=["LEGACY.asi"],runner="1.0.0"))
+        self.assertEqual((present["compat73"],present["deps73"]),("conflict","verified"))
+        self.assertFalse(present["smartEligible"])
+        clear=review(rec,["demo.asi"],environment(conflictingModules={"legacy":False},runner="1.0.0"))
+        self.assertNotIn("removal",clear["requirements73"]["missing"])
+        self.assertEqual(clear["compat73"],"documented")
+        self.assertFalse(clear["smartEligible"])
+
+    def test_runtime_conflict_is_not_an_unmet_loader_requirement(self):
+        rec=dict(tag="v2.0",complete=True,files=["demo.zip"],
+            docs={"README.md":"A supported title build on a host that does not already ship a native toggle.\n"
+                               "Runner loader (v1.5.0+ recommended; v1.2.0+ minimum)."},
+            release="Extract demo.asi and demo.ini into the host plugins directory.")
+        names=["demo.asi","demo.ini"]
+        for runtime,expected in [(environment(),("unknown","verified")),
+                (environment(rehearsed=True,nativeConflict=False),("unknown","verified")),
+                (environment(testedTag="v1",nativeConflict=False),("unknown","verified")),
+                (environment(testedTag="v2.0",nativeConflict=True),("conflict","verified")),
+                (environment(runner="1.1.99"),("conflict","conflict"))]:
+            info=review(rec,names,runtime)
+            self.assertEqual((info["compat73"],info["deps73"]),expected)
+            self.assertFalse(info["smartEligible"])
+
+    def test_verified_bundle_does_not_override_installer_receipt_or_game_build(self):
+        rec=dict(tag="v1",complete=True,files=["demo.zip"],
+            docs={"README.md":"The plugin uses the menu kit and the script runner it installs."},
+            release="Requires Runner 1.0.1 or later, installed with its own installer. Game build 1.2.3.4 only.\n"
+                    "Install: close the game and copy demo.asi into Runner's plugins folder, over the old one.")
+        for patch,compat,deps in [
+                (dict(kitVerified=True),"documented","unknown"),
+                (dict(kitVerified=True,kitEnabled=True),"documented","verified"),
+                (dict(kitVerified=True,kitEnabled=True,managed=True,game="1.2.3.5"),"conflict","verified"),
+                (dict(kitVerified=True,kitEnabled=True,managed=True,runner="1.0.0"),"conflict","conflict"),
+                (dict(managed=True,kitEnabled=True),"documented","unknown")]:
+            result=review(rec,["demo.asi"],environment(**patch))
+            self.assertEqual((result["compat73"],result["deps73"]),(compat,deps))
+            self.assertFalse(result["smartEligible"])
+
+    def test_documented_migration_never_assumes_game_build_number(self):
+        rec=dict(tag="v8",complete=True,files=["demo.zip"],docs={},
+            release="You supply the game (build 12345678) and stock Platform.\n"
+                "New players: install Runner 1.0.0 or newer and start the game once. "
+                "Then copy the plugins folder into the folder that contains runner_core.dll.\n"
+                "Move older Demo files out of your mods folders, or disable them.\n"
+                "Copy the ZIP's plugins folder into the folder that contains runner_core.dll.")
+        names=["plugins/demo.asi","plugins/options.ini"]
+        info=review(rec,names,environment())
+        self.assertEqual((info["compat73"],info["deps73"]),("unknown","verified"))
+        self.assertTrue({"migration","stockHost","numericBuild","initialRun"}.issubset(info["requirements73"]["missing"]))
+        prior=review(rec,names,environment(gameBuild=12345678,host="platform",stockHost=True,initialRun=True))
+        self.assertEqual(prior["compat73"],"documented")
+        self.assertFalse(prior["smartEligible"])
+
+    def test_manual_setup_and_incompatible_module(self):
+        rec=dict(tag="v2",complete=True,files=["demo.zip"],docs={},
+            release="## Requirements\n- Test Title 1.2.3.4 on Larp or one of its forks.\n"
+                    "- Runner with its menu, installed separately. Tested with 1.3.0.\n"
+                    "- Don't run it together with ClashingPlugin.\n## Install\n"
+                    "Delete any old demo.asi and demo.ini from the plugins folder.\n"
+                    "Copy demo.asi and demo.ini into bin/plugins.\n"
+                    "Start the game and go through the setup.")
+        for fields,expected in [
+                (dict(installedModules=["ClashingPlugin.asi"]),"unknown"),
+                (dict(enabled={"clashingplugin.asi":True}),"conflict"),
+                (dict(conflictingModules={"clashingplugin":False}),"documented")]:
+            info=review(rec,["plugins/demo.asi","plugins/demo.ini"],
+                        environment(kitEnabled=True,kitVerified=True,**fields))
+            self.assertEqual(info["compat73"],expected)
+            self.assertEqual(info["deps73"],"verified")
+            self.assertIn("userSetup",info["requirements73"]["missing"])
+            self.assertFalse(info["smartEligible"])
+        excluded=dict(rec,tag="v2.0.4",release=rec["release"]+"\nOtherHost is not supported in 2.0.")
+        observed=environment(host="otherhost",kitVerified=True,kitEnabled=True,conflictingModules={"clashingplugin":False})
+        for tag,status in [("v2.0.4","conflict"),("v2.1.0","unknown")]:
+            next_tag=dict(excluded,tag=tag)
+            info=review(next_tag,["plugins/demo.asi","plugins/demo.ini"],observed)
+            self.assertEqual(info["compat73"],status)
+
+    def test_simple_requirements_have_no_implicit_game_claim(self):
+        for sentence,expected in [("","none"),("Needs Runner 1.2.0 or later.","verified"),
+                ("Requires Runner 2.0.0 or newer.","conflict"),("Requires Runner 1.2.0.","unknown")]:
+            rec=dict(tag="v1",complete=True,files=["demo.zip"],docs={},
+                     release="Copy demo.asi into bin/plugins.\n"+sentence)
+            result=review(rec,["demo.asi"],environment())
+            self.assertEqual((result["compat73"],result["deps73"]),("unknown",expected))
+            if expected=="conflict":self.assertFalse(result["smartEligible"])
+        rec["complete"]=False
+        self.assertEqual(review(rec,["demo.asi"],environment())["deps73"],"unknown")
+
     def test_explicit_folder_copy_and_backup(self):
         record,names=example("plugins/demo.asi","plugins/demo.txt")
         record["release"] += "\nBack up your game saves first."

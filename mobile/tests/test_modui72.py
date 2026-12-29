@@ -138,6 +138,31 @@ class InstallationUI(unittest.TestCase):
         self.click("Enregistrer")
         self.assertEqual(self.send.call_count,2)
 
+    def test_ceiling_waits_for_server_and_diagnosis_keeps_play_separate(self):
+        from PySide6.QtWidgets import QPlainTextEdit
+        self.win.settings(2)
+        self.smart_profile()
+        combo=next(b for b in self.win.holder.findChildren(self.mods.ComboBox)
+                   if b.isVisible() and b.accessibleName()=="Mode maximal")
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())],["Automatique","Assisté","Manuel"])
+        combo.setCurrentIndex(combo.findData("assisted"))
+        self.send.assert_called_once_with(dict(kind="install-pref",target="global",
+                                             value=dict(field="modeLimit73",before=None,next="assisted")))
+        self.assertEqual(combo.currentData(),"auto")
+        self.service.record.update(mode73="assisted",smartEligible=False,asset73="verified",tag="v2.0",
+                                   destination73="verified",replacement73="unknown",deps73="unknown",
+                                   compat73="unknown",play73="loaded")
+        self.click("Installations")
+        self.click("Configurer")
+        self.geometry(self.dialog())
+        self.assertIn("Mode retenu   ·   Assisté",self.labels(self.dialog()))
+        self.click("Détail des vérifications")
+        self.geometry(self.dialog())
+        body=self.dialog().findChild(QPlainTextEdit).toPlainText()
+        self.assertIn("Chargement confirmé, essai à valider",body)
+        self.assertIn("Non établie par le guide",body)
+        self.assertNotIn("Conflit établi",body)
+
     def test_smart_plan_read_only_and_installation_proof(self):
         from PySide6.QtWidgets import QPushButton,QTableWidget
         self.smart_profile()

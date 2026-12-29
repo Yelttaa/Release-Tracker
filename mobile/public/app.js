@@ -3,7 +3,7 @@ import {repos,alerts,transfers,settings,sheet,repoList,cleanupLabel} from './pag
 import {icon} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
 import {appVersion} from './build.js'
-import {guideRelease,installCandidate,installOptions} from './install72.js'
+import {guideRelease,installCandidate,installOptions,limit73} from './install72.js'
 import {translationOptions,translationCopy,settingsFrom,stateOf,statusText,available} from './translation-view.js'
 
 document.title='Release Tracker · V'+appVersion+' Unified'
@@ -633,7 +633,10 @@ document.addEventListener('click',async ev=>{
   if(k==='smartInstall'){
     const before=state.prefs.install72?.smartInstall??null
     const next=before!==true
-    if(next&&!confirm('Activer l’installation intelligente pour les prochaines versions des mods reconnus ? Windows téléchargera et installera uniquement les mises à jour dont le plan est validé. Tout doute exigera ton intervention.'))return
+    const note={auto:'Windows installera uniquement les mises à jour dont le plan est validé.',
+      assisted:'Windows téléchargera et extraira les fichiers compatibles, sans installer.',
+      manual:'Windows téléchargera les fichiers, sans extraction ni installation.'}[limit73(state.prefs.install72?.modeLimit73)]
+    if(next&&!confirm('Activer le mode intelligent pour les prochaines versions des mods reconnus ? '+note))return
     return act('install-pref','global',{field:'smartInstall',before,next})
   }
   if(['installRequest','installVerify','installAnalyze'].includes(k)){
@@ -788,7 +791,7 @@ document.addEventListener('change',async ev=>{
     const before=row.install72?.[field]??null
     const original=target==='global'?String(installOptions(state)[field]):String(before??'')
     if(field==='cleanupHours'&&select.value==='custom'){select.value=original;return show('delay',target)}
-    const next=select.value===''?null:field==='method'?select.value:field==='cleanupHours'?Number(select.value):select.value==='true'
+    const next=select.value===''?null:['method','modeLimit73'].includes(field)?select.value:field==='cleanupHours'?Number(select.value):select.value==='true'
     select.disabled=true
     if(!await act('install-pref',target,{field,before,next}))select.value=original
     select.disabled=offline

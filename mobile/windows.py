@@ -27,6 +27,26 @@ ORDER = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 END = {"error", "cancelled", "done"}
 
 
+def mode_limit73(*values):
+    """Un transfert en cours ne gagne jamais de droits après sa mise en file."""
+    if not all(x in ("auto","assisted","manual") for x in values) or "manual" in values:return "manual"
+    return "assisted" if "assisted" in values else "auto"
+
+
+def restrict73(command,result,*,extracting=False):
+    prefs=command.get("install72") or {}
+    if not command.get("auto72") or prefs.get("smartInstall") is not True:return False
+    before=prefs.get("modeLimit73","auto")
+    limit=mode_limit73(before,result.get("modeLimit73","auto"),
+                       (result.get("restrictions73") or {}).get(command.get("id"),"auto"))
+    if limit=="auto":return False
+    retain=limit=="manual" and not extracting and asset_format(command["file"]) in ARCHIVES
+    if before==limit and prefs.get("autoInstall") is False and (not retain or command.get("zipOnly")):return False
+    prefs.update(modeLimit73=limit,autoInstall=False)
+    if retain:command.update(zipOnly=True,keepZip=True)
+    return True
+
+
 def require(ok):
     if not ok:
         raise ValueError("Donnée non autorisée")
@@ -470,9 +490,10 @@ class Agent:
             unpack_native(native,path,fmt,None,tick,lambda n:None,None)
         with self.lock:
             tick()
-            if not (c.get("zipOnly") or retained):
+            keep_archive=c.get("zipOnly") or retained
+            if not keep_archive:
                 self.update(j, verified=True, state="extracting", extraction=0)
-        if c.get("zipOnly") or retained:
+        if keep_archive:
             require(archive.stamp(path)==original and self.file_hash(path)==digest and archive.stamp(path)==original)
             with self.lock:
                 tick()
@@ -654,6 +675,13 @@ class Agent:
                 if report["seq"] == self.jobs[report["id"]]["seq"]:
                     self.dirty.discard(report["id"])
             cmd = result.get("command")
+            if fields.get("install72"):
+                if cmd:restrict73(cmd,result)
+                for job in self.jobs.values():
+                    if job["state"] in END and job["id"] not in (result.get("restrictions73") or {}):continue
+                    if job["state"] not in ("error","cancelled") and restrict73(job["command"],result,
+                            extracting=job["state"] in ("done","extracting")):
+                        self.update(job)
             if cmd:
                 try:
                     accepted = self.accept(cmd)

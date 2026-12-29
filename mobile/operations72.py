@@ -43,6 +43,10 @@ def auto_status(r,record,options,zip_only=False):
         reason="Windows doit vérifier la source avant toute installation."
     elif options["method"] in ("manual","script","download"):
         reason="La méthode choisie exclut l’installation automatique."
+    elif active and options.get("modeLimit73")=="manual":
+        reason="Mode manuel. Seul le téléchargement est autorisé."
+    elif active and options.get("modeLimit73")=="assisted":
+        reason="Mode assisté. La copie nécessite une intervention sur le PC."
     elif not target:
         reason="Aucune publication compatible."
     elif zip_only and any((a.get("file") or "").lower().endswith((".zip",".rar",".7z"))

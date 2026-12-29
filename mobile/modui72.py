@@ -23,6 +23,92 @@ METHODS={
 }
 SIMPLE=("mods","plugins","scripts")
 SMART_LABEL="Installation intelligente automatique des mods"
+MODES73={"auto":"Automatique","assisted":"Assisté","manual":"Manuel"}
+CHECKS73={"verified":"Vérifié","unknown":"À confirmer","conflict":"Conflit établi","none":"Aucun identifié",
+          "documented":"Documentée","loaded":"Chargement confirmé, essai à valider",
+          "tested":"Essai confirmé pour cette version"}
+STEPS73={
+    "numericBuild":"Vérifie le numéro de compilation du jeu, distinct du numéro de version.",
+    "stockHost":"Confirme que l’hôte est la variante d’origine demandée par le guide.",
+    "versionList":"Le moteur détecté ne figure pas dans la liste des versions citées.",
+    "exact":"La version du moteur citée dans le guide diffère de la version présente.",
+    "kit":"Vérifie les composants du kit requis.",
+    "kitEnabled":"Vérifie le chargement du kit dans une nouvelle session.",
+    "menu":"Vérifie le composant de menu et son activation.",
+    "initialRun":"Effectue la première configuration demandée par l’auteur.",
+    "migration":"Contrôle la migration des anciennes configurations sans déplacer les sauvegardes.",
+    "managed":"Confirme la méthode d’installation du moteur.",
+    "testedTag":"Teste cette version en jeu avant de la déclarer fonctionnelle.",
+    "userSetup":"Termine la configuration initiale dans le jeu.",
+    "nativeConflict":"Vérifie la présence d’une fonction équivalente intégrée au lanceur.",
+    "removal":"Vérifie si le module incompatible mentionné dans le guide est présent.",
+    "incompatibleModule":"Contrôle les modules incompatibles avant toute intervention.",
+    "hostClosed":"Ferme le jeu avant toute sauvegarde ou modification.",
+    "enabled":"Vérifie que le module demandé est actif dans une session de la version actuelle.",
+    "backup":"Sauvegarde les profils et les réglages indiqués dans le guide.",
+    "procedure":"Confirme les étapes supplémentaires auprès de l’auteur.",
+}
+
+
+def diagnosis73(record):
+    rows=[record.get("tag") or "Version à identifier",""]
+    for key,label in (("asset73","Fichier choisi"),("destination73","Destination"),
+                      ("replacement73","Fichiers à remplacer"),("deps73","Dépendances"),
+                      ("compat73","Compatibilité documentée"),("play73","Essai en jeu")):
+        value=record.get(key)
+        status=CHECKS73.get(value,"À confirmer")
+        if value=="verified":status={"destination73":"Vérifiée","replacement73":"Vérifiés","deps73":"Vérifiées"}.get(key,status)
+        if key=="compat73" and value=="unknown":status="Non établie par le guide"
+        if key=="compat73" and value=="documented":status="Oui, selon le guide"
+        if key=="play73" and value=="unknown":status="Aucun essai confirmé pour cet environnement"
+        rows.append(label+"   ·   "+status)
+    if "conflict" in (record.get("compat73"),record.get("play73"),record.get("deps73")):
+        rows.extend(["","Installation bloquée. Résous le conflit avant de reprendre."])
+    if record.get("mode73")=="assisted":
+        rows.extend(["","Étapes sur ce PC","1. Ferme le jeu et vérifie la sélection dans le dossier téléchargé.",
+                     "2. Contrôle les cibles et la sauvegarde. Conserve tes configurations personnelles."])
+        if record.get("scripts"):
+            rows.append("3. Consulte les instructions de l’auteur. La procédure externe reste à ta charge.")
+        elif record.get("reinstall"):
+            rows.append("3. Vérifie le plan de réinstallation propre avant de valider les remplacements.")
+        else:rows.append("3. Vérifie le plan et confirme uniquement les opérations prévues par le guide.")
+        rows.append("4. Après l’intervention, contrôle les fichiers puis teste le fonctionnement en jeu.")
+    requirements=record.get("requirements73") or {}
+    needs=requirements.get("missing",[])
+    guidance={
+        "merge":"Fusionne uniquement les chemins du mod. Conserve les données, réglages et scripts personnels. Vérifie ensuite le chargement de la version et ton profil.",
+        "alternatives":"Vérifie la liste de versions du moteur et les autres modules installés avant tout remplacement du fichier ASI.",
+        "stock":"Pour une première installation, vérifie le moteur après un démarrage. Pour une migration, sauvegarde les réglages hérités et laisse les sauvegardes du joueur à leur emplacement.",
+        "menu":"Pour une installation propre, sauvegarde séparément le module et ses réglages. Ne réinjecte pas automatiquement un ancien fichier de configuration.",
+        "single":"Contrôle l’installation du moteur, son menu et le lancement des scripts avant de remplacer le module.",
+        "host":"Si le lanceur fournit déjà la fonction native, laisse le module en attente.",
+    }
+    if requirements.get("kind") in guidance:rows.extend(["",guidance[requirements["kind"]]])
+    rows.extend("• "+STEPS73[key] for key in dict.fromkeys(needs) if key in STEPS73)
+    saved=record.get("assistance")
+    if saved:
+        receipt=saved["receipt"]
+        supplement=saved.get("supplement") or {}
+        if supplement:
+            rows.extend(["","Instructions propres à l’archive",
+                         "Ce correctif exige la version "+supplement["previous"]+" déjà installée.",
+                         "Ferme le jeu et conserve une copie du fichier actuel.",
+                         "Remplace uniquement "+supplement["file"]+" à son emplacement d’origine après vérification.",
+                         "Cible existante   ·   "+supplement.get("location","À confirmer sur le PC")])
+        if saved.get("profile"):rows.extend(["","Instantané des profils vérifié sur le PC."])
+        if saved.get("partial"):rows.extend(["","Couverture partielle. Contrôle les autres cibles de l’installateur."])
+        rows.extend(["",f"{receipt['files']} cible(s) inventoriée(s) · {receipt['backedUp']} fichier(s) sauvegardé(s).",
+                     "Seules les cibles identifiées sont couvertes. Un installateur externe peut modifier d’autres fichiers."])
+        result=saved.get("check")
+        if result:
+            rows.extend([f"{result['matched']} / {len(saved['expected'])} empreintes de programme confirmées.",
+                         f"{result['changed']} modifié(s) · {result['added']} ajouté(s) · {result['missing']} manquant(s).",
+                         "Ce contrôle ne confirme pas le fonctionnement en jeu."])
+            labels={"unchanged":"Inchangé","missing":"Manquant","added":"Ajouté","changed":"Modifié","absent":"Absent"}
+            rows.extend(labels[x["state"]]+"   ·   "+x["path"] for x in result["details"])
+        else:rows.extend(["","Fichiers de programme à contrôler",*saved["expected"]])
+        if supplement:rows.extend(["","Instructions originales de l’archive",supplement["notes"]])
+    return "\n".join(rows)
 OPTIONS={
     "autoDownload":("Téléchargement automatique",False),
     "autoInstall":("Installation automatique",False),
@@ -394,6 +480,23 @@ class Installations(Operations):
         toggle.setAccessibleName(SMART_LABEL)
         h.addWidget(toggle)
         card.col.addWidget(row)
+        if self.smart():
+            row,h=line(True)
+            h.addWidget(text("Mode maximal",14,INK),1)
+            limit=ComboBox()
+            limit.setAccessibleName("Mode maximal")
+            for key,caption in MODES73.items():limit.addItem(caption,key)
+            limit.setCurrentIndex(limit.findData(raw.get("modeLimit73","auto")))
+            def change_limit(index):
+                value=limit.itemData(index)
+                with QSignalBlocker(limit):limit.setCurrentIndex(limit.findData(raw.get("modeLimit73","auto")))
+                win.send(dict(kind="install-pref",target="global",
+                              value=dict(field="modeLimit73",before=raw.get("modeLimit73"),next=value)))
+            limit.currentIndexChanged.connect(change_limit)
+            h.addWidget(limit)
+            card.col.addWidget(row)
+            card.col.addWidget(text("Windows choisit le mode le plus sûr pour chaque version. Assisté prépare les fichiers "
+                "sans les installer. Manuel conserve le téléchargement seul.",13,DIM,wrap=True))
         card.col.addWidget(text("Pour chaque nouvelle version compatible, Windows vérifie le téléchargement et le plan, "
             "attend la fermeture du jeu et sauvegarde les fichiers avant la copie. Les réglages personnels sont conservés. "
             "En cas de doute, l’installation reste en attente.",13,DIM,wrap=True))
@@ -590,6 +693,12 @@ class Installations(Operations):
         destination=record.get("destination") or (method(current) if current in SIMPLE else "À déterminer")
         description="Copie contrôlée" if current in SIMPLE else method(current)
         card=Card(pad=14,gap=6)
+        if self.smart():
+            latest=(r.get("summary") or {}).get("tag") or r.get("tag")
+            selected=record.get("mode73") if not latest or record.get("tag")==latest else None
+            if self.options(r).get("modeLimit73")=="manual":selected="manual"
+            elif self.options(r).get("modeLimit73")=="assisted" and selected=="auto":selected="assisted"
+            card.col.addWidget(text("Mode retenu   ·   "+MODES73.get(selected,"À déterminer"),15,self.win.accent,True))
         for label,value in (("Installation automatique",availability),("Mode intelligent",mode),
                             ("Version installée",detail),("Destination détectée",destination),
                             ("Méthode",description),("Dernière installation réussie",last_install(r,record))):
@@ -633,6 +742,30 @@ class Installations(Operations):
             box.accept()
             if op in ("analyze","verify"):return self.show(rid,op)
             self.request(op,rid,lambda _:self.show(rid),**params)
+        if self.smart() and (record.get("mode73") or record.get("play73")):
+            v.addWidget(button("Détail des vérifications",lambda:self.read("Vérifications et instructions",diagnosis73(record)),"find"))
+            saved=record.get("assistance")
+            if saved:
+                token=saved["receipt"]["id"]
+                label={"saved":"Préparation enregistrée","partial":"Vérification partielle","checked":"Cibles contrôlées",
+                       "changed":"Changements à vérifier"}.get(record.get("preparation73"),"Sauvegarde locale")
+                v.addWidget(text(label,14,win.accent,True,wrap=True))
+                v.addWidget(button("Contrôler après installation",lambda:run("check73",receipt=token),"shield"))
+                consent=saved.get("check",{}).get("consent")
+                if consent:
+                    def recover():
+                        self.request("recover73",rid,lambda data:self.read("Copie récupérée",
+                            "Les fichiers d’origine sont disponibles dans un dossier séparé.\n"+data["folder"]),
+                            receipt=token,consent=consent)
+                    v.addWidget(button("Récupérer une copie séparée",recover,"folder"))
+            elif record.get("mode73")=="assisted" and record.get("binding73") and not recycled:
+                v.addWidget(button("Préparer et sauvegarder",lambda:run("prepare73",binding=record["binding73"]),"shield"))
+            if record.get("play73")=="loaded" and record.get("owned73") and record.get("session73"):
+                def attest():
+                    confirm(win,"Confirmer l’essai en jeu ?",r["name"]+"   ·   "+record["tag"]+
+                        "\nConfirme uniquement si tu as utilisé les fonctions du mod avec cette version.",
+                        "Confirmer",lambda:run("confirm-test73",tag=record["tag"],session=record["session73"],proof=record["owned73"]))
+                v.addWidget(button("J’ai testé en jeu",attest,"shield"))
         card=Card(pad=14)
         current=method(self.options(r)["method"])
         proposal=method(record.get("recommendation") or record.get("method"))
@@ -658,7 +791,8 @@ class Installations(Operations):
             if reinstall.get("reason"):detail.append(reinstall["reason"])
             def examine():
                 body="\n".join(detail)
-                if reinstall.get("eligible"):
+                if (reinstall.get("eligible") and record.get("mode73")!="manual"
+                        and not (self.smart() and self.options(r).get("modeLimit73")=="manual")):
                     confirm(win,"Sauvegarder et réinstaller cette version ?",body,"Réinstaller",
                             lambda:run("reinstall",consent=reinstall["consent"]))
                 else:self.read("Réinstallation manuelle",body or "Consulte les instructions du guide.")
@@ -860,6 +994,7 @@ class Installations(Operations):
             confirm(win,"Valider cette méthode ?" if approve else "Confirmer l’installation ?",title+"\n\n"+message,
                     "Autoriser" if approve else "Installer",execute)
         allowed=(not preview and signature and (approve or comparison)
+                 and record.get("mode73")!="manual" and not (self.smart() and self.options(r).get("modeLimit73")=="manual")
                  and not plan.get("adoption") and not (record.get("update") or {}).get("blockCopy")
                  and (approve or record.get("approved") or plan.get("ready") and record.get("state")!="changed")
                  and not plan.get("conflicts")

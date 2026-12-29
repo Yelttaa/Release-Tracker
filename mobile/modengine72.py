@@ -736,6 +736,8 @@ class Manager:
         request = plan.get("_request", {})
         update = info.get("update", {})
         if not (info.get("smartEligible") is True and info.get("kind")=="mod probable"
+                and info.get("mode73","auto")=="auto"
+                and "conflict" not in (info.get("play73"),info.get("compat73"),info.get("deps73"))
                 and info.get("safe") is True and info.get("confidence")=="high"
                 and info.get("complete") is True and not info.get("ignored")
                 and not info.get("scripts") and not info.get("scriptAssets")
@@ -968,6 +970,120 @@ class Manager:
             return self.status(repo), None
         receipt = self._commit(state, repo, new, steps, templates, preserved=preserved)
         return self.status(repo), receipt
+
+    def _assisted_snapshot(self, paths):
+        snapshot = {}
+        keys = set()
+        for value in paths:
+            rel = _rel(value)
+            key = _key(rel)
+            path = self._target(rel)
+            _check(key not in keys and key not in self.game_files
+                   and all(key != _key(place) for place in self.allowed)
+                   and not path.is_dir() and not any(p.is_file() for p in path.parents),
+                   "path", "Choisis des fichiers distincts dans une destination autorisée.")
+            keys.add(key)
+            snapshot[rel] = _current(path)
+        _check(not any(_key(parent.as_posix()) in keys for rel in snapshot for parent in Path(rel).parents),
+               "conflict", "Un fichier occuperait un dossier attendu.")
+        return snapshot
+
+    @staticmethod
+    def _assisted_receipt(record):
+        return dict(verified=True, id=record["id"], root=record["root"], repo=record["repo"],
+                    tag=record["tag"], files=len(record["before"]), bytes=record["bytes"],
+                    backedUp=sum(bool(v) for v in record["before"].values()), proof=_hash(record))
+
+    def prepare_assisted(self, repo, tag, paths):
+        """Sauvegarder seulement les fichiers prévus, sans installer ni lancer de programme."""
+        key = _repo(repo)
+        _check(isinstance(tag, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,89}", tag),
+               "version", "Version incorrecte.")
+        _check(isinstance(paths, (tuple, list)) and 0 < len(paths) <= az.COUNT,
+               "rules", "Un inventaire précis est nécessaire avant une installation assistée.")
+        self._closed()
+        with self._lock():
+            state = self._load()
+            before = self._assisted_snapshot(paths)
+            targets = [(self._target(rel), digest) for rel, digest in before.items() if digest]
+            size = self._space([], targets)
+            for path, digest in targets:
+                self._stash(path, digest)
+            _check(all(_current(self._blob(d)) == d for d in set(before.values()) if d),
+                   "backup", "Sauvegarde préparatoire incomplète.")
+            record = dict(id=uuid.uuid4().hex, root=self.identity, repo=key, tag=tag, before=before,
+                          profile=_hash(_key(str(self.storage))), bytes=size, at=int(time.time()))
+            _check(before == self._assisted_snapshot(before), "changed", "Les fichiers ont changé.")
+            self._closed()
+            state.setdefault("assisted73", {})[record["id"]] = record
+            self._save(state)
+            _check(self._load()["assisted73"].get(record["id"]) == record, "backup",
+                   "La sauvegarde n’a pas pu être relue.")
+            return self._assisted_receipt(record)
+
+    def _assisted_result(self, receipt, expected=None):
+        _check(isinstance(receipt, dict) and isinstance(receipt.get("id"), str)
+               and receipt.get("root") == self.identity, "backup", "Reçu de sauvegarde incorrect.")
+        record = self._load().get("assisted73", {}).get(receipt["id"])
+        _check(record and record.get("root") == self.identity
+               and record.get("profile") == _hash(_key(str(self.storage)))
+               and self._assisted_receipt(record) == receipt,
+               "backup", "Sauvegarde inconnue ou reçu altéré.")
+        before = record["before"]
+        _check(all(_current(self._blob(d)) == d for d in set(before.values()) if d),
+               "backup", "Copie de sauvegarde absente ou altérée.")
+        after = self._assisted_snapshot(before)
+        counts = dict(changed=0, added=0, missing=0, unchanged=0, absent=0)
+        if expected is not None:
+            _check(isinstance(expected,dict) and expected.keys()<=before.keys()
+                   and all(isinstance(d,str) and SHA.fullmatch(d) for d in expected.values()),
+                   "integrity","La liste de contrôle ne correspond pas à la préparation.")
+            counts["matched"]=sum(after[rel]==digest for rel,digest in expected.items())
+        details = []
+        for rel, old in before.items():
+            new = after[rel]
+            if old == new:
+                status = "unchanged" if old else "absent"
+            else:
+                status = "added" if not old else "missing" if not new else "changed"
+            counts[status] += 1
+            details.append(dict(path=rel, state=status, personal=self._personal(rel)))
+        _check(after == self._assisted_snapshot(after), "changed", "Les fichiers sont en cours de modification.")
+        # Le constat ne certifie ni la compatibilité ni la version installée.
+        return dict(verified=True, **counts, details=details,
+                    consent=_hash(["assisted-copy", receipt, after]) if receipt["backedUp"] else None), before
+
+    def check_assisted(self, receipt, *, expected=None):
+        """Comparer aux sauvegardes. Les détails et le consentement restent sur ce PC."""
+        self._closed()
+        with self._lock():
+            result, _ = self._assisted_result(receipt,expected)
+            self._closed()
+            return result
+
+    def restore_assisted(self, receipt, *, approved):
+        """Récupération sur copie distincte. Ne jamais écraser ou retirer les fichiers du jeu."""
+        self._closed()
+        with self._lock():
+            result, before = self._assisted_result(receipt)
+            _check(approved and result["consent"] == approved, "unapproved",
+                   "Vérifie à nouveau les changements avant de récupérer la copie.")
+            _check(shutil.disk_usage(self.home).free >= receipt["bytes"] + az.RESERVE,
+                   "space", "Espace disque insuffisant pour la récupération.")
+            folder = _safe(self.home / ("copie-" + uuid.uuid4().hex))
+            _check(not folder.exists(), "conflict")
+            with tempfile.TemporaryDirectory(prefix="copie-", dir=self.home) as stage:
+                temp = _safe(Path(stage) / "contenu")
+                for rel, digest in before.items():
+                    if digest:
+                        target = _safe(temp / _rel(rel))
+                        _mkdir(target.parent)
+                        _copy(self._blob(digest), target, digest)
+                self._closed()
+                os.rename(_safe(temp), _safe(folder))
+            _check(all(_current(folder / rel) == digest for rel, digest in before.items()), "integrity",
+                   "La copie récupérée est incomplète.")
+            return dict(verified=True, folder=str(folder), files=receipt["backedUp"], bytes=receipt["bytes"])
 
     def reinstall_plan(self, plan, info):
         """Consentement local lié à une transition précise et aux données à conserver."""
@@ -1248,6 +1364,8 @@ class Manager:
                     {digest for _, digest in receipt.get("preserved", [])})
 
         live = set()
+        for record in state.get("assisted73", {}).values():
+            live.update(digest for digest in record["before"].values() if digest)
         for item in state["installed"].values():
             live.update(templates(item))
         for history in state["backups"].values():

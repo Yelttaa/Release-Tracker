@@ -2,8 +2,8 @@ import {allowedName,filesFor,isArchive,format} from './public/assets.js'
 import {presentation} from './notifications71.mjs'
 import {downloaded,desktop,seed,files} from './desktop.mjs'
 import {preview} from './public/versions.js'
-import {classify73,installAction,installationReport,newSource73,resumeSmart,reconcile,requests,mobileRequests,scheduleDownload,refreshProject,retention,retentionPoll} from './install72.mjs'
-import {installOptions,approvedCopy,citedAsset} from './public/install72.js'
+import {classify73,installAction,installationReport,newSource73,resumeSmart,reconcile,requests,mobileRequests,scheduleDownload,refreshProject,retention,retentionPoll,restrictions73} from './install72.mjs'
+import {installOptions,approvedCopy,citedAsset,limit73,modeLimit73} from './public/install72.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
@@ -370,7 +370,8 @@ function report(s,x,now){
   }
   need(!['done','cancelled'].includes(j.state))
   need(Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=j.total&&Number.isFinite(x.speed)&&x.speed>=0)
-  const retained=j.zipOnly||j.fileOnly||x.retained===true&&['RAR','7Z'].includes(format(j.file))
+  const retained=j.zipOnly||j.fileOnly||x.retained===true&&['RAR','7Z'].includes(format(j.file))||
+    j.modeLimit73==='manual'&&x.extracted===false
   if(x.state==='done')need(x.verified===true&&x.bytes===j.total&&
     (retained?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
   if(x.state==='done'&&retained&&!j.fileOnly)j.zipOnly=true
@@ -394,7 +395,8 @@ function report(s,x,now){
     activity(s,label+' · '+find(s,j.release,false).r.name,'check',now)
     const r=find(s,j.release,false).r
     const policy=installOptions(s,r)
-    const automatic=j.autoInstall72&&(j.smart73?policy.smartInstall:approvedCopy(s,r)&&policy.autoInstall)
+    const automatic=j.autoInstall72&&limit73(policy.modeLimit73,j.modeLimit73)==='auto'&&
+      (j.smart73?policy.smartInstall:approvedCopy(s,r)&&policy.autoInstall)
     if(!automatic||!policy.finalOnly||!policy.notify||j.zipOnly)
       alert(s,j.release,label,now,retained?'zip':'transfer',undefined,{bytes:j.total,format:format(j.file)})
   }
@@ -426,7 +428,7 @@ function exchange(db,b,now){
         const {p}=find(s,c.target,false)
         const a=c.dispatchedFile||selection(p,c)
         s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,fileOnly:!isArchive(a.file),zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
-          speed:0,percent:0,at:now,order:now,autoInstall72:c.autoInstall72,smart73:c.smart73})
+          speed:0,percent:0,at:now,order:now,autoInstall72:c.autoInstall72,smart73:c.smart73,modeLimit73:c.modeLimit73})
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
       else if(c.kind==='open'||c.kind==='folder')activity(s,'Ouverture demandée sur le PC','pc',now)
@@ -459,20 +461,24 @@ function exchange(db,b,now){
     if(source){
       const {r,p}=source
       const policy=installOptions(s,r)
+      policy.modeLimit73=limit73(policy.modeLimit73,c.modeLimit73)
       policy.autoInstall=policy.autoInstall&&approvedCopy(s,r)&&(!preview(p)||policy.allowBeta)
       policy.smartInstall=!!c.smart73&&policy.smartInstall
       if(policy.smartInstall)Object.assign(policy,{autoDownload:true,autoInstall:true,preserveConfig:true,backup:true,deferGame:true})
+      if(policy.modeLimit73!=='auto')policy.autoInstall=false
+      if(policy.modeLimit73==='manual')policy.deleteZip=false
       if(c.kind==='download'&&!c.sent){
         const {file,asset,size}=selection(p,c)
         c.dispatchedFile={file,asset,size}
-        c.zipOnly=isArchive(file)&&!!(r.zipOnly??s.prefs.zipOnly)
+        c.zipOnly=isArchive(file)&&(policy.modeLimit73==='manual'||!!(r.zipOnly??s.prefs.zipOnly))
         c.keepZip=b.install72===true?!policy.deleteZip:!!s.prefs.keepZip
         if(b.install72===true)c.autoInstall72=!!c.auto72&&policy.autoInstall
       }
       c.sent=true
       const a=c.kind==='download'?c.dispatchedFile||selection(p,c):p
       command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:p.tag,
-        release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
+        release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,
+        keepZip:!!c.keepZip||policy.modeLimit73==='manual',zipOnly:!!c.zipOnly||policy.modeLimit73==='manual'&&isArchive(a.file)}
       if(b.install72===true&&c.kind==='download')Object.assign(command,{auto72:!!c.auto72,
         browserExtension72:!!r.browserExtension72||r.repoType==='extension',
         openFolder:policy.openFolder,keepOld:policy.keepOld,install72:policy})
@@ -639,12 +645,17 @@ export function route(db,{path,body:b,session,auth},env,now){
       reply.installRequests=requests(s)
       const keep=retentionPoll(s,b)
       if(keep.length)reply.retention72=keep
+      if(b.smart73===true){
+        reply.modeLimit73=modeLimit73(s)
+        reply.restrictions73=restrictions73(s)
+      }
     }
     // Seule l'API du PC expose les identifiants de confiance, sans cookie ni jeton.
     if(b.trust71){
       // Les ajouts et révocations sont visibles dès le prochain battement.
       if(b.smart73===true)reply.smartInstall=s.prefs.install72?.smartInstall===true
-      reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id),reply.smartInstall]))
+      reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id),
+        reply.smartInstall,reply.modeLimit73,reply.restrictions73]))
     }
     if(reply.sources&&b.trust71){
       reply.paired=db.devices.map(d=>hash(d.id))

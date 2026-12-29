@@ -155,10 +155,18 @@ export const methods={
   custom:'Dossier personnalisé',multi:'Plusieurs destinations',script:'Installation assistée par script',
   download:'Téléchargement uniquement',manual:'Installation manuelle'
 }
+export const modeLabels73={auto:'Automatique',assisted:'Assisté',manual:'Manuel'}
+// Un transfert ne peut jamais gagner de permissions au cours de son exécution.
+// Les clients précédents n'indiquaient pas de limite. Toute valeur invalide bloque la copie.
+export function limit73(...values){
+  return values.some(v=>v!==undefined&&v!=='auto'&&v!=='assisted')?'manual':
+    values.includes('assisted')?'assisted':'auto'
+}
+export const modeLimit73=s=>s.prefs.install72?.smartInstall===true?limit73(s.prefs.install72.modeLimit73):'auto'
 export const defaults={
   method:'auto',autoDownload:false,autoInstall:false,allowBeta:false,preserveConfig:true,
   backup:true,openFolder:true,deleteZip:true,keepOld:true,notify:true,deferGame:true,
-  cleanupHours:48,finalOnly:true,smartInstall:false
+  cleanupHours:48,finalOnly:true,smartInstall:false,modeLimit73:'auto'
 }
 export const installLabels={
   none:'Non installé',downloaded:'Téléchargé',extracted:'Extrait',ready:'Prêt à installer',
@@ -197,6 +205,8 @@ export const reasons={
 export const simpleMethods=['mods','plugins','scripts','custom','multi']
 export function installOptions(s,r){
   const value={...defaults,deleteZip:!s.prefs.keepZip,...s.prefs.install72,...r?.install72}
+  value.modeLimit73=modeLimit73(s)
+  if(value.modeLimit73!=='auto')value.autoInstall=false
   value.smartInstall=s.prefs.install72?.smartInstall===true&&(!r||
     r.active&&!r.downloadOnly&&!r.browserExtension72&&!r.repoTypeConflict&&typeOf(r)==='mod'&&
     (s.live?r.approved===true:r.approved!==false)&&!['manual','script','download'].includes(value.method))
@@ -220,15 +230,16 @@ export function declareExtraction(s,r){
 }
 export const guideRelease=r=>r?.releases.find(p=>p.tag===(r.installState?.tag||r.downloaded||r.tag)&&!p.withdrawn)
 export function approvedCopy(s,r){
-  const {method}=installOptions(s,r)
+  const {method,modeLimit73}=installOptions(s,r)
   const approved=r.installState?.approvedMethod
-  return typeOf(r)==='mod'&&!r.browserExtension72&&!r.repoTypeConflict&&r.active&&r.approved!==false&&!r.downloadOnly&&simpleMethods.includes(approved)&&
+  return modeLimit73==='auto'&&typeOf(r)==='mod'&&!r.browserExtension72&&!r.repoTypeConflict&&r.active&&r.approved!==false&&!r.downloadOnly&&simpleMethods.includes(approved)&&
     !r.installState.conflicts&&
     (method==='auto'||method===approved)&&!['manual','changed','error','conflict','reinstall','ambiguous','partial','probable'].includes(r.installState.state)
 }
 export function installCandidate(s,r){
   if(!approvedCopy(s,r)||!r.downloaded||r.downloadRecycled||r.downloaded===r.verifiedTag)return
   const p=r.releases.find(p=>p.tag===r.downloaded&&(!r.downloadedRelease||p.id===r.downloadedRelease))
+  if((s.jobs||[]).some(j=>j.id===r.downloadedJob&&limit73(j.modeLimit73)!=='auto'))return
   if(!p||p.withdrawn||p.labOnly||p.missing||r.ignore===p.tag||preview(p)&&!installOptions(s,r).allowBeta)return
   if(p.ambiguousAssets||!r.assetPolicy&&filesFor(p).length>1)return
   if(r.assetPolicy){

@@ -1,6 +1,6 @@
 import {appVersion} from './build.js'
 import {translationBlock,translationForm,diagnostics} from './translation-view.js'
-import {installLink,installSheet,installationQueue,typeField,assetEditor,customDelay,delayLabel} from './install-view.js'
+import {installLink,installSheet,installationQueue,typeField,assetEditor,customDelay,delayLabel,modePicker73} from './install-view.js'
 import {managed,repoTypes,typeOf,selectedAssets,installOptions,smartSelection} from './install72.js'
 import {availableFiles,format} from './assets.js'
 import {versions,compare,counts,installation,statistics} from './versions.js'
@@ -150,10 +150,10 @@ export function settings(s){
     group('Téléchargements',panel(on('zipOnly','Conserver les archives sans extraction','download')+on('confirmTransfer','Confirmer les téléchargements','check')+on('notifyFailure','Prévenir en cas d’échec','bell')+
       (p.install72?.smartInstall?field('Après extraction','Vérification requise'):on('installAfter','Marquer comme installée après extraction','check'))+on('keepZip','Conserver le ZIP après extraction','box'))+
       '<p class="muted installHelp">Nettoyage des dossiers temporaires sur PC · '+delayLabel(installOptions(s).cleanupHours)+'. Les installations en attente et les extensions sont exclues.</p>')+
-    group('Installations',panel(toggle('Installation intelligente automatique des mods','smartInstall',
-      p.install72?.smartInstall===true,'global','box')+
+    group('Installations',panel(toggle('Installation intelligente des mods','smartInstall',
+      p.install72?.smartInstall===true,'global','box')+modePicker73(s)+
       action('installation','global','settings','Réglages d’installation','row'))+
-      '<p class="muted installHelp">Pour les prochaines versions des mods reconnus. Windows vérifie le plan, attend la fermeture du jeu et sauvegarde les fichiers avant tout remplacement.</p>')+
+      (p.install72?.smartInstall?'':'<p class="muted installHelp">Pour les prochaines versions des mods reconnus. La copie nécessite le contrôle du plan et la fermeture du jeu.</p>'))+
     group('Lecture',panel(action('translationSettings','global','repo','Traduction et résumés','row')))+
     group('Couleur principale',choice('color',p.color,[['menthe','Menthe'],['bleu','Bleu'],['lilas','Lilas']]))+
     group('Synchronisation',panel(on('sync','Actualisation automatique','refresh')+(s.demo?'':on('cache','Cache local sur cet appareil · 24 h','box'))+linkRow('Appareils associés','devices','pc')+linkRow('Diagnostic','diag','shield')))+

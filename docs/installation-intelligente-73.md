@@ -4,7 +4,15 @@ Cette branche prépare une version de développement. Un déploiement distinct d
 
 ## Utilisation
 
-Le réglage **Installation intelligente automatique des mods** est désactivé par défaut. Il se trouve dans les réglages d’installation sur le PC et le téléphone. Les appareils synchronisent ce choix. Le PC garde les chemins locaux, les inventaires et les sauvegardes. Une méthode manuelle, un choix de téléchargement seul ou un conflit restent prioritaires.
+L’installation intelligente des mods est désactivée par défaut. Elle se trouve dans les réglages d’installation sur le PC et le téléphone. Les appareils synchronisent ce choix. Le PC garde les chemins locaux, les inventaires et les sauvegardes. Une méthode manuelle, un choix de téléchargement seul ou un conflit restent prioritaires.
+
+| Mode maximal | Opérations permises |
+| --- | --- |
+| Automatique | Windows peut appliquer une copie sûre après contrôle du guide, des sources, de l’environnement et essai de restauration. En cas de doute, il réduit le mode pour cette version. |
+| Assisté | Les fichiers compatibles sont préparés. Le PC inventorie et sauvegarde les cibles identifiables. Une intervention locale reste nécessaire avant toute modification du jeu. |
+| Manuel | Téléchargement seul. Les archives restent intactes. |
+
+Un transfert en cours conserve le niveau le plus restrictif reçu. Revenir à Automatique ne donne aucun droit supplémentaire à une commande déjà limitée. Une réduction ne revient pas sur les opérations déjà terminées.
 
 L’activation ne doit jamais provoquer l’installation rétroactive de tout le catalogue. Le PC peut étudier les publications présentes et reconnaître des copies déjà installées. Une nouvelle publication ou un nouvel ajout explicite peut déclencher une commande après confirmation de la source par le PC. Si le PC est éteint, le relais garde la commande jusqu’à la reconnexion, sous réserve de sa validité. Un dépôt retiré, une autorisation révoquée ou une publication remplacée invalident le traitement.
 
@@ -28,6 +36,16 @@ Lorsqu'un guide exige une sauvegarde, le client retrouve les données du titre �
 L'inventaire peut reconnaître une ancienne version malgré des préférences personnalisées. Il sépare les composants de programme des réglages. Pour une bibliothèque isolée, le rattachement exige en particulier le guide, la variante Windows et une paire DLL et INI homonyme, unique et conforme aux deux empreintes. L'INI ne devient jamais un fichier à remplacer. Un lot de deux ZIP et une DLL exige une comparaison des plateformes et de la DLL publiée séparément. La simple présence des trois fichiers ne déclenche aucun choix.
 
 Quand plusieurs dépôts utilisent une même bibliothèque, des octets identiques permettent de la conserver sur place. Une mise à jour incompatible, une origine incertaine ou un chemin protégé empêchent son remplacement. Le rattachement exige un composant propre au dépôt. Le client étudie au plus deux références antérieures pertinentes par décision, en plus de l'historique déjà disponible. Un saut de version ne peut être retenu que si les instructions intermédiaires sont elles aussi compatibles avec les fichiers conservés.
+
+## Vérifications et installation assistée
+
+Sur Windows, ouvrir **Détail des vérifications**. La sélection du fichier, la destination, les remplacements, les dépendances, les exigences documentées et l’essai en jeu sont évalués séparément. Une version absente du guide reste à confirmer. Un minimum non atteint ou une exclusion qui correspond au profil peut établir un conflit. Ces indicateurs sont consultables sur le téléphone pour la version analysée. Ils ne constituent jamais une autorisation de copie.
+
+Pour une intervention externe, fermer le jeu et contrôler le plan, les instructions de la version et la liste des fichiers sauvegardés. Utiliser **Préparer et sauvegarder** si la préparation n’a pas encore eu lieu. Un installateur opaque peut toucher d’autres fichiers. Si sa portée reste inconnue, attendre la confirmation de l’auteur. Release Tracker ne lance aucun installateur. Le bouton **Contrôler après installation** compare les cibles avec les empreintes des fichiers préparés. **Récupérer une copie séparée** restitue les originaux dans un nouveau dossier privé, sans écraser la cible. Les réglages personnalisés ne doivent pas être remplacés en bloc.
+
+Après un essai, fermer normalement le jeu et choisir **Vérifier les fichiers**. Une trace positive doit correspondre aux composants présents et à la session. Si le chargement est confirmé, **J’ai testé en jeu** permet de confirmer personnellement que les fonctions attendues marchent. Un chargement, une empreinte conforme ou un journal sans message d’erreur ne suffisent jamais à confirmer le fonctionnement. Si le format du journal est inconnu, la preuve reste en attente.
+
+Le registre local chiffré avec DPAPI conserve des empreintes et le statut. Une modification du mod, des composants surveillés ou de l’environnement impose de réexaminer les preuves. Une nouvelle session doit confirmer à nouveau le chargement. Les journaux, chemins, fichiers personnels et signatures de session ne sont pas transmis au téléphone.
 
 ## En cas de blocage
 

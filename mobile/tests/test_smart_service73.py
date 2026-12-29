@@ -25,6 +25,161 @@ class Smart(unittest.TestCase):
         if proof:job["githubSha256"]=job["fileHash"]
         return job
 
+    def test_diagnosis_is_not_authority_and_only_closed_codes_leave_pc(self):
+        x=self.x
+        self.receive(2)
+        view=x.action("analyze","demo")
+        self.assertEqual([view[k] for k in ("mode73","asset73","destination73","replacement73","play73")],
+                         ["auto","verified","verified","none","unknown"])
+        self.assertEqual(view["compat73"],"unknown")
+        self.assertFalse(x.file.exists())
+        for key in mod.REPORT73:
+            self.assertNotIn(key,mod.public({key:"local/private"}))
+        for key in ("compat73","deps73","play73"):
+            result={**view,"smartEligible":True,key:"conflict"}
+            mod.assess73(result,selected=True,unique=True,verified=True,play=result["play73"],limit="auto")
+            self.assertEqual(result["mode73"],"manual")
+            self.assertFalse(result["smartEligible"])
+
+    def test_assisted_never_copies_and_recovery_occurs_outside_root(self):
+        x=self.x
+        self.receive(2)
+        x.service.review()
+        self.assertEqual(x.file.read_text(),"v2")
+        x.api.snapshot["prefs"]["install72"]["modeLimit73"]="assisted"
+        self.receive(3)
+        x.service.review()
+        record=x.service.summary(x.row)
+        self.assertEqual(record.get("mode73"),"assisted",x.api.sent)
+        self.assertEqual(record["preparation73"],"saved")
+        saved=record["assistance"]["receipt"]
+        self.assertEqual(saved["backedUp"],1)
+        self.assertEqual(x.file.read_text(),"v2")
+        self.assertNotIn("module.asi",json.dumps(x.api.sent))
+        again=x.action("prepare73","demo",binding=record["binding73"])
+        self.assertEqual(saved,again["assistance"]["receipt"])
+        verify=lambda:x.action("check73","demo",receipt=saved["id"])
+        self.assertEqual(verify()["preparation73"],"partial")
+        x.file.write_text("v3")
+        checked=verify()
+        self.assertEqual(checked["preparation73"],"checked")
+        self.assertNotEqual(checked["state"],"verified")
+        consent=checked["assistance"]["check"]["consent"]
+        backup=x.action("recover73","demo",receipt=saved["id"],consent=consent)
+        self.assertFalse(Path(backup["folder"]).is_relative_to(x.root))
+        self.assertEqual((Path(backup["folder"])/"bin/plugins/module.asi").read_text(),"v2")
+        self.assertEqual(x.file.read_text(),"v3")
+        x.file.write_text("autre")
+        with self.assertRaises(ValueError):x.action("recover73","demo",receipt=saved["id"],consent=consent)
+
+    def test_assisted_background_recheck_and_authorization_remain_separate(self):
+        x=self.x
+        x.api.snapshot["prefs"]["install72"]["modeLimit73"]="assisted"
+        self.receive(2)
+        x.service.review()
+        self.assertFalse(x.file.exists())
+        self.assertEqual(x.api.sent[-1]["value"]["preparation73"],"saved")
+        x.file.parent.mkdir(parents=True,exist_ok=True)
+        x.file.write_text("v2")
+        with patch.object(x.service,"runtime",return_value={"_session73":"session","hostClosed":True}), \
+                patch.object(local72,"observation73",return_value="loaded"):
+            x.service.refresh_observations73(x.api.snapshot)
+            result=x.api.sent[-1]["value"]
+            self.assertEqual((result["preparation73"],result["play73"]),("checked","loaded"))
+            self.assertEqual(result["mode73"],"assisted")
+            self.assertFalse(result["smartEligible"])
+            count=len(x.api.sent)
+            with patch.object(mod.engine.Manager,"check_assisted",side_effect=AssertionError("Inutile")):
+                x.service.refresh_observations73(x.api.snapshot)
+            self.assertEqual(len(x.api.sent),count)
+            self.assertFalse(x.service.manager({}).verify(x.row["repo"])["verified"])
+            x.file.write_text("données modifiées")
+            x.service.refresh_observations73(x.api.snapshot)
+            self.assertEqual(x.api.sent[-1]["value"]["play73"],"unknown")
+            self.assertEqual(x.api.sent[-1]["value"]["preparation73"],"partial")
+
+    def test_manual_keeps_archive_and_cannot_elevate_a_previous_transfer(self):
+        x=self.x
+        job=self.receive(2)
+        cmd=job["command"]
+        cmd.update(id=job["id"])
+        archive={**cmd,"file":"sample.7z","install72":dict(cmd["install72"])}
+        limits={"restrictions73":{job["id"]:"manual"}}
+        self.assertTrue(mod.windows.restrict73(archive,limits))
+        self.assertTrue(archive["zipOnly"] and archive["keepZip"])
+        self.assertFalse(archive["install72"]["autoInstall"])
+        self.assertFalse(mod.windows.restrict73(archive,{"modeLimit73":"auto"}))
+        self.assertEqual(archive["install72"]["modeLimit73"],"manual")
+        x.api.snapshot.update(limits)
+        with patch.object(x.service,"describe",side_effect=AssertionError("Préparation interdite")):
+            x.service.review()
+        self.assertEqual(x.api.sent[-1]["value"]["mode73"],"manual")
+        self.assertFalse(x.file.exists())
+        self.assertNotIn("assisted73",x.service.local["demo"])
+
+    def test_assisted_ceiling_persists_despite_reactivation(self):
+        x=self.x
+        job=self.receive(2)
+        job["command"]["install72"].update(modeLimit73="assisted",autoInstall=False)
+        x.service.review()
+        self.assertFalse(x.file.exists())
+        self.assertEqual(x.api.sent[-1]["value"]["preparation73"],"saved")
+        snap=x.api.snapshot
+        with self.assertRaises(ValueError):x.service.process(snap,x.row,"install",request="remote")
+        self.assertFalse(x.file.exists())
+
+    def test_restriction_during_rehearsal_cancels_the_copy(self):
+        x=self.x
+        job=self.receive(2)
+        original=mod.engine.Manager.rehearse
+        def intervene(manager,plan):
+            proof=original(manager,plan)
+            x.api.snapshot["restrictions73"]={job["id"]:"assisted"}
+            return proof
+        with patch.object(mod.engine.Manager,"rehearse",intervene):
+            x.service.review()
+        self.assertFalse(x.file.exists())
+        self.assertEqual(x.api.sent[-1]["value"].get("reason"),"changed")
+
+    def test_positive_play_needs_explicit_local_confirmation_for_same_session(self):
+        x=self.x
+        self.receive(2)
+        x.service.review()
+        with patch.object(x.service,"runtime",return_value={"_session73":"session"}), \
+                patch.object(local72,"observation73",return_value="loaded") as seen, \
+                patch.object(local72,"confirm_test73",return_value="tested") as confirm:
+            view=x.action("verify","demo")
+            self.assertEqual(view["play73"],"loaded")
+            params=dict(tag=view["tag"],session=view["session73"],proof=view["owned73"])
+            with self.assertRaises(ValueError):x.service.process(x.api.snapshot,x.row,"confirm-test73",request="abc",**params)
+            with self.assertRaises(ValueError):x.action("confirm-test73","demo",**dict(params,session="ancienne"))
+            confirm.assert_not_called()
+            seen.return_value="tested"
+            self.assertEqual(x.action("confirm-test73","demo",**params)["play73"],"tested")
+            confirm.assert_called_once()
+            self.assertNotIn("session",json.dumps(x.api.sent))
+            x.file.write_text("modifié")
+            with self.assertRaises(ValueError):x.action("confirm-test73","demo",**params)
+
+    def test_future_layout_and_added_dependency_do_not_copy(self):
+        x=self.x
+        self.receive(2)
+        x.service.review()
+        x.doc.return_value={"docs":{"README.md":"Copy the file into bin/plugins.\nRequires Engine 99.0 or later."},"complete":True}
+        self.receive(3)
+        x.service.review()
+        self.assertEqual(x.file.read_text(),"v2")
+        self.assertFalse(x.api.sent[-1]["value"].get("smartEligible"))
+        x.doc.return_value={"docs":{"README.md":"Copy the file into bin/plugins."},"complete":True}
+        x.version(4,auto=True,tree={"bin/plugins/moved/module.asi":"v4","custom/user.ini":"data"})
+        job=list(x.agent.jobs.values())[-1]
+        job.update(githubSha256="a"*64,archiveHash="a"*64)
+        job["command"]["install72"]["smartInstall"]=True
+        x.service.review()
+        self.assertEqual(x.file.read_text(),"v2")
+        self.assertFalse((x.file.parent/"moved").exists())
+        self.assertFalse(x.api.sent[-1]["value"].get("smartEligible"))
+
     def test_from_empty_to_verified_and_repeat(self):
         x=self.x
         self.receive(2)

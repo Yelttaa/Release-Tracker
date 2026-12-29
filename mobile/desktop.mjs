@@ -2,7 +2,7 @@
 // Une extraction vérifiée prouve le téléchargement, jamais l’installation.
 import {find,need,hours} from './domain.mjs'
 import {versions,counts,statistics,timeline,preview} from './public/versions.js'
-import {requests,smartAsset} from './install72.mjs'
+import {requests,smartAsset,restrictions73} from './install72.mjs'
 import {declareExtraction} from './public/install72.js'
 
 export function downloaded(s,j,automatic=false){
@@ -21,8 +21,9 @@ export function downloaded(s,j,automatic=false){
 }
 
 export function desktop(s){
-  // Pas d’identité mobile, de cookie, de clé Web Push, d’identité de commande ni d’URL de fichier.
+  // Seules les commandes au plafond réduit sont identifiées sur le client Windows.
   return {last:s.last,next:s.next,pc:s.pc,seen:s.seen,synced:s.synced,prefs:s.prefs,counts:counts(s),
+    restrictions73:restrictions73(s),
     translationPrefs:s.translationPrefs,translationStats:s.translationStats,
     activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
     recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.filter(p=>!p.withdrawn).map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),

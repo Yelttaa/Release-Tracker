@@ -486,6 +486,114 @@ test('Perte de la preuve locale après changement de racine ou de fichiers',()=>
 
 const smart=(t,b={})=>t.poll({smart73:true,trust71:true,...b})
 const enable=t=>t.pref('smartInstall',true,null,'global')
+const cap=(t,mode)=>t.pref('modeLimit73',mode,t.s.prefs.install72?.modeLimit73??null,'global')
+
+test('Limite d’installation • réglage global strict, niveau effectif et synchronisation',()=>{
+  const t=make()
+  assert.doesNotMatch(settings(t.call('state',{})),/data-option="modeLimit73"/)
+  enable(t)
+  assert.equal(smart(t).modeLimit73,'auto')
+  assert.throws(()=>t.pref('modeLimit73','manual'))
+  for(const other of ['automatic',false,1,{},null,'__proto__'])assert.throws(()=>cap(t,other))
+  for(const mode of ['assisted','manual','auto']){
+    cap(t,mode)
+    const view=t.call('state',{})
+    assert.match(settings(view),new RegExp('value="'+mode+'" selected'))
+    assert.match(sheet(view,'installation','global',false)[1],/data-option="modeLimit73"/)
+    assert.doesNotMatch(sheet(view,'installation',t.r.id,false)[1],/data-option="modeLimit73"/)
+    assert.equal(t.pc('desktop').prefs.install72.modeLimit73,mode)
+    assert.equal(smart(t).modeLimit73,mode)
+  }
+  t.pc('desktop-action',{kind:'install-pref',target:'global',value:{field:'modeLimit73',before:'auto',next:'manual'}})
+  assert.equal(t.call('state',{}).prefs.install72.modeLimit73,'manual')
+  assert.throws(()=>t.pref('modeLimit73','auto','assisted','global'),/synchronise/)
+  assert.equal(installOptions(t.s,{...t.r,install72:{modeLimit73:'auto'}}).modeLimit73,'manual')
+})
+
+test('Limite d’installation • commande jamais promue même après déconnexion ou reprise',()=>{
+  for(const mode of ['assisted','manual']){
+    const t=make()
+    enable(t)
+    cap(t,mode)
+    t.merge([packed('atelier.zip'),release(1)])
+    cap(t,'auto')
+    const {command:c}=smart(t)
+    assert.equal(c.install72.modeLimit73,mode)
+    assert.equal(c.install72.autoInstall,false)
+    assert.equal(c.zipOnly,mode==='manual')
+    if(c.zipOnly)assert.equal(c.keepZip,true)
+    assert.equal(smart(t).restrictions73[c.id],mode)
+    assert.equal(t.pc('desktop').restrictions73[c.id],mode)
+    const extracted=mode==='assisted'
+    const done={id:c.id,state:'done',seq:1,bytes:c.total,speed:0,verified:true,extracted,removed:extracted,count:extracted?2:0}
+    const reply=smart(t,{ack:c.id,accepted:true,reports:[done]})
+    assert.equal(reply.restrictions73[c.id],mode)
+    assert.equal(t.pc('desktop').restrictions73[c.id],mode)
+    assert.equal(t.r.local,null)
+    assert.equal(t.r.extracted,extracted)
+    assert.equal(t.s.jobs[0].autoInstall72,false)
+    t.report({state:'ready',approvedMethod:'plugins',tag:t.r.downloaded,reason:'guide'})
+    assert.throws(()=>t.request('install'),/préautorisée/)
+  }
+})
+
+test('Limite d’installation • rétrogradation avant ou après accusé, fichiers individuels et archives',()=>{
+  for(const before of [true,false])for(const file of ['atelier.zip','atelier.asi']){
+    const t=make()
+    enable(t)
+    t.merge([packed(file),release(1)])
+    const c=smart(t).command
+    const ack={ack:c.id,accepted:true}
+    if(!before)smart(t,ack)
+    cap(t,'assisted')
+    cap(t,'manual')
+    cap(t,'auto')
+    const again=smart(t)
+    assert.equal(again.restrictions73[c.id],'manual')
+    if(before){
+      assert.equal(again.command.zipOnly,file.endsWith('.zip'))
+      assert.equal(again.command.install72.autoInstall,false)
+      smart(t,ack)
+    }
+    assert.equal(t.pc('desktop').restrictions73[c.id],'manual')
+    smart(t,{reports:[{id:c.id,state:'done',seq:1,bytes:c.total,speed:0,verified:true,extracted:false,removed:false,count:0}]})
+    assert.equal(t.s.jobs[0].zipOnly,file.endsWith('.zip'))
+    assert.equal(t.r.local,null)
+    assert.equal(t.s.notices.filter(n=>n.type==='zip').length,1)
+  }
+})
+
+test('Limite d’installation • rétrogradation révoque une copie en attente',()=>{
+  const t=make()
+  ready(t)
+  enable(t)
+  t.request('install')
+  cap(t,'assisted')
+  assert.deepEqual(smart(t).installRequests,[])
+  assert.throws(()=>t.request('install'))
+})
+
+test('Preuves de version • champs fermés, sans autorisation ni réutilisation pour un autre tag',()=>{
+  const t=make()
+  enable(t)
+  const value={state:'ready',tag:'v1',mode73:'assisted',asset73:'verified',destination73:'unknown',
+    replacement73:'none',deps73:'conflict',compat73:'documented',play73:'loaded',preparation73:'saved'}
+  for(const key of Object.keys(value).filter(k=>k.endsWith('73'))){
+    for(const text of ['chemin/personnel',null,true,['verified'],'toString'])assert.throws(()=>t.report({...value,[key]:text}))
+  }
+  assert.throws(()=>t.report({...value,tag:null}))
+  assert.throws(()=>t.report({...value,details:[]}))
+  t.report(value)
+  for(const view of [t.call('state',{}),t.pc('desktop')])assert.equal(view.repos[0].installState.preparation73,'saved')
+  const html=()=>sheet(t.call('state',{}),'installation',t.r.id,false)[1]
+  for(const text of ['Vérifications Windows · v1','Cibles inventoriées','Chargement constaté','Assisté'])assert.ok(html().includes(text),text)
+  assert.doesNotMatch(html(),/Sauvegarde vérifiée|Test confirmé/)
+  assert.throws(()=>t.request('install'))
+  t.merge([packed('atelier.zip'),release(1)])
+  assert.doesNotMatch(html(),/Vérifications Windows · v1|Cibles inventoriées|Chargement constaté/)
+  t.report({state:'ready',tag:'v2'})
+  assert.equal(t.pc('desktop').repos[0].installState.mode73,undefined)
+})
 const packed=(...names)=>release(2,{assets:names.map((name,i)=>({name,id:200+i,size:256}))})
 test('Mode intelligent • activation globale explicite, révision, aucune reprise historique',()=>{
   const t=make()
@@ -504,7 +612,7 @@ test('Mode intelligent • activation globale explicite, révision, aucune repri
   assert.throws(()=>t.pref('smartInstall',false,null,'global'),/synchronise/)
   t.pc('desktop-action',{kind:'install-pref',target:'global',value:{field:'smartInstall',before:true,next:false}})
   assert.equal(t.call('state',{}).prefs.install72.smartInstall,false)
-  assert.match(settings(t.call('state',{})),/Installation intelligente automatique des mods/)
+  assert.match(settings(t.call('state',{})),/Installation intelligente des mods/)
   t.merge([release(2),release(1)])
   assert.equal(smart(t).command,null)
 })

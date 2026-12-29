@@ -1,5 +1,5 @@
 import {approvedCopy,installOptions,installCandidate,status72,methods,reasons,installLabels,guideRelease,
-  typeOf,repoTypes,assetRoles,resolvedRoles,smartSelection,versionBlock} from './install72.js'
+  typeOf,repoTypes,assetRoles,resolvedRoles,smartSelection,versionBlock,modeLabels73,limit73} from './install72.js'
 import {filesFor,isArchive} from './assets.js'
 import {preview} from './versions.js'
 import {translationOptions} from './translation-view.js'
@@ -74,6 +74,36 @@ export function installationQueue(s){
 }
 const field=(label,value)=>'<div class="row"><span class="grow">'+label+'</span><strong>'+e(value)+'</strong></div>'
 const disclosure=(name,body)=>'<details class="plan73"><summary>'+name+'</summary>'+body+'</details>'
+const modeHelp={
+  auto:'Windows installe les mises à jour compatibles après vérification et sauvegarde. En cas de doute, la copie reste bloquée.',
+  assisted:'Windows télécharge et extrait les fichiers compatibles. Tu réalises l’installation sur le PC. Aucun fichier du jeu n’est modifié automatiquement.',
+  manual:'Téléchargement seul. Les archives restent intactes, sans extraction ni installation.'
+}
+export function modePicker73(s){
+  if(s.prefs.install72?.smartInstall!==true)return ''
+  const mode=installOptions(s).modeLimit73
+  return '<label class="row lockMode installOption"><span class="grow">Mode maximal</span>'+
+    '<select data-option="modeLimit73" data-target="global" aria-label="Mode maximal">'+
+    list(Object.entries(modeLabels73),mode)+'</select></label>'+
+    '<p class="muted installHelp">'+modeHelp[mode]+' Un transfert déjà lancé conserve la limite la plus stricte.</p>'
+}
+const checks73=[
+  ['asset73','Choix des fichiers'],['destination73','Destination'],['replacement73','Remplacement'],
+  ['deps73','Prérequis'],['compat73','Compatibilité annoncée'],['play73','En jeu'],
+  ['preparation73','Installation assistée']
+]
+const labels73={verified:'Vérifié',unknown:'Non confirmé',conflict:'Conflit',none:'Sans objet',
+  documented:'Documentée',loaded:'Chargement constaté',tested:'Test confirmé',saved:'Cibles inventoriées',
+  checked:'Fichiers contrôlés',partial:'Contrôle partiel',changed:'Changements détectés'}
+function evidence73(data){
+  const values=checks73.filter(([key])=>Object.hasOwn(labels73,data[key]))
+  if(!data.tag||!values.length)return ''
+  return disclosure('Vérifications Windows · '+e(data.tag),panel(values.map(([key,label])=>
+    field(label,key==='compat73'&&data[key]==='unknown'?'Non documentée':
+      key==='destination73'&&data[key]==='verified'?'Vérifiée':
+      key==='deps73'&&data[key]==='verified'?'Vérifiés':labels73[data[key]])).join(''))+
+    '<p class="muted installHelp">La vérification des fichiers et la compatibilité en jeu sont contrôlées séparément.</p>')
+}
 const advanced=(s,r)=>s.prefs.install72?.smartInstall?
   disclosure('Réglages avancés',options(s,r)):options(s,r)
 function automation(s,r,data){
@@ -81,30 +111,38 @@ function automation(s,r,data){
   const target=r.releases.find(p=>!p.missing&&!p.withdrawn&&!p.labOnly&&p.tag!==r.ignore&&
     (!preview(p)||policy.allowBeta&&r.followBeta!==false))
   const chosen=smartSelection(r,target)
+  const current=target&&data.tag===target.tag&&r.releases.filter(p=>p.tag===data.tag&&!p.withdrawn&&!p.labOnly).length===1
+  if(!current)data={}
+  const transfer=(s.jobs||[]).find(j=>j.release===target?.id&&!j.recycled&&j.state!=='cancelled')
+  const limit=limit73(policy.modeLimit73,data.mode73,transfer?.modeLimit73)
   const verified=!!r.local&&r.local===r.verifiedTag
   const method=data.method||data.approvedMethod
   const specific=['plugins','scripts','mods','custom','multi'].includes(method)
   const blocked=r.browserExtension72?'Protection des extensions de navigateur.':
     r.repoTypeConflict?'Types de projet contradictoires.':
     r.approved===false||r.downloadOnly?'La source doit être vérifiée par Windows.':
+    checks73.some(([key])=>data[key]==='conflict')?'Windows a signalé un conflit. Consulte les vérifications de cette version.':
     ['manual','script','download'].includes(policy.method)?'La méthode choisie exige une intervention.':
     !target?'Aucune publication compatible.':
     (r.zipOnly??s.prefs.zipOnly)&&filesFor(target).some(a=>isArchive(a.file))?'La conservation sans extraction est activée.':
     reasons[versionBlock(r,target)]||issue(s,r)||(!chosen.length?'Fichiers à vérifier dans la publication.':
-      data.smartEligible===false||warnings.includes(status72(r))||data.conflicts?
+      data.smartEligible===false||current&&warnings.includes(status72(r))||data.conflicts?
         reasons[data.reason]||'Vérifie le plan sur Windows.':'')
   const available=!blocked&&data.smartEligible===true&&data.tag===target?.tag
   const enabled=policy.smartInstall
-  const mode=blocked?'Indisponible':available?'Disponible':'À vérifier par le PC'
+  const mode=limit!=='auto'?'Désactivée':blocked?'Indisponible':available?'Disponible':'À vérifier par le PC'
   const last=r.lastInstalledAt?short(r.lastInstalledAt)+' à '+clock(r.lastInstalledAt):'Non renseignée'
   const version=r.local?String(r.local)+(verified?' · vérifiée':' · déclarée'):'Non détectée'
-  const rows=field('Installation automatique',mode)+
+  const rows=(enabled?field('Mode maximal',modeLabels73[policy.modeLimit73]):'')+
+    (data.mode73?field('Mode retenu · '+e(data.tag),modeLabels73[limit]):'')+
+    field('Installation automatique',mode)+
     field('Mode intelligent',enabled?blocked?'En attente':'Activé':'Désactivé')+
     field('Version installée',version)+field('Destination détectée',specific?methods[method]:'À déterminer')+
     field('Méthode',specific?'Copie contrôlée':methods[method]||'Analyse par le PC')+
     field('Dernière installation réussie',last)
   return group('Automatisation',panel(rows)+
-    (blocked?'<p class="muted installHelp attention">'+e(blocked)+'</p>':''))
+    (enabled&&limit!=='auto'?'<p class="muted installHelp">'+modeHelp[limit]+'</p>':'')+
+    (blocked?'<p class="muted installHelp attention">'+e(blocked)+'</p>':'')+evidence73(data))
 }
 const action=(kind,id,mark,name,cls='row')=>btn(kind,icon(mark,19)+e(name),cls,'',id)
 function cleanupSelect(r,current,global){
@@ -151,7 +189,7 @@ function options(s,r){
       '<p class="muted installHelp">'+note+' Nettoyage automatique désactivé.</p>')
   }
   const guard=r?.browserExtension72?'Ce dépôt a été identifié comme extension. Installation et nettoyage automatiques désactivés.':
-    policy.smartInstall?'Le mode intelligent prend en charge les mises à jour éligibles et impose une sauvegarde, la préservation des configurations et l’attente de fermeture du jeu.':
+    policy.smartInstall?modeHelp[policy.modeLimit73]:
     r&&!canInstall?'Valide la méthode sur Windows avant toute installation automatique.':
     'Seules les copies validées sur Windows peuvent être automatisées. Les scripts restent manuels.'
   return group('Méthode',panel(select('method','Destination')+(policy.smartInstall?'':rows('autoDownload')+(r?.browserExtension72?'':rows('autoInstall')))+rows('allowBeta'))+
@@ -164,7 +202,8 @@ function options(s,r){
 }
 export function installSheet(s,id,offline){
   if(id==='global')return ['Gestion des installations',
-    '<p class="muted space">Ces réglages s’appliquent aux dépôts qui utilisent les valeurs globales.</p>'+options(s)]
+    '<p class="muted space">Ces réglages s’appliquent aux dépôts qui utilisent les valeurs globales.</p>'+
+    (s.prefs.install72?.smartInstall?panel(modePicker73(s)):'')+options(s)]
   const r=s.repos.find(r=>r.id===id&&r.active)
   if(!r)return ['Installation',empty('Dépôt hors suivi')]
   if(typeOf(r)==='watch')return ['Surveillance',panel(typeField(r))+action('repoInfo',id,'repo','Fiche du dépôt')]

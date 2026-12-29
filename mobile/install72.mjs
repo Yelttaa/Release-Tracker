@@ -1,7 +1,7 @@
 import {activity,alert,can,id,need,revokePlan} from './domain.mjs'
 import {filesFor,isArchive} from './public/assets.js'
 import {preview} from './public/versions.js'
-import {approvedCopy,assetRoles,defaults,installCandidate,installLabels,installOptions,methods,reasons,selectedAssets,simpleMethods,smartSelection,typeOf,versionBlock,windowsBundle} from './public/install72.js'
+import {approvedCopy,assetRoles,defaults,installCandidate,installLabels,installOptions,limit73,modeLabels73,modeLimit73,methods,reasons,selectedAssets,simpleMethods,smartSelection,typeOf,versionBlock,windowsBundle} from './public/install72.js'
 
 const week=7*86400000
 const data=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
@@ -11,7 +11,13 @@ const source=(s,target)=>s.repos.find(r=>r.id===target&&r.active)
 const ongoing=['pending','game','installing']
 const notifiable=['ready','manual','conflict','changed','error','game','verified','restored','reinstall','partial','ambiguous']
 const counts=['progress','backups','bytes','backupBytes','conflicts','added','replaced','unchanged','preserved']
-const fields=['state','tag','method','approvedMethod','confidence','reason','smartEligible',...counts]
+const proofStates=['verified','unknown','conflict','none']
+const proofFields={
+  mode73:Object.keys(modeLabels73),asset73:proofStates,destination73:proofStates,replacement73:proofStates,deps73:proofStates,
+  compat73:['documented','unknown','conflict'],play73:['unknown','loaded','tested','conflict'],
+  preparation73:['saved','checked','partial','changed']
+}
+const fields=['state','tag','method','approvedMethod','confidence','reason','smartEligible',...counts,...Object.keys(proofFields)]
 
 // Ces indices sont des suggestions. Un texte GitHub ne crée ni autorisation
 // Windows, ni destination, ni règle de copie. Ne jamais analyser des chemins PC.
@@ -132,7 +138,8 @@ function settings(s,target,value){
   const {field,before,next}=value
   need(member(defaults,field)&&Object.hasOwn(value,'before')&&Object.hasOwn(value,'next'))
   if(field==='smartInstall')need(global&&typeof next==='boolean','Active ou désactive le mode intelligent dans les réglages généraux.',403)
-  need(next===null||(field==='method'?member(methods,next):field==='cleanupHours'?
+  if(field==='modeLimit73')need(global&&member(modeLabels73,next),'Choisis un mode dans les réglages généraux.',403)
+  need(next===null||(field==='modeLimit73'?member(modeLabels73,next):field==='method'?member(methods,next):field==='cleanupHours'?
     Number.isSafeInteger(next)&&next>=0&&next<=8760:typeof next==='boolean'))
   if(!global&&next!==null){
     need(typeOf(r)!=='watch','Ce dépôt est en surveillance uniquement.',403)
@@ -155,6 +162,7 @@ function settings(s,target,value){
   if(field==='smartInstall'&&next===false){
     delete s.pending73
     for(const row of s.repos)delete row.smartIssue
+    for(const job of s.jobs)if(job.smart73&&!['done','cancelled'].includes(job.state))job.modeLimit73='manual'
   }
 }
 
@@ -194,7 +202,31 @@ export function retentionPoll(s,b){
   }
   return (s.retention72||[]).filter(c=>eligibleJob(s,c.target)).map(({id,target,value})=>({id,target,value}))
 }
+function restrict73(s){
+  const mode=modeLimit73(s)
+  if(mode==='auto')return
+  for(const p of Object.values(s.pending73||{}))p.modeLimit73=limit73(mode,p.modeLimit73)
+  for(const c of s.commands)if(c.kind==='download'){
+    c.modeLimit73=limit73(mode,c.modeLimit73)
+    if(c.sent)c.autoInstall72=false
+  }
+  for(const j of s.jobs)if(!j.recycled&&j.state!=='cancelled'&&
+      (j.state!=='done'||j.smart73&&s.repos.some(r=>r.downloadedJob===j.id&&r.verifiedTag!==r.downloaded))){
+    j.modeLimit73=limit73(mode,j.modeLimit73)
+    j.autoInstall72=false
+  }
+}
+// Uniquement pour le client Windows authentifié. Garder la limite après le
+// dernier rapport de transfert, avant la copie et pendant les reconnexions.
+export function restrictions73(s){
+  const active=j=>!j.recycled&&j.state!=='cancelled'&&(j.state!=='done'||
+    s.repos.some(r=>r.active&&r.downloadedRelease===j.release&&r.verifiedTag!==r.downloaded))
+  const entries=[...s.commands.filter(c=>c.kind==='download'&&c.sent),...s.jobs.filter(active)]
+    .map(item=>[item.id,limit73(item.modeLimit73,modeLimit73(s))]).filter(([,mode])=>mode!=='auto')
+  return Object.fromEntries(entries)
+}
 export function reconcile(s,now,devices){
+  restrict73(s)
   if(s.pending73)for(const key of Object.keys(s.pending73)){
     const r=source(s,key)
     if(!r||r.repoTypeManual||r.repoTypeConflict||r.browserExtension72||!s.prefs.install72?.smartInstall||
@@ -215,7 +247,8 @@ export function reconcile(s,now,devices){
     if(!trusted(s,r)||!p||p.fingerprint!==c.fingerprint||p.tag!==c.autoTag)return false
     if(!c.smart73)return autoAllowed(s,r,p)
     const policy=installOptions(s,r)
-    if(!policy.smartInstall||currentRelease(r,policy)!==p||!automaticFiles(s,r,p).some(a=>a.asset===c.asset&&a.file===c.file))return false
+    if(!policy.smartInstall||currentRelease(r,policy)!==p||!automaticFiles(s,r,p,limit73(c.modeLimit73,policy.modeLimit73))
+      .some(a=>a.asset===c.asset&&a.file===c.file))return false
     // Un PC éteint n'expire pas la dernière version validée. La révocation,
     // le retrait et tout changement d'asset restent prioritaires.
     if(!c.sent&&c.expires<now+86400000)c.expires=now+week
@@ -280,6 +313,8 @@ export function installationReport(db,{target,value:v,request},now){
   need(v.method==null||member(methods,v.method))
   need(v.approvedMethod==null||simpleMethods.includes(v.approvedMethod))
   if(Object.hasOwn(v,'smartEligible'))need(typeof v.smartEligible==='boolean')
+  for(const [key,allowed] of Object.entries(proofFields))if(Object.hasOwn(v,key))
+    need(v.tag&&allowed.includes(v[key]),'Indicateur d’installation incorrect.')
   if(typeOf(r)!=='mod'||r.browserExtension72||r.repoTypeConflict)need(!v.smartEligible&&v.approvedMethod==null&&!['plugins','scripts','mods','multi'].includes(v.method),
     'Cette destination est réservée aux mods.',403)
   need(v.confidence==null||['low','medium','high'].includes(v.confidence))
@@ -299,7 +334,8 @@ export function installationReport(db,{target,value:v,request},now){
     }
   }
   const next={...v}
-  for(const k of ['approvedMethod','method','confidence','backups','bytes','backupBytes'])if(!Object.hasOwn(next,k)&&current[k]!=null)next[k]=current[k]
+  for(const k of ['approvedMethod','method','confidence','backups','bytes','backupBytes'])if(!Object.hasOwn(next,k)&&current[k]!=null&&
+    (current.tag===next.tag||['backups','bytes','backupBytes'].includes(k)))next[k]=current[k]
   if(typeOf(r)!=='mod'||['changed','manual','reinstall','partial','probable','ambiguous'].includes(v.state)||v.reason==='root'||['script','manual','download'].includes(next.method))
     next.approvedMethod=null
   const previous=r.local
@@ -325,7 +361,7 @@ export function installationReport(db,{target,value:v,request},now){
     const policy=installOptions(s,r)
     const grouped=policy.finalOnly&&v.state==='ready'&&v.tag===r.downloaded&&
       s.jobs.some(j=>j.id===r.downloadedJob&&j.autoInstall72&&
-        (j.smart73?policy.smartInstall&&v.smartEligible===true:policy.autoInstall&&approvedCopy(s,r)))
+        (j.smart73?policy.smartInstall&&limit73(policy.modeLimit73,j.modeLimit73)==='auto'&&v.smartEligible===true:policy.autoInstall&&approvedCopy(s,r)))
     if(notifiable.includes(v.state)&&!grouped&&!r.mute&&policy.notify){
       const release=r.releases.find(p=>p.tag===v.tag&&!p.withdrawn)?.id||null
       alert(s,release,text,now,'installation',undefined,{source:r.id,stage:v.state,reason:v.reason,
@@ -344,10 +380,10 @@ function autoAllowed(s,r,p){
 }
 const currentRelease=(r,prefs)=>r.releases.find(p=>!p.labOnly&&!p.missing&&!p.withdrawn&&p.tag!==r.ignore&&
   (!preview(p)||prefs.allowBeta&&r.followBeta!==false))
-function automaticFiles(s,r,p){
+function automaticFiles(s,r,p,limit=modeLimit73(s)){
   if(versionBlock(r,p))return []
   const files=smartSelection(r,p)
-  return (r.zipOnly??s.prefs.zipOnly)&&files.some(a=>isArchive(a.file))?[]:files
+  return limit!=='manual'&&(r.zipOnly??s.prefs.zipOnly)&&files.some(a=>isArchive(a.file))?[]:files
 }
 export function smartAsset(s,r){
   const prefs=installOptions(s,r)
@@ -368,7 +404,7 @@ function blocked(s,r,p,reason,now){
 // Seul un ajout explicite postérieur à l’activation ou une nouvelle publication
 // ouvre une attente. Aucun rattrapage des imports ou du catalogue antérieur.
 export function newSource73(s,r){
-  if(s.prefs.install72?.smartInstall===true)(s.pending73??={})[r.id]={added:true}
+  if(s.prefs.install72?.smartInstall===true)(s.pending73??={})[r.id]={added:true,modeLimit73:modeLimit73(s)}
 }
 export function resumeSmart(s,r,now,reviewed=false){
   const pending=s.pending73?.[r.id]
@@ -385,27 +421,29 @@ export function resumeSmart(s,r,now,reviewed=false){
   if(typeOf(r)!=='mod'||!trusted(s,r))return
   if(pending.platform&&!reviewed)return
   delete s.pending73[r.id]
-  if(installOptions(s,r).smartInstall)scheduleDownload(s,r,[release],now,reviewed)
+  if(installOptions(s,r).smartInstall)scheduleDownload(s,r,[release],now,reviewed,pending.modeLimit73)
 }
-export function scheduleDownload(s,r,fresh,now,reviewed=false){
+export function scheduleDownload(s,r,fresh,now,reviewed=false,prior){
   if(!r.active||!fresh.length)return
   const prefs=installOptions(s,r)
   const p=currentRelease(r,prefs)
   if(!p||!fresh.includes(p))return
+  const mode=limit73(prior,prefs.modeLimit73,s.commands.find(c=>c.target===p.id&&c.smart73)?.modeLimit73,
+    s.pending73?.[r.id]?.id===p.id?s.pending73[r.id].modeLimit73:undefined)
   if(s.prefs.install72?.smartInstall===true&&typeOf(r)==='unknown'&&!r.repoTypeConflict&&
       !r.repoTypeManual&&!r.browserExtension72&&trusted(s,r)){
-    ;(s.pending73??={})[r.id]={id:p.id,tag:p.tag,fingerprint:p.fingerprint}
+    ;(s.pending73??={})[r.id]={id:p.id,tag:p.tag,fingerprint:p.fingerprint,modeLimit73:mode}
     return
   }
   if(!trusted(s,r)||!prefs.autoDownload&&!prefs.smartInstall)return
   s.commands=s.commands.filter(c=>c.auto72!==r.id||c.sent)
   delete r.smartIssue
-  const smart=prefs.smartInstall&&(!(r.zipOnly??s.prefs.zipOnly)||!filesFor(p).some(a=>isArchive(a.file)))
+  const smart=prefs.smartInstall&&(mode==='manual'||!(r.zipOnly??s.prefs.zipOnly)||!filesFor(p).some(a=>isArchive(a.file)))
   const reason=smart&&versionBlock(r,p)
   if(reason)return blocked(s,r,p,reason,now)
-  const chosen=smart?automaticFiles(s,r,p):selectedAssets(r,p)
+  const chosen=smart?automaticFiles(s,r,p,mode):selectedAssets(r,p)
   if(smart&&!chosen.length&&!reviewed&&!r.repoTypeManual&&windowsBundle(r,p)){
-    ;(s.pending73??={})[r.id]={id:p.id,tag:p.tag,fingerprint:p.fingerprint,platform:true}
+    ;(s.pending73??={})[r.id]={id:p.id,tag:p.tag,fingerprint:p.fingerprint,platform:true,modeLimit73:mode}
     return
   }
   if(smart&&!chosen.length)return blocked(s,r,p,filesFor(p).length?'assets':'unavailable',now)
@@ -420,6 +458,6 @@ export function scheduleDownload(s,r,fresh,now,reviewed=false){
   if(chosen.some(a=>!can(s,'download',p.id,false,a.asset))||
     s.commands.some(c=>c.target===p.id&&c.kind==='download'))return
   for(const a of chosen)s.commands.push({id:id(),kind:'download',target:p.id,asset:a.asset,file:a.file,device:'pc',
-    auto72:r.id,autoTag:p.tag,fingerprint:p.fingerprint,expires:now+week,...(smart?{smart73:true}:{})})
+    auto72:r.id,autoTag:p.tag,fingerprint:p.fingerprint,expires:now+week,...(smart?{smart73:true,modeLimit73:mode}:{})})
   activity(s,'Téléchargement automatique demandé · '+r.name+' '+p.tag,'download',now)
 }
