@@ -181,6 +181,14 @@ def trash(folder):
     return QFile.supportsMoveToTrash() and QFile(str(folder)).moveToTrash()
 
 
+def duration_ms(hours):
+    # Un quart d'heure est représenté exactement en JSON. Les délais historiques
+    # restent des heures entières. Ne jamais arrondir un délai invalide.
+    if type(hours) is float and hours==0.25:return 15*60000
+    if type(hours) is int and 1<=hours<=8760:return hours*3600000
+    return 0
+
+
 def deadline(job,hours=48):
     at=job.get("completedAt")
     if browser_extension(job) or browser_extension(job.get("command",{})):return None
@@ -189,12 +197,18 @@ def deadline(job,hours=48):
     initial=job.get("command",{}).get("downloads73",{})
     if not isinstance(initial,dict):return None
     previous=initial.get("cleanupHours",hours)
-    if type(previous) is not int or not 1<=previous<=8760:return None
-    if type(hours) is not int or not 1<=hours<=8760 or job.get("pinned72"):return None
+    duration=duration_ms(hours)
+    if not duration_ms(previous) or not duration or job.get("pinned72"):return None
     if (job.get("managed731") is True and job.get("tracked73") is True
             and job.get("state")=="done" and job.get("output72") and not job.get("recycled")
             and not job.get("recycling72") and type(at) is int and at>0):
-        return max(at+hours*3600000,job.get("snooze72",0))
+        if hours==0.25:
+            # Les anciens reçus ne datent que la fin de la vérification.
+            # Depuis 7.3.3, zéro protège une sortie qui n'a jamais été ouverte.
+            opened=job.get("openedAt733",at)
+            if type(opened) is not int or opened<=0:return None
+            at=max(at,opened)
+        return max(at+duration,job.get("snooze72",0))
 
 
 def delay(snapshot,row):
@@ -219,8 +233,8 @@ def control(service,op,jid,receipt_id=None,snapshot=None):
             if receipt_id and receipt_id in prior:continue
             fields={"retentionReceipts72":[*prior[-39:],receipt_id]} if receipt_id else {}
             if op=="snooze":
-                fields["snooze72"]=max(now,j.get("snooze72",0),j.get("completedAt",0)+
-                    job_hours(snapshot,j)*3600000)+86400000
+                fields["snooze72"]=max(now,j.get("snooze72",0),
+                    deadline(j,job_hours(snapshot,j)) or 0)+86400000
             else:fields["pinned72"]=op=="pin"
             agent.update(j,**fields)
     service.client.cleanup_at=0

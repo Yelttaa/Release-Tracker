@@ -17,7 +17,9 @@ Une déclaration ne garantit ni la présence ni le fonctionnement du mod en jeu.
 
 ## Conservation
 
-Le délai de nettoyage est désactivable globalement et par dépôt. Une durée de 48 heures se compte à partir de la fin du dernier transfert d’un même dossier. Le PC doit autoriser le nettoyage. Le téléphone peut demander de conserver un dossier ou de prolonger le délai. Aucun ordre du téléphone ne supprime un fichier.
+Le délai de nettoyage est réglable globalement et par dépôt. Pour **15 minutes**, Windows attend une première ouverture du nouveau dossier dans l’Explorateur après vérification du fichier direct ou extraction vérifiée. Si la demande d’ouverture échoue ou reste désactivée, Release Tracker conserve le dossier jusqu’à une ouverture réussie depuis l’application. Réouvrir le dossier ne réinitialise pas le délai.
+
+Les dossiers déjà terminés avant la 7.3.3 ne disposent pas d’heure d’ouverture. Ils utilisent l’heure de fin vérifiée, comme pour le délai de 48 heures. Un délai plus court peut donc rendre d’anciens dossiers admissibles dès le prochain contrôle. Le dernier fichier du dossier détermine son échéance. Le PC doit autoriser le nettoyage. Les dossiers utilisés, protégés ou modifiés restent en place. Le téléphone peut demander la conservation ou un report.
 
 Seuls les nouveaux dossiers temporaires placés sous le répertoire géré du profil sont candidats. Le client vérifie l’identité du dossier, le dépôt actif, le contenu complet et les empreintes des fichiers. Les anciens téléchargements, les emplacements personnalisés, les dossiers épinglés, les autres types de dépôt, les extensions et les arborescences comportant un `manifest.json` sont protégés. Sans validation ou sans Corbeille Windows disponible, le client conserve les fichiers.
 

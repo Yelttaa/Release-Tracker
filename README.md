@@ -15,7 +15,7 @@ Release Tracker suit les publications GitHub toutes les 30 minutes depuis Cloudf
 
 Les formats pris en charge sont ASI, DLL, INI, JSON, XML, Lua, Luau, PAK, TXT, ZIP, RAR et 7Z. Les archives de code source générées par GitHub sont exclues. Une archive volontairement conservée sans extraction ou un format sans lecteur disponible actualise uniquement la version téléchargée. Un transfert échoué ou interrompu ne valide aucune version.
 
-Le nettoyage facultatif après 48 heures utilise uniquement la Corbeille Windows pour les nouvelles sorties temporaires vérifiées. Choisir **Conserver** avant de modifier un dossier ou de l’utiliser durablement. Les dossiers personnalisés, extensions de navigateur, contenus modifiés et sorties des anciens clients restent protégés. Les versions et l’historique sont indépendants des fichiers locaux.
+Le nettoyage facultatif propose **15 minutes**, **48 heures** ou **Conserver**. Windows envoie uniquement les dossiers temporaires vérifiés à la Corbeille. Avec le délai de 15 minutes, le décompte d’un nouveau dossier commence quand Windows accepte son ouverture dans l’Explorateur après vérification. Les dossiers personnalisés, extensions de navigateur et contenus modifiés ou utilisés restent protégés. Les versions déclarées et l’historique sont conservés.
 
 ## Documentation
 

@@ -53,6 +53,51 @@ class Cleanup(unittest.TestCase):
 
     def run_sweep(self):return clean.sweep(self.s,self.snap,self.now)
 
+    def test_quarter_hour_from_open_for_verified_folder(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        job,folder=self.create("test.zip",age=clean.DELAY,archive=True)
+        job["command"]["downloads73"]={"cleanupHours":0.25}
+        job["openedAt733"]=0
+        self.assertIsNone(clean.deadline(job,0.25))
+        self.assertEqual(self.run_sweep(),0)
+        opened=self.now-899999
+        job["openedAt733"]=opened
+        clean.synchronize(self.s,self.snap)
+        self.assertIs(type(job["cleanupAt"]),int)
+        self.assertEqual(job["cleanupAt"],opened+900000)
+        self.assertEqual(self.run_sweep(),0)
+        self.assertTrue(folder.exists())
+        self.now+=1
+        self.assertEqual(self.run_sweep(),1)
+        self.assertTrue(job["recycled"] and job["verified"])
+        self.trash.assert_called_once()
+
+    def test_quarter_hour_legacy_and_invalid_delays(self):
+        job,folder=self.create(age=900000)
+        job["command"]["downloads73"]={"cleanupHours":48}
+        self.assertEqual(clean.deadline(job,0.25),self.now)
+        self.assertEqual(clean.deadline(job,48),job["completedAt"]+clean.DELAY)
+        for value in (0,-1,True,"0.25",0.24,0.26,1.25,8761):
+            self.assertIsNone(clean.deadline(job,value))
+            job["command"]["downloads73"]["cleanupHours"]=value
+            self.assertIsNone(clean.deadline(job,0.25))
+            job["command"]["downloads73"]["cleanupHours"]=48
+        job["openedAt733"]=self.now
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        with patch.object(clean.time,"time",return_value=self.now/1000):
+            clean.control(self.s,"snooze",job["id"],snapshot=self.snap)
+        self.assertEqual(clean.deadline(job,0.25),self.now+900000+86400000)
+        self.assertIs(type(job["snooze72"]),int)
+
+    def test_quarter_hour_keeps_modified_and_in_use_outputs(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        job,folder=self.create(age=900001)
+        with patch.object(clean,"available",return_value=False):
+            self.assertFalse(self.run_sweep())
+        (folder/"personnel.ini").write_text("profil")
+        self.assertFalse(self.run_sweep())
+        self.trash.assert_not_called()
+
     def test_inherit_without_classification_but_never_for_permanent_paths(self):
         self.row["repoType"]="unknown"
         job,folder=self.create()

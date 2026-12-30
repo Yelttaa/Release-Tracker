@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {randomUUID,randomBytes} from 'node:crypto'
 import {hash,initial,mergeFeed,route} from '../connected.mjs'
 import {downloadOptions} from '../public/downloads73.js'
+import {downloadSheet} from '../public/downloads-view.js'
 import {inferType} from '../downloads73.mjs'
 
 const now=Date.now()-40000
@@ -23,6 +24,16 @@ function make(){
   const merge=rows=>mergeFeed(s,r,rows,time)
   return {r,s,db,pc,call,source,merge,mobile,pref,poll,advance(ms){time+=ms}}
 }
+test('Le PC reçoit le changement de délai au prochain relevé',()=>{
+  const t=make()
+  const prev=t.poll().cleanupRevision
+  t.pref('cleanupHours',0.25,null,'global')
+  const updated=t.poll().cleanupRevision
+  assert.ok(prev&&updated&&prev!==updated)
+  assert.equal(t.poll().cleanupRevision,updated)
+  t.pref('cleanupHours',0)
+  assert.notEqual(t.poll().cleanupRevision,updated)
+})
 function ready(t){
   const r=t.r
   t.mobile('download',r.releases[0].asset,r.releases[0].id)
@@ -115,11 +126,41 @@ test('Nettoyage • durée globale, dérogation, retour au réglage global et va
   assert.equal(downloadOptions(t.s,t.r).cleanupHours,0)
   t.pref('cleanupHours',39,0)
   assert.equal(t.pc('desktop').repos[0].downloads73.cleanupHours,39)
-  for(const n of [true,'5',1.25,8761,-1])assert.throws(()=>t.pref('cleanupHours',n,39))
+  for(const n of [true,'5','0.25',0.249,0.251,0.5,1.25,8761,-1])assert.throws(()=>t.pref('cleanupHours',n,39))
   t.pref('cleanupHours',null,39)
   assert.equal(downloadOptions(t.s,t.r).cleanupHours,168)
   t.mobile('download',t.r.releases[0].asset,t.r.releases[0].id)
   assert.equal(t.poll().command.downloads73.cleanupHours,168)
+})
+test('Nettoyage à 15 min • choix unique, héritage, exception et transmission au PC',()=>{
+  const t=make(),field='cleanupHours',id=t.r.id
+  t.pref(field,48,null,'global')
+  t.pc('desktop-action',{kind:'download-pref',target:'global',value:{field,before:48,next:0.25}})
+  const html=target=>downloadSheet(t.call('state',{}),target)[1]
+  const shortChoice=target=>{
+    const markup=html(target)
+    assert.equal(markup.match(/value="0\.25"/g)?.length,1)
+    assert.match(markup,/value="0\.25" selected>Après 15 min</)
+    assert.doesNotMatch(markup,/0\.25 h/)
+  }
+  shortChoice('global')
+  assert.match(html(id),/value="" selected>Global · après 15 min</)
+  assert.equal(t.pc('desktop').prefs.downloads73.cleanupHours,0.25)
+  t.pref(field,0)
+  assert.equal(downloadOptions(t.s,t.r).cleanupHours,0)
+  t.pref(field,0.25,0)
+  shortChoice(id)
+  t.pref(field,null,0.25)
+  t.mobile('download',t.r.releases[0].asset,t.r.releases[0].id)
+  assert.equal(t.poll().command.downloads73.cleanupHours,0.25)
+})
+test('Nettoyage à 15 min • aucune dérogation pour une extension protégée',()=>{
+  const t=make()
+  t.pref('cleanupHours',0.25,null,'global')
+  t.mobile('change',{field:'repoType',before:'mod',next:'extension'})
+  assert.throws(()=>t.pref('cleanupHours',0.25))
+  assert.equal(downloadOptions(t.s,t.r).cleanupHours,0)
+  assert.doesNotMatch(downloadSheet(t.s,t.r.id)[1],/data-option="cleanupHours"/)
 })
 test('Rôles • complément, principal et variantes, changement de noms et ambiguïté',()=>{
   const t=make()

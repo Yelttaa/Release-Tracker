@@ -55,6 +55,8 @@ export function selectedAssets(r,p){
   return ['required','primary'].flatMap(role=>roles.filter(a=>a.role===role))
 }
 
+// Le protocole exprime les délais en heures. Seul le quart d’heure est fractionnaire.
+export const quarterHour=15/60
 export const defaults={
   autoDownload:false,allowBeta:false,openFolder:true,deleteZip:true,keepOld:true,cleanupHours:0
 }

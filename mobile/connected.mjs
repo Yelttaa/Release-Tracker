@@ -694,6 +694,9 @@ export function route(db,{path,body:b,session,auth},env,now){
       }
       const keep=retentionPoll(s,b)
       if(keep.length)reply.retention72=keep
+      // Signaler au PC un changement de délai sans attendre la revue périodique.
+      reply.cleanupRevision=hash(JSON.stringify([s.prefs.downloads73?.cleanupHours,
+        s.repos.map(r=>[r.id,r.active,r.approved,r.repoType,r.browserExtension72,r.repoTypeConflict,r.downloadOnly,r.downloads73?.cleanupHours])]))
     }
     // Seule l'API du PC expose les identifiants de confiance, sans cookie ni jeton.
     if(b.trust71)reply.reconcile=hash(JSON.stringify([s.repos.map(r=>[r.id,r.active,r.star]),db.devices.map(d=>d.id)]))

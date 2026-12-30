@@ -183,6 +183,7 @@ class Agent:
         self.jobs, self.ack, self.sync_at = {}, None, 0
         self.translations = {}
         self.dirty = set()
+        self.cleanup_revision=None
         # L'ordre d'insertion est celui des demandes acceptées, même après redémarrage.
         self.recheck = {}
         for key, raw in self.db.execute("SELECT id,job FROM operations WHERE job IS NOT NULL ORDER BY rowid"):
@@ -316,6 +317,16 @@ class Agent:
     def show_completed(self, job):
         # Le dossier de sortie est construit sur ce PC, jamais reçu du téléphone.
         os.startfile(self.checked_destination(job))
+        self.opened(job)
+
+    def opened(self,job):
+        # Le succès du téléchargement est déjà durable. Un échec de l'Explorateur
+        # laisse la durée courte suspendue. Une réouverture ne la prolonge pas.
+        with self.lock:
+            if job.get("openedAt733")!=0 or not job.get("output72") or job.get("recycled"):return
+            self.update(job,openedAt733=max(job["completedAt"],int(time.time()*1000)))
+            if getattr(self,"cleanup_refresh",None):self.cleanup_refresh.set()
+            if getattr(self,"transfer_wake",None):self.transfer_wake.set()
 
     def update(self, job, **fields):
         with self.lock:
@@ -358,7 +369,7 @@ class Agent:
             require(not any(j["command"]["release"] == c["release"] and j["command"]["asset"]==c["asset"] and j["state"] != "cancelled"
                             and not (c.get("repeat") is True and j["state"]=="done")
                             for j in self.jobs.values()))
-            job = dict(id=ident, command=c, tracked73=True, state="queued", bytes=0, seq=1, speed=0)
+            job = dict(id=ident, command=c, tracked73=True, state="queued", bytes=0, seq=1, speed=0,openedAt733=0)
             location=self.settings.get("selected71",{}).get(c["repo"])
             if location:job["location71"]=location
             # Reçu local, jamais déduit de l'âge d'un dossier ou d'une ancienne
@@ -386,6 +397,7 @@ class Agent:
             os.startfile(destination)
             with self.db:
                 self.db.execute("UPDATE operations SET accepted=1 WHERE id=?", (ident,))
+            if op=="folder":self.opened(j)
             return True
         if op == "retry":
             require(j["state"] == "error" and (not self.folder(j).exists() or
@@ -689,7 +701,7 @@ class Agent:
         if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.2 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.3 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
@@ -729,6 +741,10 @@ class Agent:
         if self.ack:
             fields.update(ack=self.ack[0], accepted=self.ack[1])
         result = self.api.send(op="poll", reports=reports, **fields)
+        revision=result.get("cleanupRevision")
+        if revision is not None and revision!=self.cleanup_revision:
+            self.cleanup_revision=revision
+            if getattr(self,"cleanup_refresh",None):self.cleanup_refresh.set()
         with self.lock:
             self.retention_ack=getattr(self,"retention_ack",set())-set(fields.get("retentionAck",()))
             self.retention_requests=result.get("retention72",[])

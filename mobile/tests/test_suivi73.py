@@ -111,6 +111,30 @@ class Suivi73(unittest.TestCase):
         self.send.assert_called_once_with(*(self.ui.action("download-pref","demo",
             dict(field=k,before=None,next=v)) for k,v in values.values()))
 
+    def test_cleanup_quarter_hour_global_and_override(self):
+        label="Nettoyage des dossiers temporaires"
+        for repo,source,target,previous in [(None,self.data["prefs"],"global",48),
+                                            (self.repo,self.repo,"demo",39)]:
+            with self.subTest(target=target):
+                source["downloads73"]={"cleanupHours":previous}
+                self.win.download_preferences(repo)
+                field=self.fields()[label]
+                self.assertEqual(field.currentText(),f"Après {previous} h")
+                field.setCurrentText("Après 15 min")
+                self.assertEqual(field.currentData(),0.25)
+                self.click("Enregistrer")
+                self.send.assert_called_once_with(self.ui.action("download-pref",target,
+                    dict(field="cleanupHours",before=previous,next=0.25)))
+                self.send.reset_mock()
+                source["downloads73"]["cleanupHours"]=0.25
+                self.win.download_preferences(repo)
+                field=self.fields()[label]
+                self.assertEqual(field.currentText(),"Après 15 min")
+                self.assertEqual([field.itemData(i) for i in range(field.count())],
+                                 ([None] if repo else [])+[0,0.25,48])
+                self.click("Enregistrer")
+                self.send.assert_not_called()
+
     def test_watch_and_extension_are_protected(self):
         self.win.download_preferences(self.repo)
         fields=self.fields()

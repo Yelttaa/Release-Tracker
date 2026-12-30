@@ -1,7 +1,7 @@
 import {activity,can,id,need,cancelAutomatic,sequence,requestedFile,unavailable,migratePending,locked} from './domain.mjs'
 import {filesFor} from './public/assets.js'
 import {preview} from './public/versions.js'
-import {assetRoles,defaults,downloadOptions,selectedAssets,typeOf,cleanupAllowed} from './public/downloads73.js'
+import {assetRoles,defaults,downloadOptions,selectedAssets,typeOf,cleanupAllowed,quarterHour} from './public/downloads73.js'
 
 const week=7*86400000
 const data=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
@@ -10,7 +10,7 @@ const trusted=(s,r)=>r?.active&&(s.live?r.approved===true:r.approved!==false)
 const source=(s,target)=>s.repos.find(r=>r.id===target&&r.active)
 
 const validOption=(field,value)=>member(defaults,field)&&(field==='cleanupHours'?
-  Number.isSafeInteger(value)&&value>=0&&value<=8760:typeof value==='boolean')
+  value===quarterHour||(Number.isSafeInteger(value)&&value>=0&&value<=8760):typeof value==='boolean')
 
 // Migration locale au profil du relais. Ne jamais convertir une autorisation
 // de copie en consentement au téléchargement ou au nettoyage.

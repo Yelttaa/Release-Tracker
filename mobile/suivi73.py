@@ -211,8 +211,8 @@ class Suivi:
             ("deleteZip","Supprimer l’archive après extraction",not prefs.get("keepZip")),
             ("keepOld","Garder les anciennes versions sur place",True)):
             add(key,label,inherit+[("Oui",True),("Non",False)],raw.get(key,None if r else default),raw.get(key))
-        cleanup=[("Conserver",0),("Après 48 h",48)]
-        if raw.get("cleanupHours") and raw["cleanupHours"]!=48:
+        cleanup=[("Conserver",0),("Après 15 min",0.25),("Après 48 h",48)]
+        if raw.get("cleanupHours") and raw["cleanupHours"] not in (0.25,48):
             cleanup.append(("Après "+str(raw["cleanupHours"])+" h",raw["cleanupHours"]))
         clean=add("cleanupHours","Nettoyage des dossiers temporaires",inherit+cleanup,
                   raw.get("cleanupHours",None if r else 0),raw.get("cleanupHours"))

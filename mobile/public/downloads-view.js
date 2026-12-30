@@ -1,4 +1,4 @@
-import {typeOf,repoTypes,assetRoles,resolvedRoles,downloadOptions,cleanupAllowed} from './downloads73.js'
+import {typeOf,repoTypes,assetRoles,resolvedRoles,downloadOptions,cleanupAllowed,quarterHour} from './downloads73.js'
 import {filesFor} from './assets.js'
 import {escape as e,group,panel,btn,empty} from './ui.js'
 import {icon} from './art.js'
@@ -27,7 +27,7 @@ export function assetEditor(r,p){
     (r.assetPolicy?btn('clearRoles',icon('cross')+'Oublier les rôles','row red','',r.id):'')+'</form>'
 }
 
-const delayLabel=n=>n?'Après '+n+' h':'Jamais'
+const delayLabel=n=>n===quarterHour?'Après 15 min':n?'Après '+n+' h':'Jamais'
 const boolLabel=enabled=>enabled?'Oui':'Non'
 const hint=text=>'<p class="muted hint">'+text+'</p>'
 
@@ -39,7 +39,7 @@ export function downloadSheet(s,key){
     const value=r?r.downloads73?.[field]:global[field]
     const cleanup=field==='cleanupHours'
     const name=cleanup?delayLabel:boolLabel
-    const values=cleanup?[0,48]:[false,true]
+    const values=cleanup?[0,quarterHour,48]:[false,true]
     // Une ancienne durée personnalisée reste lisible et modifiable.
     if(cleanup&&value!=null&&!values.includes(value))values.push(value)
     const choices=values.map(n=>[String(n),name(n)])

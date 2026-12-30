@@ -57,6 +57,7 @@ class Client:
         self.idle=True
         self.previous={}
         self.recheck=threading.Event()
+        agent.cleanup_refresh=self.recheck
         self.recheck.set()
         self.review_lock=threading.Lock()
         self.cleanup_at=0
@@ -192,6 +193,8 @@ def work(agent,stop,wake,client):
             rt.online.clear()
             pause=delay
             delay=min(60,delay*2)
+        remaining=getattr(client,"cleanup_at",0)-time.time()*1000
+        if remaining>0:pause=min(pause,remaining/1000)
         wake.wait(pause)
         wake.clear()
 
