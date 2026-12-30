@@ -1,5 +1,6 @@
 // Observation temporaire. Jamais de données de la V6 ni de clé de l'appareil dans l'état mobile.
 import {need} from './domain.mjs'
+import {MAX_ACTIVE} from './public/versions.js'
 
 const hour=3600000
 const name=r=>(r.owner+'/'+r.slug).toLowerCase()
@@ -48,7 +49,7 @@ export function comparison(db,b,now,add){
     return {closed:true}
   }
   need(b.op==='adopt'&&(!w||w.closed),'Comparaison déjà enregistrée',409)
-  need(Array.isArray(b.sources)&&b.sources.length>0&&b.sources.length<=20)
+  need(Array.isArray(b.sources)&&b.sources.length>0&&b.sources.length<=MAX_ACTIVE)
   const unique=new Set()
   for(const x of b.sources){
     need(typeof x?.repo==='string'&&x.repo===x.repo.toLowerCase()&&typeof x.star==='boolean')

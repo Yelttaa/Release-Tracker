@@ -6,6 +6,7 @@ import {registerHooks} from 'node:module'
 import {createECDH,randomUUID,randomBytes} from 'node:crypto'
 import {generateVAPIDKeys} from 'web-push'
 import {alert} from '../domain.mjs'
+import {MAX_ACTIVE} from '../public/versions.js'
 import {initial,recordRelease,collect} from '../connected.mjs'
 import {migrateQueue,openNotes,meter,queueTranslation,readNotes,runTranslation,storeNotes,takeTranslation,
   translationAction,translationView} from '../notes71.mjs'
@@ -543,9 +544,10 @@ test('Aucune inférence après retrait, désactivation ou perte du document',t=>
 
 test('Protection contre la saturation du rattrapage sans éviction d’une tâche active',t=>{
   const l=lab(t),r=l.repo(),latest=l.publish(r),old=l.publish(r)
-  l.db.translationQueue=Array.from({length:2200},(_,i)=>({id:'arch-'+i,detail:'original',due:start}))
+  const capacity=MAX_ACTIVE*100+200
+  l.db.translationQueue=Array.from({length:capacity},(_,i)=>({id:'arch-'+i,detail:'original',due:start}))
   l.enqueue(old)
-  assert.equal(l.queue().length,2200)
+  assert.equal(l.queue().length,capacity)
   l.enqueue(latest,true)
   l.enqueue(latest,true)
   assert.equal(l.queue().filter(x=>x.id===latest.id).length,1)

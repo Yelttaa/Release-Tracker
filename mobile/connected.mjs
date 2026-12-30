@@ -1,7 +1,8 @@
 import {allowedName,filesFor,isArchive,format} from './public/assets.js'
 import {presentation} from './notifications71.mjs'
 import {downloaded,desktop,seed} from './desktop.mjs'
-import {preview} from './public/versions.js'
+import {preview,MAX_ACTIVE,MAX_TOTAL,limitMessage,invalidAddress} from './public/versions.js'
+import {checkCapacity} from './domain.mjs'
 import {migrateDownloads,downloadAction,reconcile,scheduleDownload,refreshProject,retention,retentionPoll} from './downloads73.mjs'
 import {downloadOptions} from './public/downloads73.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
@@ -98,16 +99,20 @@ export function collect(db,now){
     &&s.notices.some(n=>(x.notice?n.id===x.notice:n.release===x.release)&&!n.deferred)).slice(-1536).sort((a,b)=>Number(!!b.high)-Number(!!a.high)||a.due-b.due)
 }
 function addSource(s,repo){
-  need(namePattern.test(repo)&&s.repos.length<80&&s.repos.filter(r=>r.active).length<20,'Source invalide')
+  need(namePattern.test(repo),invalidAddress,422)
+  checkCapacity(s)
   const [owner,slug]=repo.split('/')
   const r={owner,slug,art:'mountain',name:slug,id:id(),active:true,star:false,local:null,tag:null,releases:[],repoType:'unknown',repoTypeManual:false}
+  r.fetchStatus='pending'
   s.repos.push(r)
   return r
 }
 // La liste du PC initialise le profil. Ensuite les modifications mobiles font autorité.
 // Les anciennes pulsations Windows n’écrasent jamais une déclaration de version.
 function syncSources(s,items,now,suspended){
-  need(Array.isArray(items)&&items.length<=20)
+  need(Array.isArray(items)&&items.length<=MAX_TOTAL)
+  // Les autorisations Windows peuvent inclure des sources retirées du suivi.
+  need(items.filter(i=>!s.repos.some(r=>!r.active&&key(r)===i?.repo?.toLowerCase?.())).length<=MAX_ACTIVE,limitMessage,422)
   for(const r of s.repos)if(!suspended.has(r.id))r.approved=false
   for(const item of items){
     need(plain(item)&&typeof item.repo==='string'&&namePattern.test(item.repo))
@@ -126,6 +131,7 @@ function syncSources(s,items,now,suspended){
         typeof x.body==='string'&&x.body.length<=5000&&Array.isArray(x.assets)&&x.assets.length<=100&&
         x.assets.every(a=>plain(a)&&typeof a.name==='string'&&Number.isSafeInteger(a.id))))
       mergeFeed(s,r,entries,now)
+      if(r.releases.length)r.fetchStatus='ok'
       if(r.releases.length&&!s.last)s.monitor='Import initial du PC'
     }
     if(Array.isArray(item.translations))for(const t of item.translations.slice(0,100)){
@@ -138,12 +144,12 @@ function syncSources(s,items,now,suspended){
     }
   }
 }
-export function recordRelease(s,r,data,now,silent=!r.releases.length){
+export function recordRelease(s,r,data,now,silent=!r.releases.length,index,backfill=false){
   if(!data||data.draft)return
   const tag=data.tag_name
   if(typeof tag!=='string'||!slug.test(tag)||tag==='..'||tag==='.'||!Number.isSafeInteger(data.id))return
   const rid='gh-'+data.id
-  const prior=find(s,rid,false)
+  const prior=index?index.get(rid):find(s,rid,false)
   if(prior&&prior.r!==r)return
   const at=Date.parse(data.published_at)
   if(!Number.isFinite(at)||at>now+300000)return
@@ -167,6 +173,7 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
   }
   if(ambiguousAssets)p.ambiguousAssets=true
   p.fingerprint=hash(JSON.stringify((data.assets||[]).map(a=>[a.id,a.name,a.size,a.digest||null]).sort()))
+  if(r.fetchStatus==='pending')r.fetchStatus='ok'
   if(prior){
     const old=prior.p
     const changed=old.fingerprint&&old.fingerprint!==p.fingerprint
@@ -187,7 +194,7 @@ export function recordRelease(s,r,data,now,silent=!r.releases.length){
       delete old.translated
       delete old.summaryRevision
     }
-    if(message&&r.scanned&&r.ignore!==tag&&(!preview(p)||r.followBeta!==false)){
+    if(message&&r.scanned&&!backfill&&r.ignore!==tag&&(!preview(p)||r.followBeta!==false)){
       old.read=false
       activity(s,message+' · '+r.name+' '+p.tag,'box',now)
       alert(s,rid,message+' · '+r.name,now)
@@ -216,7 +223,7 @@ export function health(s,r,success,now){
     if(!r.mute)alert(s,null,label+' · '+r.name,now,'health',undefined,{source:r.id,availability:success?'up':'down'})
   }
 }
-export function mergeFeed(s,r,items,now,db){
+export function mergeFeed(s,r,items,now,db,backfill=false){
   // L'absence sur une page pleine ne prouve jamais un retrait.
   if(items==null){
     if(!r.completeFeed)return
@@ -234,6 +241,7 @@ export function mergeFeed(s,r,items,now,db){
     p.missing=(p.missing||0)+1
     if(p.missing===3){
       p.withdrawn=true
+      if(backfill)continue
       p.read=false
       activity(s,'Publication retirée · '+r.name+' '+p.tag,'warning',now)
       alert(s,p.id,'Publication retirée · '+r.name,now,'withdrawn')
@@ -243,12 +251,15 @@ export function mergeFeed(s,r,items,now,db){
   // Le passage à une fenêtre plus large complète l'historique sans alerter sur les anciennes versions.
   const baseline=r.releases[0]?.at||0
   const seen=new Set(),fresh=[]
+  // Plusieurs milliers de publications possibles. Une seule recherche globale par flux.
+  const index=new Map()
+  if(items.length)for(const repo of s.repos)for(const p of repo.releases)index.set(p.id,{r:repo,p})
   for(const entry of items.slice(0,100).reverse()){
     if(!entry||seen.has(entry.id))continue
     seen.add(entry.id)
     const at=Date.parse(entry.published_at)
-    const silent=at<baseline||(r.since?at<r.since:first)
-    const publication=recordRelease(s,r,entry,now,silent)
+    const silent=backfill||at<baseline||(r.since?at<r.since:first)
+    const publication=recordRelease(s,r,entry,now,silent,index,backfill)
     if(db&&publication&&!silent)observe(db,r,publication,now)
     if(publication&&!silent){publication.detected=now;fresh.push(publication)}
   }
@@ -265,35 +276,51 @@ export function mergeFeed(s,r,items,now,db){
     scheduleDownload(s,r,fresh,now)
   }
 }
+// Une seule porte de sortie pour les requêtes authentifiées. Ni une URL issue
+// des en-têtes Link/Location ni un autre domaine ne reçoivent le jeton.
+export async function githubRead(path,send,cache,credential,etag){
+  need(/^\/(?:repos|users)\//.test(path))
+  if(credential)need(typeof credential==='string'&&/^[a-zA-Z0-9_]{20,255}$/.test(credential),'Accès de lecture invalide',403)
+  const res=await send('https://api.github.com'+path,{
+    headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
+      ...(etag?{'If-None-Match':etag}:{}),
+      ...(credential?{Authorization:'Bearer '+credential}:{})},
+    redirect:'manual',signal:AbortSignal.timeout(9000)})
+  if(credential&&(res.ok||res.status===304)){
+    cache.expires=expiryDate(res.headers.get('github-authentication-token-expiration'))||cache.expires
+  }
+  const now=Date.now(),exhausted=res.headers.get('x-ratelimit-remaining')==='0'
+  const limit=Number(res.headers.get('x-ratelimit-reset'))*1000
+  const retry=res.headers.get('retry-after')
+  const delay=retry&&(/^\d+$/.test(retry)?now+Number(retry)*1000:Date.parse(retry))
+  if(delay>now&&Number.isSafeInteger(delay))cache.retryAfter=delay
+  if(exhausted||res.status===429||res.status===403&&cache.retryAfter){
+    cache.wait=Math.max(now+60000,exhausted&&Number.isSafeInteger(limit)?limit:0,cache.retryAfter||0)
+  }
+  if(res.status===304&&etag)return res
+  if(!res.ok){
+    // GitHub signale aussi des limites secondaires par 403 sans Retry-After.
+    // Ne jamais renvoyer le corps d'erreur ni le journaliser.
+    if(res.status===403&&!cache.wait){
+      const error=await res.json().catch(()=>null)
+      if(/rate limit|abuse detection/i.test(error?.message||''))cache.wait=now+60000
+    }else await res.body?.cancel()
+    throw new Problem('Source indisponible',res.status)
+  }
+  return res
+}
 export async function scanSource(repo,send=fetch,cache={},credential){
   need(namePattern.test(repo))
-  // Secret optionnel propre à la recette. Aucune reprise d’un jeton du PC ou d’une variable CI.
-  if(credential)need(typeof credential==='string'&&/^[a-zA-Z0-9_]{20,255}$/.test(credential),'Accès de lecture invalide',403)
-  const base='https://api.github.com/repos/'+repo+'/releases'
+  const base='/repos/'+repo+'/releases'
   const found=new Map()
   let etag,complete=false
   for(let page=1;page<=4;page++){
     if(page>1&&cache.more)need(cache.more(),'Pagination différée',503)
-    const res=await send(base+'?per_page=100'+(page===1?'':'&page='+page),{
-      headers:{Accept:'application/vnd.github+json','User-Agent':'Release-Tracker-Mobile',
-        ...(page===1&&cache.tag?{'If-None-Match':cache.tag}:{}),
-        ...(credential?{Authorization:'Bearer '+credential}:{})},
-      redirect:'manual',signal:AbortSignal.timeout(9000)})
-    if(credential&&(res.ok||res.status===304)){
-      cache.expires=expiryDate(res.headers.get('github-authentication-token-expiration'))||cache.expires
-    }
-    if(res.status===304&&cache.tag&&page===1)return null
-    if(!res.ok){
-      const limit=Number(res.headers.get('x-ratelimit-reset'))*1000
-      const delay=Number(res.headers.get('retry-after'))*1000
-      if([403,429].includes(res.status)&&(res.headers.get('x-ratelimit-remaining')==='0'||delay>0||res.status===429)){
-        if(delay>0)cache.retryAfter=Date.now()+delay
-        cache.wait=Math.max(Date.now()+60000,limit||0,Date.now()+(delay||0))
-      }
-      throw new Problem('Source indisponible',res.status)
-    }
+    const res=await githubRead(base+'?per_page=100'+(page===1?'':'&page='+page),
+      send,cache,credential,page===1&&cache.tag)
+    if(res.status===304)return null
     const list=await res.json()
-    need(Array.isArray(list)&&list.length<=100)
+    need(Array.isArray(list)&&list.length<=100,'Flux incomplet',502)
     for(const entry of list){
       need(Number.isSafeInteger(entry?.id)&&entry.id>0,'Flux incomplet',502)
       if(!entry.draft&&!found.has(entry.id))found.set(entry.id,entry)
@@ -312,7 +339,9 @@ export async function scanSource(repo,send=fetch,cache={},credential){
   return rows
 }
 export function avatarId(s,r,data){
-  if(data?.author?.id&&data.author.login?.toLowerCase()===r.owner.toLowerCase())r.avatar=data.author.id
+  const author=data?.author
+  if(Number.isSafeInteger(author?.id)&&author.id>0&&typeof author.login==='string'&&
+    author.login.toLowerCase()===r.owner.toLowerCase())r.avatar=author.id
 }
 function requestCheck(db,now){
   need(!(db.throttled>now),'Quota GitHub atteint · Reprise au prochain contrôle autorisé',429)
@@ -409,7 +438,7 @@ function exchange(db,b,now){
   if(discovery)need(b.trust71===true&&b.downloads73===true&&Array.isArray(b.sources)&&
     !b.ack&&!b.reports?.length&&!b.retentionAck?.length)
   if(b.pendingTrust73!==undefined)need(b.trust71===true&&b.downloads73===true&&
-    Array.isArray(b.pendingTrust73)&&b.pendingTrust73.length<=20&&
+    Array.isArray(b.pendingTrust73)&&b.pendingTrust73.length<=MAX_ACTIVE&&
     b.pendingTrust73.every(name=>typeof name==='string'&&namePattern.test(name)))
   // Au démarrage, l’agent reconstruit les autorisations temporaires depuis
   // l’identité GitHub publique. Ne pas perdre les demandes arrivées hors ligne.
@@ -626,7 +655,6 @@ export function route(db,{path,body:b,session,auth},env,now){
       if(b.kind==='retention')return {message:retention(s,b.target,b.value,'pc',now)}
       if(b.kind==='check')return requestCheck(db,now)
       need(['change','add','download','again','folder','pause','resume','cancel','retry','withdraw','withdrawAll','readAll','remind','ignore'].includes(b.kind))
-      if(b.kind==='add')need(s.repos.filter(r=>r.active).length<20)
       const message=act(s,b,'pc',now)
       if(b.kind==='add'){
         s.repos[0].approved=false
@@ -808,7 +836,6 @@ export function route(db,{path,body:b,session,auth},env,now){
     case 'check':
       return requestCheck(db,now)
     case 'add':{
-      need(s.repos.filter(r=>r.active).length<20,'Limite de 20 dépôts actifs')
       const message=act(s,b,dev.id,now)
       s.repos[0].approved=false
       ;(db.provenance??={})[s.repos[0].id]=dev.id

@@ -25,7 +25,7 @@ test('Distribution • le site public et le Worker excluent les outils, tests et
     .map(path=>path.replace(/^([.][.]\/)+/,''))
   assert.deepEqual(sources.sort(),[
     'connected.mjs','desktop.mjs','domain.mjs','french71.mjs','history71.mjs','downloads73.mjs','public/downloads73.js','notes71.mjs',
-    'notifications71.mjs','parallel.mjs','public/assets.js','public/versions.js','summary72.mjs','token-watch.mjs','worker.mjs'
+    'notifications71.mjs','parallel.mjs','public/assets.js','public/versions.js','scan735.mjs','summary72.mjs','token-watch.mjs','worker.mjs'
   ].sort())
   const sample=JSON.parse(readFileSync('demos/sample.json','utf8'))
   assert.ok(!readFileSync('.local/build/worker.js','utf8').includes(sample.id))
@@ -51,6 +51,99 @@ async function isolatedWorker(t,network,bindings={},fixture=''){
   const pc=fields=>call('pc',sign(fields),'',{authorization:'Bearer '+token})
   return {mf,origin,call,sign,pc}
 }
+
+test('Ajout authentifié PC et iPhone, contrôle GitHub immédiat, aucune persistance sur erreur et avatar 304',async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      const h=new Headers(options.headers)
+      if(options.redirect!=='manual')throw Error('Redirection')
+      if(url.startsWith('https://avatars.githubusercontent.com/u/33?')){
+        if(h.has('authorization'))throw Error('Identifiant hors API')
+        if(h.get('if-none-match')==='"img"')return new Response(null,{status:304})
+        return new Response(new Uint8Array([0x89,0x50]),{headers:{'content-type':'image/png; fixture=yes',etag:'"img"'}})
+      }
+      if(url==='https://api.github.com/users/demo')return Response.json({login:'demo',id:33})
+      if(url.includes('/essai/tags?'))return Response.json([{name:'v0.9'}])
+      if(url.includes('/essai/releases?'))return Response.json([])
+      if(url.includes('/nuage/releases?'))return Response.json([{id:88,tag_name:'v2',body:'Note',
+        prerelease:true,published_at:new Date(Date.now()-100000).toISOString(),assets:[]}])
+      if(url.includes('/limite/'))return new Response(null,{status:429,headers:{'retry-after':'60'}})
+      return new Response(null,{status:404})
+    }
+  `
+  const {pc,call,sign}=await isolatedWorker(t,network)
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const mobile=name=>call('action',sign({kind:'add',value:'https://github.com/demo/'+name}),cookie)
+  const desktop=name=>pc({op:'desktop-action',kind:'add',value:'https://github.com/demo/'+name})
+  const state=async()=>await (await call('state',null,cookie)).json()
+  assert.equal((await call('action',sign({kind:'add',value:'https://github.com/demo/limite'}))).status,401)
+  const missing=await mobile('absent')
+  assert.equal(missing.status,404)
+  assert.match((await missing.json()).error,/introuvable ou privé/)
+  assert.equal((await state()).repos.length,0)
+  assert.equal((await desktop('essai')).status,200)
+  assert.equal((await state()).repos[0].fetchStatus,'tags')
+  assert.equal((await mobile('nuage')).status,200)
+  const result=await state()
+  assert.equal(result.repos.length,2)
+  assert.equal(result.repos[0].tag,'v2')
+  assert.equal(result.repos[0].releases[0].beta,true)
+  assert.equal(result.notices.length,0)
+  assert.equal(result.repos[0].avatar,33)
+  assert.equal((await call('avatar/33')).status,401)
+  assert.equal((await call('avatar/34',null,cookie)).status,404)
+  const image=await call('avatar/33',null,cookie)
+  assert.equal(image.status,200)
+  assert.equal(image.headers.get('content-type'),'image/png')
+  assert.equal(image.headers.get('etag'),'"img"')
+  assert.equal((await call('avatar/33',null,cookie,{'if-none-match':'"img"'})).status,304)
+  assert.equal((await mobile('essai')).status,409)
+  assert.equal((await desktop('limite')).status,429)
+  assert.equal((await mobile('autre')).status,429)
+  assert.equal((await state()).repos.length,2)
+})
+
+test('Relais SQLite • cent sources GitHub, reprise par alarmes et 100 ETag au créneau suivant',async t=>{
+  const network=`
+    const fetch=async (url,options)=>{
+      const m=/sample(\\d+)\\/releases/.exec(url)
+      if(!m)return new Response(null,{status:404})
+      if(new Headers(options.headers).get('if-none-match')==='"v1"')return new Response(null,{status:304})
+      const n=Number(m[1])
+      return Response.json([{id:n,tag_name:'v'+n,published_at:new Date(Date.now()-86400000).toISOString(),
+        author:{id:123,login:'demo'},body:'Informations',assets:[]}],{headers:{etag:'"v1"'}})
+    }
+  `
+  const {mf,pc,call}=await isolatedWorker(t,network)
+  const sources=Array.from({length:100},(_,i)=>({repo:'demo/sample'+(i+1)}))
+  assert.equal((await pc({op:'poll',sources})).status,200)
+  const worker=await mf.getWorker('relay')
+  const start=Math.floor(Date.now()/1800000)*1800000
+  for(let i=0;i<2;i++){
+    const at=start+i*1800000
+    const run=await worker.scheduled({scheduledTime:new Date(at),cron:'*/30 * * * *'})
+    assert.equal(run.outcome,'ok')
+    let status
+    for(let n=0;n<100;n++){
+      status=await (await pc({op:'status'})).json()
+      if(status.checks?.[0]?.at===at)break
+      await new Promise(resolve=>setTimeout(resolve,100))
+    }
+    assert.equal(status.checks[0].at,at)
+    assert.equal(status.checks[0].result,'ok')
+    assert.equal(status.scanUsage.requests,100)
+    assert.equal(status.scanUsage.peak,20)
+    assert.equal(status.scanUsage.batches,5)
+    assert.equal(status.scanUsage.unchanged,i*100)
+  }
+  const {pin}=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
+  const state=await (await call('state',null,cookie)).json()
+  assert.equal(state.repos.length,100)
+  assert.ok(state.repos.every(r=>r.fetchStatus==='ok'&&r.releases.length===1&&r.avatar===123))
+  assert.equal(state.notices.length,0)
+})
 
 test('Worker SQLite local • retrait des ordres et synchronisation de la déclaration après téléchargement',async t=>{
   const {call,sign,pc}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});')
@@ -351,7 +444,8 @@ test('Worker SQLite local • fermeture par défaut et appairage concurrent à u
     await page.goto('about:blank')
     await page.goto(origin+'/#p/gh-701')
     assert.equal(new URL(page.url()).hash,'#p/gh-701')
-    await page.getByText('Connexion indisponible.',{exact:false}).waitFor()
+    // Seul le relais est interrompu. Le navigateur indique encore être en ligne.
+    await page.getByText('Connexion au relais interrompue.',{exact:false}).waitFor()
     disconnected=false
     await page.evaluate(()=>window.dispatchEvent(new Event('online')))
     await page.locator('dialog[open] .sheet-head').waitFor()
@@ -641,9 +735,9 @@ test('Anciennes publications sur le relais, partage PC et mobile sans pulsation 
   `
   const ai=`
     const old=PrivateRelay.prototype.update
-    PrivateRelay.prototype.update=function(fn){
+    PrivateRelay.prototype.update=function(fn,...options){
       this.env.AI={run:async(_,q)=>({response:{s0:'Correction du plantage dans QZX1XZQ.'}})}
-      return old.call(this,fn)
+      return old.call(this,fn,...options)
     }
   `
   const {mf,pc,call,sign}=await isolatedWorker(t,network,{},ai)

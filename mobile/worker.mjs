@@ -1,26 +1,25 @@
 import {initHistory,append,historyPage,normalized} from './history71.mjs'
 import {DurableObject} from 'cloudflare:workers'
-import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth,transmit,publishLabReference} from './connected.mjs'
+import {initial,route,advance,decode,collect,answer,failure,dispatchPush,agentAuth,transmit,publishLabReference} from './connected.mjs'
 import {need,find,digest,alert,migratePending} from './domain.mjs'
 import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation,migrateQueue,openNotes} from './notes71.mjs'
 import {delivered} from './parallel.mjs'
-import {recordCheck,updateAccess} from './token-watch.mjs'
+import {updateAccess} from './token-watch.mjs'
+import {previewAddition,inspectAddition,acceptAddition,queuePending,reserveScan,inspectBatch,commitBatch} from './scan735.mjs'
 import {migrateDownloads} from './downloads73.mjs'
 
-const intervals=1800000
-const headers={'User-Agent':'Release-Tracker-Mobile'}
-const request=async(url)=>fetch(url,{headers,redirect:'manual',signal:AbortSignal.timeout(6000)})
-async function photo(uid){
-  const res=await request('https://avatars.githubusercontent.com/u/'+uid+'?s=96')
-  const type=res.headers.get('content-type')
+async function photo(uid,req){
+  const headers={'User-Agent':'Release-Tracker-Mobile'}
+  const tag=req.headers.get('if-none-match')
+  if(tag&&tag.length<=200)headers['If-None-Match']=tag
+  const res=await fetch('https://avatars.githubusercontent.com/u/'+uid+'?s=96',
+    {headers,redirect:'manual',signal:AbortSignal.timeout(6000)})
+  const type=res.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+  const output={'Cache-Control':'private, max-age=86400','X-Content-Type-Options':'nosniff'}
+  if(res.headers.has('etag'))output.ETag=res.headers.get('etag')
+  if(res.status===304&&tag)return new Response(null,{status:304,headers:output})
   if(!res.ok||!['image/png','image/jpeg','image/webp','image/gif'].includes(type))return new Response(null,{status:404})
-  return new Response(res.body,{headers:{'Content-Type':type,'Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'}})
-}
-async function ownerId(owner){
-  const response=await request('https://github.com/'+encodeURIComponent(owner)+'.png?size=96')
-  const url=response.headers.get('location')||''
-  const m=url.match(/^https:\/\/avatars\.githubusercontent\.com\/u\/(\d+)(?:[?]|$)/)
-  return m?Number(m[1]):null
+  return new Response(res.body,{headers:{...output,'Content-Type':type}})
 }
 export class PrivateRelay extends DurableObject{
   constructor(ctx,env){
@@ -31,7 +30,7 @@ export class PrivateRelay extends DurableObject{
     this.sql.exec('CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY, body TEXT NOT NULL)')
   }
   // Aucun await dans une mutation. Une requête invalide ne modifie pas le profil.
-  update(fn){
+  update(fn,persist=true){
     const now=Date.now()
     const rows=this.sql.exec('SELECT body FROM profile WHERE id=1 OR id>=3 ORDER BY id').toArray()
     const prior=rows.map(row=>row.body).join('')
@@ -44,6 +43,7 @@ export class PrivateRelay extends DurableObject{
     // indique que le format Unified est en place.
     const migrate=prior&&!db.history71
     const result=fn(db,now)
+    if(!persist)return result
     digest(db.s,now)
     const count=previous?db.s.activity.indexOf(previous):-1
     const fresh=db.s.activity.slice(0,count<0?undefined:count)
@@ -87,6 +87,7 @@ export class PrivateRelay extends DurableObject{
     const next=Math.max(Date.now()+80,Math.min(...db.out.map(x=>x.due),...db.s.reminders.map(x=>x.due),
       db.s.digestDue||Infinity,translationDue,db.labTrial?.due||Infinity,db.labSeries?.due||Infinity,
       this.env.LAB71==='isolated'&&db.labPublish?.due||Infinity,
+      this.env.LAB71!=='isolated'&&db.scan735?.due||Infinity,
       db.s.notices.some(n=>n.deferred)?Math.floor(Date.now()/60000)*60000+60000:Infinity))
     // Un lecteur fréquent ne doit jamais repousser l’alarme qui livre une notification.
     if(!Number.isFinite(next)||this.alarmAt&&this.alarmAt<=next)return
@@ -156,6 +157,10 @@ export class PrivateRelay extends DurableObject{
       collect(db,now)
       const entry=db.out.find(x=>x.due<=now)
       if(!entry){
+        if(this.env.LAB71!=='isolated'&&db.scan735?.due<=now){
+          const scan=reserveScan(db,now,this.env,0,true)
+          if(scan)return {scan}
+        }
         if(typeof this.env.AI?.run!=='function')return null
         const job=takeTranslation(this.sql,db,now)
         return job?{translation:job}:null
@@ -168,6 +173,11 @@ export class PrivateRelay extends DurableObject{
       return copy
     })
     if(!batch)return
+    if(batch.scan){
+      // Une page lente de GitHub ne doit pas retarder une autre alarme Push.
+      this.ctx.waitUntil(this.runBatch(batch.scan))
+      return
+    }
     if(batch.translation){
       // Laisser les autres alarmes livrer les notifications pendant l'inférence.
       this.ctx.waitUntil(runTranslation(this,batch.translation))
@@ -191,96 +201,43 @@ export class PrivateRelay extends DurableObject{
   }
   async scan(scheduled=0){
     if(this.env.LAB71==='isolated')return
-    const repos=this.update((db,now)=>{
+    const batch=this.update((db,now)=>{
       advance(db,now)
-      updateAccess(db,this.env,now)
-      if(scheduled&&db.checks?.some(c=>c.at===scheduled))return
-      if(db.scanning>now){
-        if(scheduled)recordCheck(db,scheduled,'busy',db.s.pc)
-        return
-      }
-      if(db.throttled>now){
-        if(scheduled)recordCheck(db,scheduled,'quota',db.s.pc)
-        db.s.monitor='Quota GitHub temporairement atteint'
-        db.s.next=Math.ceil(db.throttled/intervals)*intervals
-        return
-      }
-      // Nouvelle liste de formats et premiers indices de type. Un ETag de la
-      // 7.1.5 ne doit pas masquer les fichiers ajoutés à la liste en 7.2.
-      // En cas d'échec, la source reste sans ETag jusqu'à sa première réussite.
-      if(!db.assets72){db.etags={};db.assets712=true;db.assets72=true}
-      db.scanning=now+120000
-      db.s.monitor='Contrôle en cours'
-      return db.s.repos.filter(r=>r.active).map(r=>({id:r.id,owner:r.owner,slug:r.slug,avatar:r.avatar,tag:db.etags?.[r.id]}))
+      return reserveScan(db,now,this.env,scheduled,false)
     })
-    if(!repos)return
-    let failures=0,reason='',throttled=0,retryAfter=0,expires=0
-    let requests=0,avatars=0
-    let spare=46-repos.length*2
-    const counted=(...args)=>{requests++;return fetch(...args)}
-    const results=[]
-    for(let i=0;i<repos.length&&!throttled;i+=4){
-      await Promise.all(repos.slice(i,i+4).map(async r=>{
-        const cache={tag:r.tag,more:()=>spare-- > 0}
-        try{
-          const data=await scanSource(r.owner+'/'+r.slug,counted,cache,this.env.V7_PUBLIC_GITHUB_READ)
-          if(cache.expires)expires=cache.expires
-          const direct=data?.[0]?.author
-          const avatar=r.avatar||(direct?.login?.toLowerCase()===r.owner.toLowerCase()&&direct?.id)||
-            (++avatars,await ownerId(r.owner).catch(()=>null))
-          results.push({id:r.id,avatar,data,tag:cache.tag})
-        }catch(e){failures++;retryAfter=Math.max(retryAfter,cache.retryAfter||0);throttled=Math.max(throttled,cache.wait||0);reason=e.status?' · HTTP '+e.status:' · réseau'}
-      }))
+    if(batch)await this.runBatch(batch)
+  }
+  async runBatch(batch){
+    const result=await inspectBatch(batch,this.env)
+    this.update((db,now)=>commitBatch(db,now,result,this.sql,this.env))
+  }
+  async checkAddition(data){
+    // Contrôler association, authentification, nonce, format, doublons et capacité
+    // avant tout appel GitHub. Refaire les contrôles si le réseau a pris du temps.
+    const repo=this.update((db,now)=>{
+      route(db,data,this.env,now)
+      return previewAddition(db,db.s.repos[0],this.env,now)
+    },false)
+    const key=(repo.owner+'/'+repo.slug).toLowerCase()
+    this.lookups??=new Map()
+    if(!this.lookups.has(key)){
+      need(this.lookups.size<4,'GitHub temporairement indisponible.',503)
+      const pending=inspectAddition(repo,this.env).finally(()=>this.lookups.delete(key))
+      this.lookups.set(key,pending)
     }
-    this.update((db,now)=>{
-      const s=db.s
-      db.throttled=throttled
-      db.retryAfter=retryAfter
-      updateAccess(db,this.env,now,expires)
-      if(scheduled)recordCheck(db,scheduled,throttled?'quota':failures?'error':repos.length?'ok':'empty',s.pc)
-      db.etags??={}
-      for(const repo of repos){
-        const r=s.repos.find(r=>r.id===repo.id)
-        if(!r)continue
-        const day=new Date(now).toISOString().slice(0,10)
-        r.days??={}
-        for(const d of Object.keys(r.days))if(d<new Date(now-29*86400000).toISOString().slice(0,10))delete r.days[d]
-        const sample=r.days[day]??=[0,0,0]
-        sample[0]++
-        const ok=results.some(row=>row.id===r.id)
-        if(ok||!throttled)health(s,r,ok,now)
-        if(!ok)sample[1]++
-      }
-      for(const row of results){
-        const r=s.repos.find(r=>r.active&&r.id===row.id)
-        if(!r)continue
-        r.readAt=now
-        if(row.avatar)r.avatar=row.avatar
-        if(!row.data){mergeFeed(s,r,null,now,db);continue}
-        db.etags[r.id]=row.tag
-        if(!r.avatar)avatarId(s,r,row.data[0])
-        mergeFeed(s,r,row.data,now,db)
-      }
-      s.next=(Math.floor(now/intervals)+1)*intervals
-      if(!failures&&repos.length)s.last=now
-      s.monitor=failures?'Sources indisponibles · '+failures+reason:repos.length?'Active':'Aucun dépôt'
-      if(throttled){
-        s.monitor='Quota GitHub temporairement atteint'
-        s.next=Math.max(s.next,Math.ceil(throttled/intervals)*intervals)
-      }
-      db.scanUsage={at:now,requests,avatars,unchanged:results.filter(x=>!x.data).length,active:repos.length}
-      for(const r of s.repos.filter(r=>r.active)){
-        for(const p of r.releases){
-          if(p.original)storeNotes(this.sql,p)
-          if(p.detected===now&&this.env.AI&&r.translate!==false)queueTranslation(db,p,now,true,r)
-        }
-      }
-      db.scanning=0
-    })
+    const row=await this.lookups.get(key)
+    if(row.error){
+      if(row.cache.wait||row.cache.retryAfter)this.update((db,now)=>acceptAddition(db,null,row,this.sql,this.env,now))
+      throw row.error
+    }
+    return row
   }
   async fetch(req){
     try{
       const data=await decode(req,this.env.PUBLIC_ORIGIN)
+      const adding=data.body?.kind==='add'&&(data.path==='/api/action'||
+        data.path==='/api/pc'&&data.body.op==='desktop-action')
+      const checked=adding&&this.env.LAB71!=='isolated'?await this.checkAddition(data):null
       const result=this.update((db,now)=>{
         updateAccess(db,this.env,now)
         if(this.env.LAB71==='isolated'){
@@ -288,6 +245,9 @@ export class PrivateRelay extends DurableObject{
             'Recette isolée · catalogue fictif uniquement',403)
         }
         const answer=route(db,data,this.env,now)
+        if(checked)acceptAddition(db,db.s.repos[0],checked,this.sql,this.env,now)
+        else if(this.env.LAB71!=='isolated'&&(data.body?.sources||data.body?.kind==='follow'||
+          data.body?.kind==='change'))queuePending(db,now)
         if(data.path==='/api/pc'&&data.body.op==='status')answer.sqliteBytes=this.sql.databaseSize
         if(answer.historyPage)return historyPage(this.sql,data.body.cursor)
         if(answer.importEvents){
@@ -332,7 +292,7 @@ export class PrivateRelay extends DurableObject{
       }
       if(result.scan)this.ctx.waitUntil(this.scan())
       if(this.env.LAB71==='isolated'&&result.avatar)return new Response(null,{status:404})
-      return result.avatar?await photo(result.avatar):answer(result,req)
+      return result.avatar?await photo(result.avatar,req):answer(result,req)
     }catch(error){return failure(error)}
   }
 }

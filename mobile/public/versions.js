@@ -1,5 +1,30 @@
 // Un seul calcul pour la PWA et la projection lue par Qt.
+export const MAX_ACTIVE=100
+export const MAX_TOTAL=MAX_ACTIVE*4
+export const limitMessage='Limite de '+MAX_ACTIVE+' dépôts actifs atteinte.'
+export const historyLimit='Limite de '+MAX_TOTAL+' dépôts actifs et inactifs atteinte.'
+export const duplicateMessage='Ce dépôt est déjà surveillé.'
+export const invalidAddress='Adresse GitHub invalide. Utilise https://github.com/auteur/dépôt.'
+const safeErrors=new Set([limitMessage,historyLimit,duplicateMessage,invalidAddress,
+  'Ce dépôt est hors suivi. Rétablis-le depuis la liste des dépôts.',
+  'Dépôt privé ou inaccessible.','Dépôt introuvable.','Dépôt introuvable ou privé.',
+  'Quota GitHub atteint.','GitHub temporairement indisponible.','Relais Cloudflare indisponible.',
+  'Erreur de synchronisation.','Connexion Internet indisponible.','Relais indisponible',
+  'Conflit de synchronisation. Choisis la version à conserver.','Publication indisponible',
+  'Contrôle déjà demandé dans les 30 dernières minutes','Association nécessaire',
+  'Code invalide, expiré ou déjà utilisé','Version incorrecte.','Profil plein','Requête trop grande',
+  'Réglage déjà modifié, synchronise la fiche.','Type déjà modifié, synchronise la fiche.',
+  'Dossier protégé.','Dépôt introuvable','Fichier indisponible','Web Push non configuré'])
+for(const message of ['Accès GitHub non autorisé.', 'Dépôt déplacé, vérifie son adresse GitHub.',
+  'Réponse GitHub invalide.', 'Catalogue modifié', 'Élément introuvable'])safeErrors.add(message)
+export const publicError=text=>typeof text==='string'&&(safeErrors.has(text)||safeErrors.has(text+'.'))?text:''
+
+const channel='alpha|beta|rc|test|dev|nightly|preview|pre[ -]?release'
+const marker=new RegExp('(?:^|[. _-]|\\d)('+channel+')(?=\\d|[._+ -]|$)','i')
+const suffix=new RegExp('^(v?\\d+(?:\\.\\d+){0,2})[ ._-]*('+channel+')[ ._-]*(\\d+(?:\\.\\d+)*)?(?=\\+|$)','i')
 function parse(v){
+  if(typeof v!=='string'||v.length>128)return null
+  v=v.trim().replace(suffix,(_,base,stage,n)=>base+'-'+stage.toLowerCase().replace(/[ -]/g,'')+(n?'.'+n:''))
   const m=/^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i.exec(v||'')
   if(!m)return null
   return [m.slice(1,4).map(n=>BigInt(n||0)),m[4]?.replace(/^(alpha|beta|rc)(\d+)$/i,'$1.$2').split('.')||[]]
@@ -21,7 +46,15 @@ export function compare(a,b){
   }
   return Math.sign(p.length-q.length)
 }
-export const preview=p=>!!p.beta||!!parse(p.tag)?.[1].length
+export const preview=p=>!!p.beta||!!p.prerelease||!!parse(p.tag)?.[1].length||
+  (typeof p.tag==='string'&&marker.test(p.tag.split('+',1)[0]))
+export function canAdvance(r,p){
+  const local=r.local||r.downloaded
+  if(!local)return true
+  const difference=compare(p.tag,local)
+  // Les étiquettes non ordonnables ne prouvent jamais une progression.
+  return difference===1
+}
 export function installation(r){
   if(r.localOrigin==='download'&&r.local)return 'Déclarée après téléchargement'
   if(r.local)return 'Déclarée'
@@ -30,16 +63,26 @@ export function installation(r){
 export function versions(r){
   const releases=(r.releases||[]).filter(p=>!p.withdrawn)
   const stable=releases.find(p=>!preview(p)),beta=releases.find(preview)
-  const candidate=releases.find(p=>r.followBeta||!preview(p))
-  const tag=candidate?.tag||(!releases.length?r.tag:null)
-  const baseline=r.local||r.downloaded
-  const difference=compare(tag,baseline)
-  const update=!!(r.active&&tag&&tag!==r.ignore&&difference===1)
-  const status=!r.active?'Hors suivi':update?'Mise à jour disponible':
-    r.local&&difference===0?(candidate&&preview(candidate)?'À jour (préversion)':'À jour (stable)'):
-    r.local?'Installée':r.downloaded?(r.extracted!==false&&r.downloadedAt?'Extraite':'Téléchargée'):
-    !tag&&beta?'Préversion disponible':tag?'Disponible':'Version inconnue'
-  return {stable:stable?.tag,beta:beta?.tag,tag,update,status,installation:installation(r)}
+  const preferBeta=beta&&r.followBeta&&(compare(beta.tag,stable?.tag)===1||
+    (compare(beta.tag,stable?.tag)===null&&releases[0]===beta))
+  const candidate=preferBeta?beta:stable||beta
+  const tag=candidate?.tag??null
+  const installedPreview=!!r.local&&preview(releases.find(p=>p.tag===r.local)||{tag:r.local})
+  const difference=compare(tag,r.local||r.downloaded)
+  const sourceStatus=({pending:'Synchronisation en cours',inaccessible:'Dépôt inaccessible',
+    error:'Erreur de récupération',quota:'Quota GitHub atteint',tags:'Tags uniquement',
+    empty:'Aucune publication'})[r.fetchStatus]||(r.failed?'Dépôt inaccessible':!tag?'Aucune publication':'')
+  const update=!!(r.active&&!sourceStatus&&tag&&tag!==r.ignore&&difference===1&&
+    (candidate!==beta||r.followBeta))
+  const status=!r.active?'Hors suivi':sourceStatus||
+    (update?(candidate===beta?'Nouvelle préversion disponible':'Mise à jour stable disponible'):
+    r.local&&difference===0?(installedPreview?'À jour (préversion)':'À jour (stable)'):
+    installedPreview?'Préversion installée':r.local&&difference===-1?'Version locale plus récente':
+    r.local&&difference===null?'Version inconnue':r.local?'Installée':
+    r.downloaded?(r.extracted!==false&&r.downloadedAt?'Extraite':'Téléchargée'):
+    candidate===beta?'Préversion disponible':'Version inconnue')
+  return {stable:stable?.tag,beta:beta?.tag,tag,publishedAt:candidate?.at??null,
+    installedPreview,sourceStatus,update,status,installation:installation(r)}
 }
 export function counts(s){
   const a=s.repos.filter(r=>r.active)

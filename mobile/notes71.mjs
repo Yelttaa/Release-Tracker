@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {find,need} from './domain.mjs'
-import {preview} from './public/versions.js'
+import {preview,MAX_ACTIVE} from './public/versions.js'
 import {translateBatch,kindFor,displayFrench,isFrenchOriginal} from './french71.mjs'
 
 const hash=t=>createHash('sha256').update(t).digest('hex')
@@ -156,8 +156,8 @@ export function queueTranslation(db,p,now,first=false,owner,manual=''){
     if(!manual&&!row.detail&&row.tries){row.detail=p.detail;return}
     q.splice(i,1)
   }
-  // 20 dépôts x 100 publications + références conservées. Pas d'éviction par le rattrapage.
-  if(q.length>=2200&&!first&&!manual)return
+  // 100 publications par dépôt actif et références conservées.
+  if(q.length>=MAX_ACTIVE*100+200&&!first&&!manual)return
   const task={id:p.id,detail:p.detail,due:now,first,manual,kind:kindForSize(p.aiLength||0,opt)}
   if(manual==='full'||manual==='summary')task.kind=manual
   q.push(task)

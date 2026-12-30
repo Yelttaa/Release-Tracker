@@ -1,6 +1,6 @@
 import {allowedName,filesFor,isArchive,matchAsset,format} from './public/assets.js'
 import {repoTypes,typeOf} from './public/downloads73.js'
-import {preview} from './public/versions.js'
+import {preview,MAX_ACTIVE,MAX_TOTAL,limitMessage,historyLimit,invalidAddress,duplicateMessage} from './public/versions.js'
 // États partagés entre le relais et la démonstration. Les cibles sont des identifiants, jamais des chemins.
 import {randomUUID} from 'node:crypto'
 export const id=()=>randomUUID()
@@ -279,6 +279,10 @@ export function recordDownload(r,p,j,at,live=true){
 export function cancelAutomatic(s,r){
   s.commands=s.commands.filter(c=>locked(c)||c.auto72!==r.id)
 }
+export function checkCapacity(s,adding=true){
+  need(s.repos.filter(r=>r.active).length<MAX_ACTIVE,limitMessage,422)
+  if(adding)need(s.repos.length<MAX_TOTAL,historyLimit,422)
+}
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
     const {field,before,next}=value||{}
@@ -379,20 +383,24 @@ export function act(s,{kind,target,value},device,now){
   }
   if(kind==='add'){
     const match=typeof value==='string' && /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9_][a-z0-9_.-]{0,99})\/?$/i.exec(value)
-    need(match,'Adresse attendue au format https://github.com/auteur/dépôt')
+    need(match,invalidAddress,422)
     const [,owner,slug]=match
-    need(!s.repos.some(r=>(r.owner+'/'+r.slug).toLowerCase()===(owner+'/'+slug).toLowerCase()),'Ce dépôt figure déjà dans la liste',409)
-    need(s.repos.length<80,'Limite de démonstration atteinte')
-    s.repos.unshift({id:id(),name:slug,slug,owner,local:null,tag:null,art:'mountain',active:true,star:false,releases:[],repoType:'unknown',repoTypeManual:false})
+    const existing=s.repos.find(r=>r.owner.toLowerCase()===owner.toLowerCase()&&r.slug.toLowerCase()===slug.toLowerCase())
+    need(!existing,existing?.active?duplicateMessage:'Ce dépôt est hors suivi. Rétablis-le depuis la liste des dépôts.',409)
+    checkCapacity(s)
+    s.repos.unshift({id:id(),name:slug,slug,owner,local:null,tag:null,art:'mountain',active:true,star:false,releases:[],fetchStatus:s.live?'pending':'empty',repoType:'unknown',repoTypeManual:false})
     activity(s,s.live?'Dépôt ajouté au suivi':'Dépôt ajouté à la démonstration','repo',now)
-    return s.live?'Suivi ajouté · Premier contrôle à la prochaine vérification':'Dépôt ajouté localement'
+    return s.live?'Dépôt ajouté · Synchronisation en cours':'Dépôt ajouté localement'
   }
   if(['star','follow'].includes(kind)){
     const r=s.repos.find(v=>v.id===target)
     need(r&&typeof value==='boolean')
     if(kind==='star')r.star=value
     else {
-      if(s.live&&value&&!r.active)need(s.repos.filter(x=>x.active).length<20,'Limite de 20 dépôts actifs')
+      if(value&&!r.active){
+        checkCapacity(s,false)
+        if(s.live)r.fetchStatus='pending'
+      }
       r.active=value
       if(!value){
         const ids=r.releases.map(p=>p.id)

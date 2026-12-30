@@ -1,6 +1,6 @@
 import {activity,can,id,need,cancelAutomatic,sequence,requestedFile,unavailable,migratePending,locked} from './domain.mjs'
 import {filesFor} from './public/assets.js'
-import {preview} from './public/versions.js'
+import {preview,compare,canAdvance} from './public/versions.js'
 import {assetRoles,defaults,downloadOptions,selectedAssets,typeOf,cleanupAllowed,quarterHour} from './public/downloads73.js'
 
 const week=7*86400000
@@ -199,6 +199,8 @@ export function reconcile(s,now,devices){
     const prefs=downloadOptions(s,r)
     const p=r.releases.find(p=>p.id===c.target)
     if(!prefs.autoDownload||r.ignore===c.tag||p&&preview(p)&&(!prefs.allowBeta||r.followBeta===false))return false
+    // En cours de lot, la première pièce peut avoir déjà déclaré la même version.
+    if(compare(c.tag,r.local||r.downloaded)===-1)return false
     // L'autorisation porte sur les fichiers sélectionnés de cette publication,
     // jamais sur la première publication du catalogue au réveil du PC.
     if(!requestedFile(p,c)||p.fingerprint!==c.fingerprint){
@@ -228,7 +230,7 @@ const currentRelease=(r,prefs)=>prefs.autoDownload&&r.releases.find(p=>!p.labOnl
 export function scheduleDownload(s,r,fresh,now){
   if(!fresh.length||!trusted(s,r))return
   const p=currentRelease(r,downloadOptions(s,r))
-  if(!p||!fresh.includes(p))return
+  if(!p||!fresh.includes(p)||!canAdvance(r,p))return
   const chosen=selectedAssets(r,p)
   if(!chosen.length){
     if(r.assetPolicy)activity(s,'Fichiers requis à vérifier · '+r.name+' '+p.tag,'warning',now)

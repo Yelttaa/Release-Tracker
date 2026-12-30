@@ -1,7 +1,7 @@
 // Projection privée du même catalogue pour les deux interfaces.
 // Une extraction vérifiée prouve le téléchargement, jamais l’installation.
 import {find,need,hours,recordDownload,pendingView} from './domain.mjs'
-import {versions,counts,statistics,timeline,preview} from './public/versions.js'
+import {versions,counts,statistics,timeline,preview,MAX_ACTIVE} from './public/versions.js'
 
 export function downloaded(s,j,live=false){
   if(j.state!=='done'||!j.verified||(!j.zipOnly&&!j.fileOnly&&(!j.extracted||!j.count))||!j.total||j.bytes!==j.total)return
@@ -18,13 +18,12 @@ export function desktop(s){
     commands:s.commands.map(pendingView),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       repoType:r.repoType||'unknown',repoTypeManual:!!r.repoTypeManual,assetPolicy:r.assetPolicy,translationPrefs:r.translationPrefs,
-      repoTypeConflict:r.repoTypeConflict,
+      repoTypeConflict:r.repoTypeConflict,avatar:r.avatar,fetchStatus:r.fetchStatus,
       browserExtension72:!!r.browserExtension72||r.repoType==='extension',
       downloads73:r.downloads73,downloadOnly:r.downloadOnly,extracted:r.extracted,downloadRecycled:r.downloadRecycled,
       summary:versions(r),silentHours:r.silentHours,mute:r.mute,transferAlert:r.transferAlert,translate:r.translate,days:r.days,category:r.category,followBeta:r.followBeta,zipOnly:r.zipOnly,ignore:r.ignore,
       local:r.local,localOrigin:r.localOrigin,tag:r.tag,downloaded:r.downloaded,downloadedAt:r.downloadedAt,dateSource:r.dateSource,checked:r.readAt,
-      // Le relais réel a déjà normalisé le drapeau dans translationView.
-      releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,prerelease:s.live?p.beta:preview(p),missing:!!p.missing,labOnly:!!p.labOnly,
+      releases:r.releases.map(p=>({id:p.id,tag:p.tag,at:p.at,beta:p.beta,prerelease:preview(p),missing:!!p.missing,labOnly:!!p.labOnly,
         ambiguousAssets:p.ambiguousAssets,asset:p.withdrawn?null:p.asset,
         aiState:p.aiState,aiKind:p.aiKind,aiAfter:p.aiAfter,aiPosition:p.aiPosition,
         read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
@@ -41,7 +40,7 @@ export function seed(db,items,now,legacy){
     need(!db.trial||db.trial.finished||!db.trial.closed&&db.trial.end<=now,'Campagne en cours',409)
     const s=db.s
     need(!s.commands.length&&s.jobs.every(j=>['done','error','cancelled'].includes(j.state)),'Transferts en cours',409)
-    need(Array.isArray(items)&&items.length===s.repos.filter(r=>r.active).length&&items.length<=20)
+    need(Array.isArray(items)&&items.length===s.repos.filter(r=>r.active).length&&items.length<=MAX_ACTIVE)
     need(new Set(items.map(i=>i.id)).size===items.length)
     need(items.every(i=>s.repos.some(r=>r.active&&r.id===i.id)))
     if(db.legacyImported)return {ok:true,imported71:true}
@@ -81,7 +80,7 @@ export function seed(db,items,now,legacy){
     db.legacyImported=true
   }
   need(!db.trial||db.trial.end<=now,'Comparaison en cours',409)
-  need(Array.isArray(items)&&items.length<=20)
+  need(Array.isArray(items)&&items.length<=MAX_ACTIVE)
   const s=db.s
   for(const item of items){
     const r=s.repos.find(v=>v.id===item?.id&&v.active&&(v.approved||legacy))

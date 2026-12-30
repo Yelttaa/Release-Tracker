@@ -257,12 +257,12 @@ test('Reprise contrôlée des règles et des historiques sans notification rétr
 })
 test('Retirer du suivi libère la place et conserve les données',()=>{
   const t=devices()
-  for(let i=1;i<20;i++)t.mobile('add','','https://github.com/demo/r'+i)
+  for(let i=1;i<100;i++)t.mobile('add','','https://github.com/demo/r'+i)
   const r=t.state().repos[0]
   assert.throws(()=>t.mobile('add','','https://github.com/demo/bis'))
   t.mobile('follow',r.id,false)
   t.mobile('add','','https://github.com/demo/bis')
-  assert.equal(t.pc('desktop').counts.tracked,20)
+  assert.equal(t.pc('desktop').counts.tracked,100)
   assert.equal(t.state().repos.find(v=>v.id===r.id).active,false)
   assert.throws(()=>t.mobile('follow',r.id,true))
 })

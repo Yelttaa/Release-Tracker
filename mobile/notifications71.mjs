@@ -1,6 +1,6 @@
 // Libellés de l’écran verrouillé. Aucun chemin, URL, jeton ou corps brut.
 import {find} from './domain.mjs'
-import {preview} from './public/versions.js'
+import {preview,compare} from './public/versions.js'
 
 const safe=(v,n)=>typeof v==='string'&&v.length<=n&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]|https?:|github_pat_|gh[pousr]_|Bearer |ntfy\.|[\w.+-]+@[\w.-]+/i.test(v)?v.trim():''
 const version=v=>typeof v==='string'&&/^[\w.+-]{1,90}$/.test(v)?safe(v,90):''
@@ -49,11 +49,13 @@ export function presentation(s,n){
     }
   }else if(p){
     const status=preview(p)?'🟣 Préversion':'🟢 Version stable'
-    const tags=before?before+' → '+tag:tag
+    const older=compare(tag,r.local)===-1
+    const tags=before&&!older&&compare(tag,before)!==-1?before+' → '+tag:tag
     if(type==='reminder')title='⏰ '+(name||'Rappel')
     if(compact)lines.push(status+' · '+tag)
     else{
       lines.push(status,tags)
+      if(older)lines.push('Version locale plus récente')
       if(Number.isFinite(p.at)&&p.at>0)lines.push('Publié le '+date.format(p.at).replace(/,?\s+(\d{2}:\d{2})$/,' à $1'))
       const translate=r.translate!==false&&(r.translationPrefs?.mode??s.translationPrefs?.mode)!=='original'
       if(translate&&p.preview71&&lines.join('\n').length+p.preview71.length<=158)
