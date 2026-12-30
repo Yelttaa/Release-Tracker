@@ -1,6 +1,6 @@
 # Release Tracker 7.3 Unified
 
-Version stable **7.3.1**. Consulter le [guide de validation et de retour arrière](docs/CORRECTIF-731.md).
+Version stable **7.3.2**. Consulter le [guide de la file de téléchargements](docs/UNIFIED.md#synchronisation).
 
 Depuis la 7.2, utiliser le [lanceur de transition](docs/TRANSITION-73.md) et vérifier les [sauvegardes](docs/SAUVEGARDE-73.md) avant l’activation. Les mises à jour correctives de la série 7.3 utilisent ensuite le canal signé.
 
@@ -8,7 +8,7 @@ Release Tracker suit les publications GitHub toutes les 30 minutes depuis Cloudf
 
 ## Télécharger et suivre les versions
 
-1. Choisir une publication et un ou plusieurs fichiers sur Windows ou sur l’iPhone. Le téléchargement automatique des nouveautés peut aussi être activé par dépôt. Dans la 7.3.2 en développement, les demandes n’expirent plus pendant l’arrêt du PC. Voir [la file d’attente et les conditions d’autorisation](docs/UNIFIED.md#synchronisation).
+1. Choisir une publication et un ou plusieurs fichiers sur Windows ou sur l’iPhone. Le téléchargement automatique des nouveautés peut aussi être activé par dépôt. Les demandes n’expirent plus pendant l’arrêt du PC. Voir [la file d’attente et les conditions d’autorisation](docs/UNIFIED.md#synchronisation).
 2. Le PC vérifie les fichiers reçus. Il garde leurs noms dans un dossier **Nom du dépôt - version**. Il préserve les sous-dossiers des ZIP, RAR et 7Z lors de l’extraction. L’ouverture du dossier et la conservation des archives respectent les préférences.
 3. Une fois le fichier direct vérifié ou l’extraction terminée et vérifiée, le relais renseigne **Téléchargée** et **Installée** et peut envoyer la confirmation à l’iPhone. **Installée** est une déclaration dans le catalogue. Le logiciel n’exécute aucun fichier et ne place rien dans le jeu. Pour une sélection multiple, la déclaration attend la réussite de tout le lot.
 4. Si nécessaire, ouvrir la fiche pour corriger la version installée, choisir une ancienne publication, saisir un libellé personnalisé ou effacer la déclaration. La version **Disponible** provient de GitHub.
