@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, quote
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 import uuid
@@ -95,6 +95,43 @@ class Unavailable(ValueError):
     """La publication ou le fichier demandé ne correspond plus à GitHub."""
 
 
+MAX_ACTIVE = 100
+MAX_TOTAL = MAX_ACTIVE * 4
+ACTIVE_LIMIT = f"Limite de {MAX_ACTIVE} dépôts actifs atteinte."
+PUBLIC_ERRORS = frozenset((
+    ACTIVE_LIMIT, f"Limite de {MAX_TOTAL} dépôts actifs et inactifs atteinte.",
+    "Ce dépôt est déjà surveillé.", "Ce dépôt est hors suivi. Rétablis-le depuis la liste des dépôts.",
+    "Adresse GitHub invalide. Utilise https://github.com/auteur/dépôt.",
+    "Dépôt introuvable ou privé.", "Dépôt introuvable.", "Dépôt privé ou inaccessible.",
+    "Quota GitHub atteint.", "Accès GitHub non autorisé.", "GitHub temporairement indisponible.",
+    "Dépôt déplacé, vérifie son adresse GitHub.", "Réponse GitHub invalide.",
+    "Contrôle déjà demandé dans les 30 dernières minutes", "Publication indisponible",
+    "Profil plein", "Requête trop grande", "Dossier protégé.", "Fichier indisponible",
+    "Réglage déjà modifié, synchronise la fiche.", "Type déjà modifié, synchronise la fiche.",
+    "Catalogue modifié", "Élément introuvable", "Version incorrecte.",
+))
+
+
+def error_message(exc):
+    """Ne pas afficher les URL, les chemins locaux ou une réponse brute."""
+    if isinstance(exc, HTTPError):
+        message = getattr(exc, "public_message", None)
+        if isinstance(message, str) and message in PUBLIC_ERRORS:
+            return message
+        if exc.code >= 500:
+            return "Relais Cloudflare indisponible."
+        return {401: "Association nécessaire.", 403: "Accès refusé.",
+                409: "Conflit de synchronisation. Actualise les données.",
+                429: "Trop de requêtes. Réessaie dans quelques instants."}.get(exc.code, "Erreur de synchronisation.")
+    if isinstance(exc, (TimeoutError, URLError, ConnectionError)):
+        return "Connexion Internet indisponible." if not isinstance(exc, TimeoutError) else "Délai de connexion dépassé."
+    if isinstance(exc, ValueError) and exc.args == (ACTIVE_LIMIT,):
+        return ACTIVE_LIMIT
+    if isinstance(exc, OSError):
+        return "Accès aux données indisponible."
+    return "Erreur de synchronisation."
+
+
 class Transport:
     def __init__(self, origin, credential):
         self.origin = trusted_origin(origin)
@@ -105,8 +142,20 @@ class Transport:
         req = Request(self.origin + "/api/pc", data=json.dumps(data).encode(), headers={
             "Content-Type": "application/json", "User-Agent": "Release-Tracker-Mobile",
             "Authorization": "Bearer " + self.credential})
-        with build_opener(NoRedirect()).open(req, timeout=12) as response:
-            return json.loads(response.read(8 * 1024 * 1024))
+        try:
+            with build_opener(NoRedirect()).open(req, timeout=12) as response:
+                return json.loads(response.read(16 * 1024 * 1024))
+        except HTTPError as exc:
+            try:
+                payload = json.loads(exc.read(4096))
+                message = payload.get("error") if isinstance(payload, dict) else None
+                if isinstance(message, str) and message in PUBLIC_ERRORS:
+                    exc.public_message = message
+            except (ValueError, OSError, RecursionError):
+                pass
+            finally:
+                exc.close()
+            raise
 
     def public_id(self,name):
         url="https://api.github.com/repos/"+validate_repo(name)
@@ -169,6 +218,7 @@ class Agent:
         self.api, self.delete, self.can_open = api, delete, can_open
         self.paired=[]
         self.automatic={}
+        self.trust_retry=0
         self.discovered73=False
         self.pending_trust=set()
         self.revision71=None
@@ -176,6 +226,7 @@ class Agent:
         self.db = sqlite3.connect(archive.safe_path(root / "jobs.sqlite"), check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, accepted INT, job TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, star INT, active INT)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS public_pins735 (name TEXT PRIMARY KEY, source TEXT, public_id INTEGER)")
         self.lock = threading.RLock()
         self.workers = {}
         self.bandwidth_lock=threading.Lock()
@@ -649,6 +700,12 @@ class Agent:
         trusted=self.settings.get("trusted71")
         current={}
         waiting=set()
+        require(len(result["sources"]) <= MAX_TOTAL and sum(bool(r["active"]) for r in result["sources"]) <= MAX_ACTIVE)
+        # Réutiliser uniquement l'identifiant public. La provenance et l'appairage sont
+        # contrôlés ici, puis l'identité GitHub est revérifiée avant chaque transfert.
+        with self.lock:
+            cached={name:(owner,pin) for name,owner,pin in self.db.execute("SELECT * FROM public_pins735")}
+        budget=4
         for r in result["sources"]:
             name=validate_repo(r["repo"])
             if not r["active"] or name in self.approved:continue
@@ -656,14 +713,29 @@ class Agent:
             elif r.get("addedOnPC") is True and not r.get("addedBy"):owner="pc"
             else:continue
             try:
-                pin=self.automatic.get(name)
-                if pin and pin[0]==owner:current[name]=pin
-                elif len(current)+len(self.approved)<20:current[name]=(owner,self.api.public_id(name))
+                pin=self.automatic.get(name) or cached.get(name)
+                if pin and pin[0]==owner and type(pin[1]) is int and pin[1]>0:
+                    current[name]=pin
+                elif budget and self.trust_retry<=time.monotonic():
+                    budget-=1
+                    current[name]=(owner,self.api.public_id(name))
+                else:waiting.add(name)
             except OSError as error:
                 status=getattr(error,"code",None)
-                if status is None or status in (403,408,429) or status>=500:waiting.add(name)
+                if status is None or status in (403,408,429) or status>=500:
+                    waiting.add(name)
+                    if status in (403,429):
+                        reset=(getattr(error,"headers",None) or {}).get("X-RateLimit-Reset","")
+                        delay=int(reset)-time.time() if str(reset).isdigit() and len(str(reset))<=12 else 120
+                        self.trust_retry=time.monotonic()+max(60,min(delay+2,3600))
+                if isinstance(error,HTTPError):error.close()
             except (ValueError,KeyError,TypeError):
                 continue
+        if current!=cached:
+            with self.lock, self.db:
+                self.db.execute("DELETE FROM public_pins735")
+                self.db.executemany("INSERT INTO public_pins735 VALUES (?,?,?)",
+                                    [(k,*v) for k,v in current.items()])
         changed=current!=self.automatic or waiting!=self.pending_trust
         self.pending_trust=waiting
         self.automatic=current
@@ -701,7 +773,7 @@ class Agent:
         if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.4 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.5 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
@@ -722,7 +794,7 @@ class Agent:
                     report["issue"]="unavailable"
         # Bornes du relais. Ne pas bloquer les accusés de réception sur de longs textes.
         if full:
-            remaining = 88000
+            remaining = min(88000, max(0, 130000-len(json.dumps(dict(fields,reports=reports)))))
             for source in fields["sources"]:
                 size = len(json.dumps(source["translations"]))
                 if size > remaining:
@@ -858,7 +930,7 @@ def main():
         comparison = migration7.load()
         approved = (comparison["sources"] if comparison and comparison["active"] else
                     json.loads(archive.safe_path(ROOT / "sources.json").read_text(encoding="utf-8-sig")))
-        require(isinstance(approved, list) and len(approved) <= 20)
+        require(isinstance(approved, list) and len(approved) <= MAX_ACTIVE)
         require(all(set(r) <= {"repo", "star", "local"} and isinstance(r["repo"], str) for r in approved))
         agent = Agent(ROOT, api, approved, delete="--keep" not in sys.argv, can_open="--open" in sys.argv)
         delay = 2

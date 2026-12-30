@@ -71,7 +71,7 @@ export function versions(r){
   const difference=compare(tag,r.local||r.downloaded)
   const sourceStatus=({pending:'Synchronisation en cours',inaccessible:'Dépôt inaccessible',
     error:'Erreur de récupération',quota:'Quota GitHub atteint',tags:'Tags uniquement',
-    empty:'Aucune publication'})[r.fetchStatus]||(r.failed?'Dépôt inaccessible':!tag?'Aucune publication':'')
+    full:'Profil plein',empty:'Aucune publication'})[r.fetchStatus]||(r.failed?'Dépôt inaccessible':!tag?'Aucune publication':'')
   const update=!!(r.active&&!sourceStatus&&tag&&tag!==r.ignore&&difference===1&&
     (candidate!==beta||r.followBeta))
   const status=!r.active?'Hors suivi':sourceStatus||

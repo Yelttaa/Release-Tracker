@@ -304,3 +304,46 @@ dialog .status:before{inset:0}
 .preference select:disabled{opacity:.55}
 .preference option{color:#f3f6fa;background:#202529}
 .preference option:disabled{color:#9ba4ae}
+
+/* La couleur des états reste indépendante de la couleur d’accent du profil. */
+[data-level=success]{--signal:#76e5bf}
+[data-level=error]{--signal:#ff999a}
+[data-level=warning]{--signal:#ffc17b}
+[data-level=info]{--signal:#92caff}
+[data-level=neutral]{--signal:#bbc2cc}
+[data-level=preview]{--signal:#ceb5ff}
+.feedback,.repo-state{display:inline-flex;align-items:center;text-align:left;gap:8px;line-height:1.4;color:var(--signal);max-width:100%;overflow-wrap:anywhere}
+.feedback>span,.repo-state>span{min-width:0}
+.feedback>svg,.repo-state>svg{flex:none}
+.symbol[data-level],.repo-state{color:var(--signal);background:color-mix(in srgb,var(--signal) 11%,transparent)}
+#toast,#notice{border:1px solid color-mix(in srgb,var(--signal) 26%,transparent);background:color-mix(in srgb,var(--signal) 6%,#171c22)}
+#toast .feedback{gap:10px;font-weight:550}
+dialog form[data-form="add"] #toast{position:static;transform:none;width:100%;max-width:none;
+  margin-top:12px;padding:11px 13px;border-radius:14px;box-shadow:none;animation:none}
+#notice>svg:first-child,#notice strong{color:var(--signal)}
+#notice strong{font-size:13px}
+#notice .grow{line-height:1.35}
+#offline{display:flex;justify-content:center}
+.repo-state{font-size:12px;font-weight:600;gap:5px;border-radius:9px;padding:4px 8px;letter-spacing:-.08px}
+.source .repo-state{margin-top:7px}
+.source .profile{justify-content:flex-start}
+.source .sub{color:#aeb8c3}
+.source .sub+.sub{margin-top:2px}
+dialog .row>.repo-state{max-width:70%}
+.avatar img{inset:0;z-index:1}
+.avatar:has(img)>svg{visibility:hidden}
+.tags71 .beta{color:#ceb5ff;background:#302640}
+.updates{max-width:100%;text-align:left;text-wrap:balance;overflow-wrap:anywhere}
+.updates.preview{color:#ceb5ff}
+.proof{color:#76e5bf}
+.split>.feedback:first-child{color:var(--signal);gap:5px}
+.job .split>b{flex:none}
+.find select{max-width:100%}
+.find .search{max-width:100%}
+@media(max-width:365px){
+  .source .profile{gap:10px}
+  .source .repo-state{font-size:11.5px}
+  .request .avatar{width:32px;height:32px;border-radius:10px}
+  .job .split:has(.feedback){flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:reduce){.avatar img,#toast,#notice{animation:none}}

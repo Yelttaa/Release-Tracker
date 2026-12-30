@@ -76,12 +76,19 @@ def local_info(rt, rows):
 def status(rt,row,running=()):
     name,_,active,m=row
     if not active:return "Hors suivi","gray"
-    if m.get("failed"):return "Inaccessible","red"
-    if name.lower() in running:return "Téléchargement","blue"
     if "unified" in m:
         u=m["unified"]
         status=u["status"]
-        return status,"orange" if u["update"] else "green" if m.get("local") else "blue" if m.get("downloaded") else "gray"
+        if status in ("Erreur de récupération","Dépôt inaccessible","Profil plein"):return status,"red"
+        if status=="Quota GitHub atteint":return status,"orange"
+        if name.lower() in running:return "Téléchargement","blue"
+        if "préversion" in status.lower():return status,"purple"
+        if status in ("À jour (stable)","Extraite","Téléchargée","Installée"):return status,"green"
+        if status in ("Synchronisation en cours","Version locale plus récente","Disponible") or u["update"]:
+            return status,"blue"
+        return status,"gray"
+    if m.get("failed"):return "Inaccessible","red"
+    if name.lower() in running:return "Téléchargement","blue"
     if rt.renamed_source(name,m):return "Déplacé","orange"
     value=rt.compare_versions(m.get("local"),m.get("tag"))
     if value=="Mise à jour disponible":return "Mise à jour","orange"

@@ -1,7 +1,8 @@
 """Dossiers de téléchargement privés, préférences et versions synchronisées."""
 from pathlib import Path
 from PySide6.QtWidgets import QFileDialog,QMessageBox,QCheckBox
-from art65 import button,line,text,Card,NumberField,INK,DIM
+from art65 import button,line,text,Card,NumberField,INK,DIM,COLORS
+from translation72 import notice
 from desktop65 import scroll,compact
 from suivi73 import valid_version,version_field
 
@@ -19,7 +20,7 @@ def downloads(win,row):
         if answer==QMessageBox.Yes:
             chosen.pop(name)
             win.save()
-            return win.say("Destination par défaut rétablie. Les anciens dossiers restent en place.")
+            return win.say("Destination par défaut rétablie. Les anciens dossiers restent en place.","green")
     folder=QFileDialog.getExistingDirectory(win,"Dossier de téléchargement","",
         QFileDialog.ShowDirsOnly|QFileDialog.DontResolveSymlinks)
     if not folder:return
@@ -33,14 +34,14 @@ def downloads(win,row):
         if dest.exists() and not dest.is_dir():raise ValueError()
     except (OSError,ValueError,KeyError):
         places.pop(key,None)
-        return win.say("Choisis un dossier local distinct de Release Tracker.")
+        return win.say("Choisis un dossier local distinct de Release Tracker.","orange")
     if QMessageBox.question(win,"Destination locale","Utiliser le sous-dossier ReleaseTracker pour les prochains transferts ?",
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
         places.pop(key,None)
         return
     chosen[name]=key
     win.save()
-    win.say("Destination enregistrée uniquement sur ce PC.")
+    win.say("Destination enregistrée uniquement sur ce PC.","green")
 
 
 def options(win,row,archive=False):
@@ -55,7 +56,7 @@ def options(win,row,archive=False):
         return c
     alerts=option("Recevoir les alertes de publication",not r.get("mute"))
     confirm=option("Confirmer les transferts sur l’iPhone",r.get("transferAlert",win.data["prefs"].get("confirmTransfer",True)) is not False)
-    v.addWidget(text("Pour choisir les notes en français ou en langue d’origine, ouvre « Traduction et résumés » dans la fiche du dépôt.",12,wrap=True))
+    v.addWidget(text("ⓘ  Pour choisir les notes en français ou en langue d’origine, ouvre « Traduction et résumés » dans la fiche du dépôt.",12,COLORS["blue"],wrap=True))
     hbar,h=line(True)
     h.addWidget(text("Silence à Paris"))
     hours=[]
@@ -86,7 +87,8 @@ def review_all(win):
     box,v=win.dialog("Versions des dépôts",820)
     box.resize(820,min(710,win.height()))
     fields=[]
-    status=text("Corrige une version installée en choisissant une publication ou en saisissant sa référence.",13,DIM,wrap=True)
+    status=text("",13,DIM,wrap=True)
+    notice(status,"Corrige une version installée en choisissant une publication ou en saisissant sa référence.","blue")
     v.addWidget(status)
     body,items=line(False,8,(2,2,10,10))
     listing=scroll(body)
@@ -95,21 +97,31 @@ def review_all(win):
     for row in sorted([x for x in win.rows if x[2]],key=lambda x:win.alias(x[0]).casefold()):
         r=row[3]["source"]
         card=Card(pad=11)
-        bar,h=line(True,12)
+        narrow=win.screen().availableGeometry().width()<580
+        bar,h=line(True,8)
+        h.addWidget(win.avatar(row[0],32))
         info,col=line(False,4)
         col.addWidget(text(win.alias(row[0]),14,INK,True,elide=True))
         col.addWidget(text("Téléchargée · "+(r.get("downloaded") or "—"),12,DIM,elide=True))
-        col.addWidget(text("Disponible · "+(r["summary"].get("tag") or "—"),12,DIM,elide=True))
+        summary=r["summary"]
+        tag=summary.get("tag")
+        stable=summary.get("installedPreview") and tag==summary.get("stable")
+        remote=("Dernière stable · " if stable else "Disponible · ")+tag if tag else summary["status"]
+        col.addWidget(text(remote,12,DIM,elide=True))
         h.addWidget(info,1)
+        if narrow:
+            card.col.addWidget(bar)
+            bar,h=line(True,8)
         field=version_field(r)
         field.setAccessibleName("Version installée · "+win.alias(row[0]))
-        h.addWidget(text("Installée",13,DIM))
+        preview=summary.get("installedPreview")
+        h.addWidget(text("Préversion installée" if preview else "Installée",13,COLORS["purple"] if preview else DIM))
         h.addWidget(field,1)
         card.col.addWidget(bar)
         items.addWidget(card)
         fields.append((r,field))
     items.addStretch()
-    if not fields:status.setText("Aucun dépôt suivi.")
+    if not fields:notice(status,"Aucun dépôt suivi.","gray")
     bar,h=line(True)
     h.addWidget(button("Annuler",box.reject))
     h.addStretch()
@@ -121,7 +133,7 @@ def review_all(win):
             if not valid_version(r,tag):
                 field.setFocus()
                 listing.ensureWidgetVisible(field)
-                return status.setText("Version incorrecte · "+compact(r["name"],24))
+                return notice(status,"Version incorrecte · "+compact(r["name"],24),"red")
             edits.append(patch(r,"local",tag))
         box.accept()
         if edits:win.send(*edits)

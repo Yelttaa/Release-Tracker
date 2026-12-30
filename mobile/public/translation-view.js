@@ -1,6 +1,6 @@
 // Les notes et l'état reflètent exclusivement la réponse du relais. Aucune
 // inférence côté téléphone et aucune URL externe pour la traduction.
-import {escape as e,group,panel,btn,clock,short} from './ui.js'
+import {escape as e,group,panel,btn,clock,short,feedback} from './ui.js'
 import {icon} from './art.js'
 
 const modes={auto:'Automatique',summary:'Toujours résumer',full:'Traduction intégrale',original:'Texte original uniquement'}
@@ -75,22 +75,30 @@ export function stateOf(p){
   if(known.includes(p.aiStatus))return p.aiStatus
   return p.translated&&validNotes(p.notes)?'ready':'unavailable'
 }
+function statusLevel(p){
+  const state=stateOf(p)
+  if(['original','ready'].includes(state))return 'success'
+  if(['retry','quota','partial'].includes(state))return 'warning'
+  if(state==='failed')return 'error'
+  if(state==='working')return 'info'
+  return 'neutral'
+}
 export function statusText(p,now=Date.now()){
   const state=stateOf(p)
   const after=positiveTime(p.aiAfter)&&p.aiAfter>now
   const rank=Number.isInteger(p.aiPosition)&&p.aiPosition>0?' · position '+p.aiPosition:''
   switch(state){
-    case 'working':return p.aiKind==='summary'?'🟣 Génération du résumé intelligent…':'🔵 Traduction en cours…'
-    case 'queued':return '⏳ Traduction en attente'+rank+(after?' · reprise le '+when(p.aiAfter):'')
-    case 'retry':return !after?'🟠 Nouvelle tentative en attente':
-      p.aiAfter-now<3600000?'🟠 Nouvelle tentative dans '+Math.ceil((p.aiAfter-now)/60000)+' min':
-        '🟠 Nouvelle tentative le '+when(p.aiAfter)
-    case 'quota':return '🟡 Quota atteint'+(after?' · reprise estimée le '+when(p.aiAfter):'')
-    case 'failed':return '🔴 Traduction temporairement indisponible.'
-    case 'original':return '🟢 Texte déjà en français.'
-    case 'ready':return p.aiKind==='summary'?'🟢 Résumé généré automatiquement.':'🟢 Traduction terminée'
-    case 'partial':return '🟠 Traduction partielle'+(after?' · prochain essai le '+when(p.aiAfter):'')
-    default:return '⚪ Traduction temporairement indisponible.'
+    case 'working':return p.aiKind==='summary'?'Génération du résumé intelligent…':'Traduction en cours…'
+    case 'queued':return 'Traduction en attente'+rank+(after?' · reprise le '+when(p.aiAfter):'')
+    case 'retry':return !after?'Nouvelle tentative en attente':
+      p.aiAfter-now<3600000?'Nouvelle tentative dans '+Math.ceil((p.aiAfter-now)/60000)+' min':
+        'Nouvelle tentative le '+when(p.aiAfter)
+    case 'quota':return 'Quota atteint'+(after?' · reprise estimée le '+when(p.aiAfter):'')
+    case 'failed':return 'Traduction temporairement indisponible.'
+    case 'original':return 'Texte déjà en français.'
+    case 'ready':return p.aiKind==='summary'?'Résumé généré automatiquement.':'Traduction terminée'
+    case 'partial':return 'Traduction partielle'+(after?' · prochain essai le '+when(p.aiAfter):'')
+    default:return 'Traduction temporairement indisponible.'
   }
 }
 export function available(p,kind){
@@ -149,7 +157,7 @@ export function translationBlock(s,r,p,offline,choice=''){
       '" data-view="'+key+'" aria-pressed="'+active+'"'+(disabled?' disabled':'')+'>'+title+'</button>'
   }
   const action=(key,mark,title)=>btn(key,icon(mark,18)+title,'row','',p.id)
-  const status=mode!=='original'&&source?'<p role="status" class="sub" data-ai-status="'+e(p.id)+'">'+e(statusText(p))+'</p>':''
+  const status=mode!=='original'&&source?'<p role="status" class="sub" data-ai-status="'+e(p.id)+'">'+feedback(statusText(p),statusLevel(p))+'</p>':''
   const original=p.original?'<details'+(translated?'':' open')+'><summary>Texte original</summary>'+
     '<p class="original">'+e(plain(p.original))+'</p></details>':source?
     '<p class="muted">'+(offline?'Texte original consultable en ligne.':p.notesError?'Texte original indisponible.':'Chargement du texte original…')+'</p>'+

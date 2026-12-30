@@ -34,6 +34,12 @@ POLL_MS = (900, 1500, 2200, 3200, 5000, 8000, 15000, 30000)
 NOTE_FIELDS = ("aiRevision", "aiState", "aiPosition", "aiAfter", "aiKind")
 
 
+def notice(field,message,tone):
+    symbol={"green":"✓","red":"✕","orange":"⚠","blue":"ⓘ","gray":"•"}[tone]
+    field.setText(symbol+"  "+message if message else "")
+    field.setStyleSheet(f"font-size:13px;color:{COLORS[tone]};background:transparent")
+
+
 def _when(ms):
     if type(ms) not in (int, float) or not ms:
         return "—"
@@ -47,7 +53,7 @@ def status(p):
     state = p.get("aiState") or p.get("aiStatus")
     label, color = STATES.get(state, STATES["unavailable"])
     if state == "working" and p.get("aiKind") == "summary":
-        label, color = "Génération du résumé intelligent…", "purple"
+        label, color = "Génération du résumé intelligent…", "blue"
     if state == "ready" and p.get("aiKind") == "summary":
         label = "Résumé généré automatiquement."
     position = p.get("aiPosition")
@@ -129,12 +135,17 @@ def _call(operation):
     try:
         return operation(), ""
     except (OSError, ValueError, TimeoutError) as error:
+        import windows
+        safe = windows.error_message(error)
         if hasattr(error, "close"):
             error.close()
+        public=getattr(error,"public_message",None)
+        if isinstance(public,str) and public in windows.PUBLIC_ERRORS:
+            return None,safe
         return None, {429:"Trop de demandes. Réessaie plus tard.", 404:"Publication indisponible.",
                       409:"Données modifiées. Vérifie la dernière synchronisation.",
                       400:"Demande refusée. Vérifie les réglages."}.get(getattr(error, "code", 0),
-                      "Relais indisponible. Vérifie la connexion.")
+                      safe)
 
 
 class Reader(QWidget):
@@ -150,6 +161,7 @@ class Reader(QWidget):
         self.texts = {}
         self.retry_at = self.failures = 0
         self.feedback = ""
+        self.feedback_tone = "gray"
         self.poll_count = 0
         self.poll_timer = QTimer(self)
         self.poll_timer.setSingleShot(True)
@@ -159,13 +171,14 @@ class Reader(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(11)
-        row, h = line(True)
+        wide = win.screen().availableGeometry().width() >= 500
+        row, h = line(wide)
         self.kind = badge(KINDS["original"], win.accent)
         self.state = text("", 13, DIM, wrap=True)
         h.addWidget(self.kind)
         h.addWidget(self.state, 1)
         layout.addWidget(row)
-        row, h = line(True, 7)
+        row, h = line(wide, 7)
         self.controls = {}
         for key, title in (("summary", "Résumé français"), ("full", "Traduction intégrale"),
                            ("original", "Texte original")):
@@ -184,12 +197,12 @@ class Reader(QWidget):
         layout.addWidget(self.body, 1)
         self.hint = text("", 12, DIM, wrap=True)
         layout.addWidget(self.hint)
-        row, h = line(True, 8)
+        row, h = line(wide, 8)
         self.retry = button("Relancer la traduction", lambda:self.request("retry"), "update")
         self.copy = button("Copier la traduction", self.copy_text, "copy")
         h.addWidget(self.retry)
         h.addWidget(self.copy)
-        h.addStretch()
+        if wide:h.addStretch()
         layout.addWidget(row)
         _watch(win, box, self.sync)
         if self.rid and publication.get("detail"):
@@ -278,6 +291,7 @@ class Reader(QWidget):
                     or (type(data.get("aiRevision")) is int and data["aiRevision"] < token[1])
                     or (data.get("unchanged") and (not check or data.get("aiRevision") != token[1]))):
                 self.feedback = error or "Notes non synchronisées. Nouvelle lecture au prochain contrôle."
+                self.feedback_tone = "red" if error else "orange"
                 self.failures += 1
                 self.retry_at = time.monotonic() + (3, 10, 30, 60)[min(self.failures - 1, 3)]
             else:
@@ -333,6 +347,7 @@ class Reader(QWidget):
             return
         self.requesting = True
         self.feedback = "Envoi de la demande…"
+        self.feedback_tone = "blue"
         self.show_text()
         client = self.win.client
         def send():
@@ -344,6 +359,7 @@ class Reader(QWidget):
             if self.active():
                 self.requesting = False
                 self.feedback = error or "Demande transmise au relais."
+                self.feedback_tone = "red" if error else "green"
                 if not error:
                     self.wanted = kind if kind != "retry" else None
                     self.poll_count = 0
@@ -356,6 +372,7 @@ class Reader(QWidget):
         if self.rendered and self.rendered != "original":
             QApplication.clipboard().setText(self.body.toPlainText())
             self.feedback = "Traduction copiée."
+            self.feedback_tone = "green"
             self.show_text()
 
     def show_text(self):
@@ -379,10 +396,9 @@ class Reader(QWidget):
         self.rendered = selected
         self.kind.setText(KINDS.get(selected, "Publication"))
         label, color = ("", DIM) if mode == "original" or p.get("withdrawn") else status(p)
-        self.state.setText(label)
-        self.state.setStyleSheet(f"font-size:13px;color:{color};background:transparent")
+        notice(self.state,label,next((key for key,value in COLORS.items() if value==color),"gray"))
         self.hint.setVisible(bool(self.feedback))
-        self.hint.setText(self.feedback)
+        notice(self.hint,self.feedback,self.feedback_tone)
         state = p.get("aiState") or p.get("aiStatus")
         if not self.pending() or self.fetching:
             self.poll_timer.stop()
@@ -521,7 +537,7 @@ class Preferences:
             issue = "Les préférences ont changé sur un autre appareil. Relis-les avant d’enregistrer."
         elif values and values["summaryAt"] <= values["simpleAt"]:
             issue = "Le seuil du résumé doit dépasser celui de la simplification."
-        self.message.setText(issue)
+        notice(self.message,issue,"orange")
         self.message.setVisible(bool(issue))
         self.save.setEnabled(not issue and self.dirty())
 
@@ -530,7 +546,7 @@ class Preferences:
             return
         client, target, values = self.win.client, self.target, self.read()
         if "translation-settings-" + target in self.win.pending:
-            self.message.setText("Synchronisation des préférences en cours.")
+            notice(self.message,"Synchronisation des préférences en cours.","blue")
             self.message.show()
             return
         self.saving = True
@@ -538,7 +554,7 @@ class Preferences:
         self.card.setEnabled(False)
         if self.local is not None:
             self.local.setEnabled(False)
-        self.message.setText("Synchronisation des préférences…")
+        notice(self.message,"Synchronisation des préférences…","blue")
         self.message.show()
         def send():
             return client.change(kind="translationSettings", target=target, value=values)
@@ -550,7 +566,7 @@ class Preferences:
                     if self.local is not None:
                         self.local.setEnabled(True)
                     self.validate()
-                    self.message.setText(error)
+                    notice(self.message,error,"red")
                     self.message.show()
                 else:
                     self.box.accept()

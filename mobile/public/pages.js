@@ -3,9 +3,9 @@ import {translationBlock,translationForm,diagnostics} from './translation-view.j
 import {downloadSheet,typeField,assetEditor} from './downloads-view.js'
 import {repoTypes,typeOf,selectedAssets,downloadOptions,cleanupAllowed} from './downloads73.js'
 import {availableFiles,format,isArchive} from './assets.js'
-import {versions,compare,counts,installation,statistics} from './versions.js'
+import {versions,compare,counts,installation,statistics,preview,MAX_ACTIVE} from './versions.js'
 import {icon,avatar} from './art.js'
-import {escape as e,btn,clock,short,requestDay,dayLabel,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
+import {escape as e,btn,clock,short,requestDay,dayLabel,hasUpdate,releases,findRelease,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor,feedback} from './ui.js'
 
 const field=(label,value)=>`<div class="row"><span class="grow">${label}</span><strong>${e(value||'—')}</strong></div>`
 const action=(kind,id,mark,name,cls='secondary')=>btn(kind,icon(mark,19)+name,cls,'',id)
@@ -39,18 +39,36 @@ function filePicker(options,r,p,queue){
 }
 const active=j=>!['done','cancelled','error'].includes(j.state)
 const states={error:'Échec',queued:'En attente',running:'Téléchargement',checking:'Vérification',extracting:'Extraction en cours',paused:'En pause',done:'Extraction terminée',cancelled:'Annulé'}
-function versionLine(r){
-  if(!r.active)return 'Suivi suspendu'
-  const value=r.local?'Installée · '+e(r.local):r.downloaded?'Téléchargée · '+e(r.downloaded):'Non renseignée'
-  return value+(hasUpdate(r)?' → <b>'+e(versions(r).tag)+'</b>':!r.local&&!r.downloaded&&r.tag?' · '+e(r.tag):'')
+function statusBadge(r,v){
+  const level=!r.active?'neutral':r.fetchStatus==='quota'?'warning':
+    r.failed||['error','inaccessible','full'].includes(r.fetchStatus)?'error':
+    /préversion/i.test(v.status)?'preview':v.update||r.fetchStatus==='pending'?'info':
+    /^(À jour|Installée|Téléchargée|Extraite)/.test(v.status)?'success':'neutral'
+  return '<span class="repo-state" data-level="'+level+'">'+
+    (level==='error'?icon('error',15):level==='warning'?icon('warning',15):level==='info'?icon('info',15):level==='success'?icon('check',15):'')+
+    '<span>'+e(v.status)+'</span></span>'
+}
+function versionLine(r,v){
+  if(!r.active)return statusBadge(r,v)
+  const current=r.local||r.downloaded
+  const date=v.publishedAt?' · '+short(v.publishedAt):''
+  const local=current?(r.local?'Installée':'Téléchargée')+' · '+e(current)+(v.tag===current?date:''):''
+  const label=v.tag===v.beta?'Préversion':v.tag===v.stable?'Dernière stable':'Disponible'
+  const remote=v.tag&&v.tag!==current?label+' · '+e(v.tag)+date:''
+  return (local?'<span class="sub">'+local+'</span>':'')+(remote?'<span class="sub">'+remote+'</span>':'')+statusBadge(r,v)
 }
 export function repoList(s,filter,query,type=''){
-  const list=s.repos.filter(r=>(!type||type===typeOf(r))&&(filter==='off'?!r.active:filter==='updates'?hasUpdate(r):
-    filter==='fav'?r.star&&r.active:r.active)&&
-    (r.name+' '+r.owner+'/'+r.slug+' '+(r.category||'')).toLowerCase().includes(query.trim().toLowerCase()))
-  return list.length?panel(list.map(r=>`<div class="row source">${btn('repoInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+(hasUpdate(r)?' <i class="unread"></i>':'')+'</strong><span class="sub">'+
-    versionLine(r)+'</span></span>','profile','',r.id)}
-    ${btn('star',icon('star',21,r.star),'round '+(r.star?'gold':''),r.star?'Retirer des favoris':'Ajouter aux favoris',r.id)}</div>`).join('')):empty('Aucun dépôt à afficher','repo')
+  const search=query.trim().toLowerCase()
+  const list=s.repos.filter(r=>(!type||type===typeOf(r))&&(filter==='off'?!r.active:filter==='fav'?r.star&&r.active:r.active)&&
+    (!search||(r.name+' '+r.owner+'/'+r.slug+' '+(r.category||'')).toLowerCase().includes(search)))
+  const body=list.map(r=>{
+    const v=versions(r)
+    if(filter==='updates'&&!v.update)return ''
+    return `<div class="row source">${btn('repoInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong>'+
+      versionLine(r,v)+'</span>','profile','',r.id)}
+      ${btn('star',icon('star',21,r.star),'round '+(r.star?'gold':''),r.star?'Retirer des favoris':'Ajouter aux favoris',r.id)}</div>`
+  }).join('')
+  return body?panel(body):empty('Aucun dépôt à afficher','repo')
 }
 export function repos(s,f,q,type=''){
   const scope=s.repos.filter(r=>!type||type===typeOf(r))
@@ -62,13 +80,13 @@ export function repos(s,f,q,type=''){
     choice('filter',f,[['all','Suivis'],['fav','Favoris'],['updates','Mises à jour'],['off','Retirés']].map(([key,label],i)=>[key,label+'<span class="total">'+counts[i]+'</span>']))+
     '<div id="results">'+repoList(s,f,q,type)+'</div>'
 }
-export function alerts(s,f,q='',source=''){
+export function alerts(s,f,q='',source='',limit=60){
   const search=q.trim().toLowerCase()
   const list=releases(s).filter(({p,r})=>!p.dismissed&&(!source||source===r.id)&&
-    (f==='all'||(f==='new'?!p.read:p.beta))&&
+    (f==='all'||(f==='new'?!p.read:preview(p)))&&
     (!search||[r.name,p.tag,p.original||'',...(p.notes||[]).flat()].join(' ').toLowerCase().includes(search)))
   const days=new Map()
-  for(const entry of list){
+  for(const entry of list.slice(0,limit)){
     const day=dayLabel(entry.p.at)
     if(!days.has(day))days.set(day,[])
     days.get(day).push(entry)
@@ -80,7 +98,8 @@ export function alerts(s,f,q='',source=''){
     choice('alerts',f,[['all','Toutes'],['new','Non lues · '+unread(s)],['beta','Préversions']])+
     ([...days].map(([day,entries])=>'<section class="day"><h2>'+day+'</h2>'+panel(entries.map(v=>
       '<div class="swipe"><div class="tools">'+action('toggleRead',v.p.id,'bell',v.p.read?'Non lue':'Lue','')+
-      action('dismiss',v.p.id,'trash','Supprimer','erase')+'</div>'+releaseRow(v,true)+'</div>').join(''))+'</section>').join('')||empty('Aucune alerte ici','bell'))
+      action('dismiss',v.p.id,'trash','Supprimer','erase')+'</div>'+releaseRow(v,true)+'</div>').join(''))+'</section>').join('')||empty('Aucune alerte ici','bell'))+
+    (list.length>limit?btn('moreAlerts','Afficher la suite · '+(list.length-limit)+' restantes','secondary wide space'):'')
 }
 export function cleanupLabel(at){
   const mins=Math.ceil((at-Date.now())/60000)
@@ -102,7 +121,7 @@ function alternatives(s,r,j){
     availableFiles(s,p).some(a=>!a.pending&&(!a.job||a.job.state==='done')))
 }
 function unavailableMessage(s,r,j){
-  return '<p class="missing-file">Le fichier demandé n’est plus disponible sur GitHub.</p>'+
+  return '<p class="missing-file">'+feedback('Le fichier demandé n’est plus disponible sur GitHub.','error')+'</p>'+
     (alternatives(s,r,j).length?action('alternatives',j.id,'box','Choisir une autre version','secondary wide'):
       '<p class="sub">Aucune autre version à télécharger pour le moment.</p>')
 }
@@ -123,10 +142,10 @@ function jobCard(s,j,offline,position){
   return `<article class="job"><div class="row">${btn('jobInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(j.tag||p.tag)+' · '+e(j.file||p.file)+(size?' · '+amount(size):'')+'</span></span>'+icon('right',14),'profile','Détails du transfert · '+r.name,j.id)}
     ${pause?j.state==='paused'?control('resume','play','Reprendre'):control('pause','pause','Mettre en pause'):''}
     ${active(j)&&j.state!=='extracting'?control('cancel','cross','Annuler le transfert'):''}</div>
-    <div class="split"><span>${status}</span><b>${active(j)?pct+' %':date(j.at)}</b></div>
+    <div class="split">${feedback(status,stale?'warning':j.state==='error'?'error':j.recycled||['queued','paused','cancelled'].includes(j.state)?'neutral':j.state==='done'?'success':'info')}<b>${active(j)?pct+' %':date(j.at)}</b></div>
     ${active(j)?'<progress aria-label="Progression" value="'+pct+'" max="100"></progress><div class="split"><span>'+amount(mb)+' sur '+amount(size)+'</span>'+(running&&speed?'<span>'+amount(speed)+'/s · '+(remaining>=60?Math.ceil(remaining/60)+' min':remaining+' s')+'</span>':'')+'</div>':''}
     ${stale?'<p class="sub">'+states[j.state]+' · '+date(j.at)+'</p>':''}
-    ${unavailable(j)?unavailableMessage(s,r,j):j.error?'<p class="red">'+e(j.error)+'</p>'+action('retry',j.id,'refresh','Réessayer','secondary wide'):''}
+    ${unavailable(j)?unavailableMessage(s,r,j):j.error?'<p class="red">'+feedback('Échec du transfert ou de la vérification.','error')+'</p>'+action('retry',j.id,'refresh','Réessayer','secondary wide'):''}
     ${j.verified?'<p class="proof">'+icon('check',16)+'Intégrité vérifiée</p>':''}
     ${j.recycled?(r.active&&!p.withdrawn&&p.file?action('detail',p.id,'download','Voir la publication','row'):''):
       j.fileOnly&&j.state==='done'?action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):j.extracted||j.zipOnly&&j.state==='done'?'<p class="sub">'+(j.count?j.count+' fichier'+(j.count>1?'s':'')+' · ':'')+(j.removed?'Archive supprimée':'Archive conservée')+'</p>'+action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):''}
@@ -142,7 +161,7 @@ export function transfers(s,offline){
     const release=source?.releases.find(p=>p.id===c.target)
     const file=c.file||release?.file
     const label='Annuler la demande · '+(file||source?.name||'Téléchargement')
-    return '<div class="row request"><div class="grow"><strong>'+e(source?.name)+' · '+e(c.tag||release?.tag)+'</strong>'+
+    return '<div class="row request">'+(source?avatar(source):'')+'<div class="grow"><strong>'+e(source?.name)+' · '+e(c.tag||release?.tag)+'</strong>'+
       '<span class="sub">'+e(file)+'</span>'+
       (c.requestedAt?'<span class="sub">Demandé le '+requested(c.requestedAt)+'</span>':'')+
       (c.sent?'<span class="sub">Transmise au PC</span>':'')+'</div>'+
@@ -156,7 +175,7 @@ export function transfers(s,offline){
       (c.sent?'<span class="sub">Transmise</span>':btn('withdraw',icon('cross',18),'round control','Retirer la commande',c.id))+'</div>'
   }).join('')
   return title('Téléchargements',btn(s.demo?'devices':'connection',icon('pc'),'fab','État du PC'))+
-    '<p class="muted">'+(offline?'Hors ligne · Progression non actualisée':s.pc?(s.demo?'PC simulé en ligne':'PC connecté'):pending?waitingForPC:'PC hors ligne')+'</p>'+
+    '<p class="muted">'+feedback(offline?'Hors ligne · Progression non actualisée':s.pc?(s.demo?'PC simulé en ligne':'PC connecté'):pending?waitingForPC:'PC hors ligne',offline?'warning':s.pc?'success':'neutral')+'</p>'+
     (pending?group((downloads.length===1?'Demande':'Demandes')+' en attente · '+downloads.length,panel(pending)+
       (withdrawable(s).length?btn('withdrawAll','Annuler toutes les demandes','danger wide space'):'')):'')+
     (other?group('Commandes',panel(other)):'')+
@@ -188,7 +207,7 @@ export function settings(s){
     '<p class="foot">Release Tracker Unified · '+(s.demo?'Démonstration locale':'Relais privé')+'</p>'
 }
 function publication(s,key,offline,translationView){
-  const found=releases(s).find(v=>v.p.id===key)
+  const found=findRelease(s,key)
   if(!found)return empty('Publication indisponible')
   const {p,r}=found
   const watch=typeOf(r)==='watch'
@@ -206,16 +225,16 @@ function publication(s,key,offline,translationView){
     !selectable&&(archive||waiting)?action('go','download','download',waiting?(queue?waitingForPC:'Demande en attente'):jobLabel(archive),'primary'):
     action('download',p.id,'download',queue?'Mettre en attente sur PC':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
-    <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
+    <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${preview(p)?'beta':''}">${preview(p)?'Préversion':'Stable'}</span></div>
     ${options.length===1&&archive?.recycled?'<p class="muted space">Dossier mis à la corbeille sur le PC.</p>':
       r.downloadedRelease===p.id&&!r.downloadRecycled?'<p class="muted space">'+
         (r.extracted&&isArchive(archive?.file||p.file)?'Version téléchargée et extraite sur le PC':'Version téléchargée sur le PC')+'</p>':''}
     ${translationBlock(s,r,p,offline,translationView)}
     ${!p.withdrawn&&!watch?filePicker(options,r,p,queue):''}
     ${!p.withdrawn&&!p.missing&&!p.labOnly&&!p.ambiguousAssets&&!watch&&(options.length>1||options.length&&r.assetPolicy)?action('roles',p.id,'settings','Rôle des fichiers','row'):''}
-    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length||options.length>1&&downloadOptions(s,r).autoDownload&&!r.assetPolicy)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
+    ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length||options.length>1&&downloadOptions(s,r).autoDownload&&!r.assetPolicy)?'<p class="muted space">'+feedback('Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.','warning')+'</p>':''}
     <div class="pc-line">${pcButton(s,offline)}</div>
-    ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(options.length?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
+    ${p.withdrawn?'<p class="muted space">'+feedback('Publication retirée ou devenue privée.','warning')+'</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">'+feedback('Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.','warning')+'</p>':!ignored?'<div class="stack">'+(options.length?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
     ${!p.withdrawn&&!watch&&options.length===1&&!waiting&&archive?.state==='done'&&!archive.recycled?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
     ${!watch&&p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
     <a class="row" href="${urlFor(r,p)}" rel="noopener noreferrer" target="_blank">${icon('link',18)} Publication GitHub</a>
@@ -225,7 +244,7 @@ function publication(s,key,offline,translationView){
 export function sheet(s,type,key,offline,translationView){
   switch(type){
     case 'roles':{
-      const {r,p}=releases(s).find(v=>v.p.id===key)||{}
+      const {r,p}=findRelease(s,key)||{}
       return ['Rôle des fichiers',p&&typeOf(r)!=='watch'?assetEditor(r,p):empty('Publication indisponible')]
     }
     case 'downloadSettings':return downloadSheet(s,key)
@@ -278,12 +297,15 @@ export function sheet(s,type,key,offline,translationView){
       if(!r)return ['Dépôt',empty('Dépôt indisponible')]
       const v=versions(r)
       const watch=typeOf(r)==='watch'
-      const badges=p=>[[compare(r.local,p.tag)===0,'Installée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[p.beta||v.beta===p.tag,'Préversion']]
-        .filter(([yes])=>yes).map(([,label])=>'<span>'+label+'</span>').join('')
+      const badges=p=>[[compare(r.local,p.tag)===0,'Installée'],[r.downloaded===p.tag,'Téléchargée'],[v.stable===p.tag,'Dernière stable'],[preview(p),'Préversion']]
+        .filter(([yes])=>yes).map(([,label])=>'<span'+(label==='Préversion'?' class="beta"':'')+'>'+label+'</span>').join('')
       return ['Dépôt','<div class="row sheet-head">'+avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(r.owner)+'</span></span></div>'+
-        panel(field('État',v.status)+field('Installée',r.local)+field('Téléchargée sur PC',r.downloaded)+
-          field('Disponible sur GitHub',v.tag||v.beta)+
-          (v.stable&&v.beta?field(v.tag===v.beta?'Dernière stable':'Dernière préversion',v.tag===v.beta?v.stable:v.beta):'')+
+        panel('<div class="row"><span class="grow">État</span>'+statusBadge(r,v)+'</div>'+
+          field('Installée',r.local||'Version inconnue')+field('Téléchargée sur PC',r.downloaded)+
+          (v.sourceStatus&&v.sourceStatus!==v.status?field('GitHub',v.sourceStatus):'')+
+          (v.stable?field('Dernière stable',v.stable):'')+(v.beta?field('Dernière préversion',v.beta):'')+
+          (v.tag&&v.tag!==v.stable&&v.tag!==v.beta?field('Disponible sur GitHub',v.tag):'')+
+          (v.publishedAt?field(v.beta&&v.stable?(v.tag===v.beta?'Préversion publiée le':'Stable publiée le'):'Publiée le',requested(v.publishedAt)):'')+
           (r.downloadedAt?field('Dernier téléchargement',date(r.downloadedAt)):''))+
         (r.local?'<p class="muted hint">'+installation(r)+' · Suivi dans Release Tracker uniquement.</p>':'')+
         (r.downloaded&&r.local!==r.downloaded?action('markDownloaded',r.id,'check','Marquer comme installée','primary wide space'):'')+
@@ -299,7 +321,7 @@ export function sheet(s,type,key,offline,translationView){
           (r.active?action('downloadSettings',r.id,'settings','Options et nettoyage','row'):''))))+
         action('repoCopy',r.id,'copy','Copier le lien GitHub','row')+btn('follow',r.active?'Retirer du suivi':'Réactiver le suivi',(r.active?'danger':'primary')+' wide space','',r.id)]
     }
-    case 'add':return ['Ajouter un dépôt','<form data-form="add"><label>URL GitHub<input name="value" type="url" required autocomplete="off" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']
+    case 'add':return ['Ajouter un dépôt','<form data-form="add" novalidate><label>URL GitHub<input name="value" type="url" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://github.com/auteur/projet"></label><p class="muted">'+(s.demo?'Essai local uniquement. Utilise une adresse fictive, sans identifiant privé.':'Dépôt public uniquement. Le PC n’accepte que les sources autorisées localement.')+'</p><p class="space">'+feedback(s.repos.filter(r=>r.active).length+' / '+MAX_ACTIVE+' dépôts actifs','info')+'</p><button class="primary wide space">Ajouter au suivi</button></form>']
     case 'history':return ['Historique et statistiques',[7,30].map(days=>{
       const v=statistics(s,days)
       return group(days+' jours · UTC',panel(field('Contrôles réussis',v.success)+field('Téléchargements',String(v.downloads))+

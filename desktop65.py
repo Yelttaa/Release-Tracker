@@ -306,10 +306,11 @@ class Window(QMainWindow):
             try:self.results.put((key,done,work(),None))
             except Exception as exc:
                 code=getattr(exc,"code",None)
-                if hasattr(exc,"close"):exc.close()
-                error={403:"Accès refusé ou limite GitHub atteinte.",429:"Trop de requêtes. Réessaie plus tard.",
+                error=self.report_error(exc) if getattr(self,"unified",False) else {
+                       403:"Accès refusé ou limite GitHub atteinte.",429:"Trop de requêtes. Réessaie plus tard.",
                        404:"Ressource indisponible.",401:"Connexion refusée. Vérifie le jeton."}.get(code,
                        "Opération impossible. Vérifie la connexion et les données.")
+                if hasattr(exc,"close"):exc.close()
                 self.results.put((key,None,None,"" if quiet else error))
         self.tasks.submit(run)
 
@@ -329,7 +330,9 @@ class Window(QMainWindow):
             self.pending.discard(key)
             if error is not None:
                 if key=="check":self.check_message="Demande non confirmée"
-                if error:self.say(error)
+                if error:
+                    if getattr(self,"unified",False):self.say(error,"red")
+                    else:self.say(error)
             else:done(payload)
         if not self.isVisible():return
         now=time.monotonic()
@@ -647,6 +650,19 @@ class Window(QMainWindow):
 
     def table_size(self):
         area=self.width()-self.sidebar.width()-52
+        if getattr(self,"unified",False):
+            narrow=area<670
+            widths=(40,0,85,96,0,0,152) if narrow else (46,0,119,124,111,118,221)
+            for i,width in enumerate(widths):
+                if width:self.tree.setColumnWidth(i,width)
+            self.tree.setColumnHidden(5,area<956)
+            self.tree.setColumnHidden(4,area<836)
+            if getattr(self.tree,"compact_status",None)!=narrow:
+                self.tree.compact_status=narrow
+                for marker,width in getattr(self.tree,"long_status",()):
+                    marker.setWordWrap(narrow)
+                    marker.setFixedSize(146 if narrow else width,42 if narrow else 24)
+            return
         for i,width in enumerate((40,0,84,98) if area<610 else (46,0,98,110)):
             if width:self.tree.setColumnWidth(i,width)
         self.tree.setColumnHidden(5,area<865)
@@ -1047,7 +1063,7 @@ class Window(QMainWindow):
             if self.query.strip().casefold() not in (name+" "+self.alias(name)+" "+cat).casefold():return False
             if self.page==2:return model.identified(rt,row)
             return {"Tous":True,"Suivis":active,"Favoris":star and active,"Retirés":not active,
-                    "En erreur":active and m.get("failed"),"Préversions":m.get("beta"),
+                    "En erreur":active and m.get("failed"),"Préversions":m.get("beta") or m.get("unified",{}).get("installedPreview"),
                     "Inconnus":not m.get("local")}[self.mode]
         def version(v):
             return tuple((1,int(s)) if s.isdigit() else (0,s.lower()) for s in re.split(r"([0-9]{1,9})",v or ""))
@@ -1060,14 +1076,47 @@ class Window(QMainWindow):
         selected={r[0] for r in self.selection()} if hasattr(self,"visible") else set()
         self.visible=sorted(filter(matches,self.rows),key=order,reverse=self.order[1])
         t.setUpdatesEnabled(False)
-        t.setRowCount(0)
+        t.long_status=[]
+        # Une pulsation du PC, un transfert ou la saisie d'un filtre ne doivent
+        # pas reconstruire les boutons et les avatars des lignes inchangées.
+        kept={}
+        if getattr(self,"unified",False):
+            keys=[]
+            for name,star,active,m in self.visible:
+                keys.append((name,star,active,m["source"]["id"],m["source"].get("avatar"),
+                    self.alias(name),self.cfg.get("categories",{}).get(name.lower(),""),
+                    m.get("local"),m.get("tag"),m.get("published"),m.get("checked"),
+                    m.get("beta"),m["unified"].get("installedPreview"),m["unified"].get("stable"),
+                    model.status(rt,[name,star,active,m],running),name.lower() in self.edits,self.accent))
+            old=getattr(t,"display_keys",[])
+            positions={key:i for i,key in enumerate(keys)}
+            previous=-1
+            remove=[]
+            for i,key in enumerate(old):
+                position=positions.get(key,-1)
+                if position<=previous:
+                    remove.append(i)
+                else:
+                    kept[position]=getattr(t,"status_rows",{}).get(i)
+                    previous=position
+            if len(remove)==len(old):t.setRowCount(0)
+            else:
+                for i in reversed(remove):t.removeRow(i)
+            t.display_keys=keys
+        else:t.setRowCount(0)
+        t.status_rows={}
         t.horizontalHeader().setSortIndicatorShown(True)
         t.horizontalHeader().setSortIndicator(self.order[0],Qt.DescendingOrder if self.order[1] else Qt.AscendingOrder)
         for i,row in enumerate(self.visible):
+            if i in kept:
+                if kept[i]:
+                    t.status_rows[i]=kept[i]
+                    t.long_status.append(kept[i])
+                continue
             name,star,active,m=row
             fill(t,i,["","",m.get("local") or "—",m.get("tag","—"),rt.date_text(rt.publication(m)),
                       rt.date_text(m.get("checked"),"%d/%m %H:%M"),""])
-            b=button("",lambda r=row:self.edit([r],"star2"),"star","quiet")
+            b=button("",lambda n=name:self.edit([r for r in self.visible if r[0]==n],"star2"),"star","quiet")
             b.setIcon(icon("star",COLORS["orange"] if star else DIM,star))
             b.setToolTip("Retirer des favoris" if star else "Ajouter aux favoris")
             b.setFixedHeight(34)
@@ -1085,9 +1134,31 @@ class Window(QMainWindow):
             t.setCellWidget(i,1,bar)
             title,color=model.status(rt,row,running)
             if name.lower() in self.edits:title,color="En attente","orange"
-            elif title=="Version inconnue":title="Non détectée"
+            elif title=="Version inconnue" and "unified" not in m:title="Non détectée"
             bar,h=line(True,1,(2,0,0,1))
-            h.addWidget(badge(title,COLORS[color]),0,Qt.AlignVCenter)
+            marker=badge(title,COLORS[color])
+            if "unified" in m:
+                u=m["unified"]
+                t.item(i,6).setToolTip(title)
+                width=marker.sizeHint().width()+2
+                if width>146:
+                    t.status_rows[i]=(marker,width)
+                    t.long_status.append((marker,width))
+                    marker.setWordWrap(t.compact_status)
+                    marker.setFixedSize(146 if t.compact_status else width,42 if t.compact_status else 24)
+                if u.get("installedPreview"):
+                    t.item(i,2).setForeground(QColor(COLORS["purple"]))
+                    t.item(i,2).setToolTip("Préversion installée · "+str(m.get("local") or "—"))
+                    if m.get("tag") and m["tag"]==u.get("stable"):
+                        box,v=line(False,1,(8,0,0,1))
+                        v.setAlignment(Qt.AlignVCenter)
+                        v.addWidget(text("Dernière stable",11,DIM,elide=True))
+                        v.addWidget(text(m["tag"],13,INK,elide=True))
+                        t.item(i,3).setText("")
+                        t.item(i,3).setToolTip("Dernière stable · "+m["tag"])
+                        box.setAttribute(Qt.WA_TransparentForMouseEvents)
+                        t.setCellWidget(i,3,box)
+            h.addWidget(marker,0,Qt.AlignVCenter)
             h.addStretch()
             bar.setAttribute(Qt.WA_TransparentForMouseEvents)
             t.setCellWidget(i,6,bar)
@@ -1560,12 +1631,18 @@ class Window(QMainWindow):
                             h.addWidget(button("Ouvrir le dossier",lambda p=dest:self.destination(p),"folder"))
                         verified=item[5] if len(item)>5 and item[5] in ("CRC vérifié","CRC et SHA-256","Dossier vérifié","SHA-256 vérifié") else ""
                         msg="   •   ".join(filter(None,[item[1],size_text(item[4] if len(item)>4 else None),verified]))
-                        result=text(msg,12,self.accent if item[2] or extracted else DIM)
+                        color=self.accent if item[2] or extracted else DIM
+                        if getattr(self,"unified",False):
+                            failed=item[1]=="Échec" or item[1].startswith("Fichier indisponible")
+                            color=COLORS["red" if failed else "green" if extracted else "gray"]
+                            msg=("✕  " if failed else "✓  " if extracted else "•  ")+msg
+                        result=text(msg,12,color)
                         result.setWordWrap(True)
                         card.col.addWidget(result)
                     else:
                         paused=item.get("pause",False) or item["state"]=="En pause"
-                        h.addWidget(badge(item["state"],COLORS["orange"] if paused else self.accent))
+                        h.addWidget(badge(item["state"],COLORS["orange"] if paused else
+                                          COLORS["blue"] if getattr(self,"unified",False) else self.accent))
                         h.addWidget(button("",lambda u=url,a="resume" if paused else "pause":self.transfer_action(u,a),"play" if paused else "pause"))
                         h.addWidget(button("",lambda u=url:self.transfer_action(u,"cancel"),"close"))
                         progress=QProgressBar()
@@ -1699,10 +1776,23 @@ class Window(QMainWindow):
         h.addWidget(self.event_count,1)
         self.unread=QCheckBox("Non lues uniquement")
         self.unread.toggled.connect(self.draw_timeline)
+        if getattr(self,"unified",False):
+            self.event_page=0
+            self.previous_events=button("",lambda:self.turn_events(-1),"left","quiet")
+            self.next_events=button("",lambda:self.turn_events(1),"right","quiet")
+            for b,title in ((self.previous_events,"Page précédente"),(self.next_events,"Page suivante")):
+                b.setToolTip(title)
+                b.setAccessibleName(title)
+                h.addWidget(b)
         h.addWidget(self.unread)
         if self.page==5:h.addWidget(self.toolbar_button(620,"Exporter",self.export_history,"down"))
         self.canvas.addWidget(bottom)
         self.draw_timeline()
+
+    def turn_events(self,direction):
+        self.event_page+=direction
+        self.draw_timeline()
+        self.timeline_list.scrollToTop()
 
     def draw_timeline(self,*args):
         t=self.timeline_list
@@ -1711,21 +1801,44 @@ class Window(QMainWindow):
         cutoff=time.time()-[1000000,1,7,30,60,90][self.by_age.currentIndex()]*86400
         t.setRowCount(0)
         self.filtered_events=[]
-        for e in self.events:
+        unified=getattr(self,"unified",False)
+        # Limiter les objets Qt, tout en cherchant parmi toutes les publications.
+        if unified and args:self.event_page=0
+        limit=75
+        start=self.event_page*limit if unified else 0
+        count=0
+        for index,e in enumerate(self.events):
             key,stamp,name,title,body,category,link=e
             unread=key and key not in self.read
             if (stamp<cutoff or (self.unread.isChecked() and not unread)
-                or needle not in (title+" "+body+" "+name).lower()
+                or (needle and needle not in (title+" "+body+" "+name).lower())
                 or (self.by_source.currentIndex() and name!=self.by_source.currentText())
                 or (self.by_type.currentIndex() and category!=self.by_type.currentText())):continue
+            count+=1
+            if unified and not start<count<=start+limit:continue
             self.filtered_events.append(e)
             i=t.rowCount()
             fill(t,i,["","",body.split("\n")[0],self.rt.date_text(stamp,"%d/%m/%y  %H:%M"),""])
-            t.item(i,0).setIcon(icon("dot" if unread else "down" if not key else "ok",self.accent if unread else DIM, bool(unread)))
+            if unified:
+                if self.page==5:
+                    shape,tone=self.activity_style(self.data["activity"][index])
+                else:
+                    shape="dot" if unread else "bell"
+                    tone=COLORS["purple"] if category=="Préversion" else COLORS["blue"] if unread else DIM
+                t.item(i,0).setIcon(icon(shape,tone,shape=="dot"))
+            else:
+                tone=self.accent if unread else DIM
+                t.item(i,0).setIcon(icon("dot" if unread else "down" if not key else "ok",tone,bool(unread)))
             box,b=line(False,3,(2,0,2,1))
             b.setAlignment(Qt.AlignVCenter)
             b.addWidget(text(self.alias(name),14,INK,bool(unread),elide=True))
-            b.addWidget(text(category,12,self.accent if unread else DIM))
+            b.addWidget(text(category,12,tone,elide=True))
+            if unified and "/" in name:
+                container,h=line(True,6,(0,0,0,1))
+                h.addWidget(self.avatar(name,28))
+                h.addWidget(box,1)
+                box=container
+                box.setToolTip(name)
             box.setAttribute(Qt.WA_TransparentForMouseEvents)
             t.setCellWidget(i,1,box)
             t.item(i,2).setToolTip(body)
@@ -1734,7 +1847,18 @@ class Window(QMainWindow):
             h.addWidget(button("",lambda entry=e:self.open_event(entry),"right","quiet"))
             if link:h.addWidget(button("",lambda url=link:self.open_url(url),"open","quiet",DIM))
             t.setCellWidget(i,4,controls)
-        self.event_count.setText(f"{len(self.filtered_events)} événements enregistrés")
+        if unified:
+            if start and start>=count:
+                self.event_page=max(0,(count-1)//limit)
+                return self.draw_timeline()
+            self.previous_events.setVisible(count>limit)
+            self.next_events.setVisible(count>limit)
+            self.previous_events.setEnabled(start>0)
+            self.next_events.setEnabled(start+limit<count)
+            if count>limit:
+                self.event_count.setText(f"{start+1}–{start+len(self.filtered_events)} sur {count}")
+                return
+        self.event_count.setText(f"{count} événement{'s' if count!=1 else ''} enregistré{'s' if count!=1 else ''}")
 
     def open_event(self,event):
         key,stamp,name,title,body,category,link=event

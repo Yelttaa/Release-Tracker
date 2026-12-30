@@ -142,7 +142,7 @@ def inspect(base,output,*,validated=None):
     proof=api.send(op="evidence",summaries=True)
     require(comparison["active"] and (not proof["closed"] or proof.get("finished")) and comparison["plan"]==proof["plan"])
     active=[r for r in proof["sources"] if r["active"]]
-    require(len(active)==len({r["repo"] for r in active}) and len(active)<=20)
+    require(len(active)==len({r["repo"] for r in active}) and len(active)<=windows.MAX_ACTIVE)
     jobs,db=db_snapshot(base)
     require(all(j["state"] in windows.END for j in jobs))
     extraction_dates(base,jobs)

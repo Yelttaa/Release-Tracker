@@ -4,6 +4,8 @@ const paths={
   folder:'M2 5h8l2 3h10v12H2z',
   trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7',
   warning:'M12 3 2 21h20L12 3zm0 6v5m0 3v.1',
+  error:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6m0-6-6 6',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.15',
   home:'M3 9.8 12 2l9 7.8V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z',
   repo:'M5 18V5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1 0-4h12M9 3v8l2-1.6 2 1.6V3',
   bell:'M5 10a7 7 0 1 1 14 0c0 3 1 4.5 2 6q.5 1-1 1H4q-1.5 0-1-1c1-1.5 2-3 2-6m5 10q2 2 4 0',
@@ -28,16 +30,126 @@ const paths={
   git:'M7 3a2 2 0 1 0 .01 0M7 17a2 2 0 1 0 .01 0M17 4a2 2 0 1 0 .01 0M7 7v10m0-2c2-5 10 0 10-7',
 }
 export const icon=(name,size=21,fill=false)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill?'currentColor':'none'}" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`
-const marks={
- orbit:'<circle cx="23" cy="24" r="10" fill="#b9a2ff"/><circle cx="21" cy="22" r="8" fill="#d2c3ff"/><ellipse cx="24" cy="24" rx="20" ry="6.8" transform="rotate(-36 24 24)" stroke="#fff" stroke-width="2.1" fill="none"/><circle cx="34" cy="9" r="1.9" fill="#fff"/>',
- prism:'<path d="M24 5 43 37H5Z" fill="#a2fbff"/><path d="m24 5 5 23 14 9z" fill="#45b6ff"/><path d="M5 37 29 28 24 5Z" fill="#35deed"/><path d="m29 28 14 9H5z" fill="#628cff"/><path d="m24 5-9 24 14-1z" fill="#dbffff"/>',
- wave:'<path d="M8 22v5m6-11v16m7-22v28m7-21v15m7-19v20m6-12v5" stroke="#ffac59" stroke-width="3.6" fill="none" stroke-linecap="round"/>',
- mountain:'<path d="M3 35 18 11 33 35Z" fill="#5be0bf"/><path d="m16 35 14-21 15 21Z" fill="#9ffce6"/><path d="m16 35 8-12 9 12z" fill="#209e94"/>',
- sun:'<path d="m24 4 4 12 11-7-6 12 12 3-12 5 6 11-11-7-4 12-4-12-11 7 7-11-12-5 12-3L9 9l11 7z" fill="#ffb9cf"/><circle cx="24" cy="24" r="6" fill="white"/>'
-}
+const palette=['orbit','prism','wave','mountain','sun']
 export function avatar(r){
-  const photo=Number.isSafeInteger(r.avatar)&&r.avatar>0?`<img alt="" loading="lazy" src="/api/avatar/${r.avatar}">`:''
-  return `<span class="avatar ${Object.hasOwn(marks,r.art)?r.art:'orbit'}">${photo}<svg viewBox="0 0 48 48" aria-hidden="true">${marks[r.art]||marks.orbit}</svg></span>`
+  const photo=Number.isSafeInteger(r.avatar)&&r.avatar>0?' data-avatar="'+r.avatar+'"':''
+  const initials=String(r.name||r.owner||'').normalize('NFD').replace(/[^a-z0-9]/gi,'').slice(0,2).toUpperCase()||'?'
+  const tone=palette[initials.charCodeAt(0)%palette.length]
+  const stamp='<text x="24" y="31" fill="currentColor" text-anchor="middle" font-size="20" font-weight="650">'+initials+'</text>'
+  return `<span class="avatar ${tone}"${photo}><svg viewBox="0 0 48 48" aria-hidden="true">${stamp}</svg></span>`
+}
+// Seule la route privée du relais fournit les images. Aucune URL de profil ou
+// de dépôt dans le cache, aucun appel vers GitHub depuis le téléphone.
+const cacheName='rt-avatars-v1',day=86400000
+const pictures=new Map()
+let observer,persistent,connected,storage,epoch=0
+export function clearAvatars(){
+  epoch++
+  observer?.disconnect()
+  pictures.clear()
+  persistent=false
+  storage?.then(db=>db?.close())
+  storage=null
+  try{indexedDB.deleteDatabase(cacheName)}catch{}
+}
+function openStore(){
+  return storage??=new Promise((resolve,reject)=>{
+    const request=indexedDB.open(cacheName,1)
+    request.onupgradeneeded=()=>request.result.createObjectStore('images')
+    request.onerror=reject
+    request.onsuccess=()=>{
+      const db=request.result
+      db.onversionchange=()=>{db.close();storage=null}
+      resolve(db)
+    }
+  }).catch(()=>null)
+}
+async function store(id,generation,record){
+  if(!persistent)return
+  const db=await openStore()
+  if(!db||generation!==epoch)return
+  return new Promise((resolve,reject)=>{
+    const txn=db.transaction('images',record?'readwrite':'readonly')
+    const images=txn.objectStore('images')
+    const request=record?images.put(record,id):images.get(id)
+    txn.oncomplete=()=>resolve(request.result)
+    txn.onabort=reject
+  }).catch(()=>null)
+}
+async function decode(response){
+  if(!response.ok||!/^image\/(png|jpeg|webp|gif)$/i.test(response.headers.get('Content-Type'))||
+      Number(response.headers.get('Content-Length'))>262144)throw new Error()
+  const image=await response.blob()
+  if(!image.size||image.size>262144)throw new Error()
+  const data=await new Promise((resolve,reject)=>{
+    const reader=new FileReader()
+    reader.onload=()=>resolve(reader.result)
+    reader.onerror=reject
+    reader.readAsDataURL(image)
+  })
+  return data
+}
+function display(element,data){
+  if(!element.isConnected||!data)return
+  const photo=element.querySelector('img')||new Image()
+  if(photo.src===data)return
+  photo.alt=''
+  photo.decoding='async'
+  photo.src=data
+  element.append(photo)
+}
+async function load(id,entry,generation){
+  const path='/api/avatar/'+id
+  const cached=await store(id,generation)
+  let tag=''
+  if(cached&&epoch===generation&&typeof cached.data==='string'&&cached.data.length<360000&&
+      /^data:image\/(png|jpeg|webp|gif);base64,/i.test(cached.data)){
+    entry.data=cached.data
+    entry.until=cached.saved+day
+    tag=cached.etag
+    for(const node of entry.nodes)display(node,entry.data)
+  }
+  if(generation!==epoch||!connected||entry.until>Date.now())return
+  const response=await fetch(path,{credentials:'same-origin',referrerPolicy:'no-referrer',redirect:'error',
+    headers:tag?{'If-None-Match':tag}:{},signal:AbortSignal.timeout(7000),cache:'no-store'})
+  const fresh=response.status===304&&tag?entry.data:await decode(response)
+  if(generation!==epoch)return
+  entry.data=fresh
+  entry.until=Date.now()+day
+  await store(id,generation,{data:fresh,saved:Date.now(),etag:response.headers.get('ETag')||tag})
+}
+function reveal(node){
+  const id=node.dataset.avatar
+  if(!/^\d{1,16}$/.test(id))return
+  if(!pictures.has(id))pictures.set(id,{nodes:new Set(),until:0})
+  const entry=pictures.get(id)
+  display(node,entry.data)
+  if(entry.until>Date.now())return
+  entry.nodes.add(node)
+  const generation=epoch
+  entry.pending??=load(id,entry,generation).catch(()=>{entry.until=Date.now()+300000}).finally(()=>{
+    if(epoch===generation)for(const element of entry.nodes)display(element,entry.data)
+    entry.nodes.clear()
+    entry.pending=null
+  })
+}
+export function refreshAvatars(keep,online){
+  if(!keep&&persistent!==false)clearAvatars()
+  persistent=keep
+  connected=online
+  // Observateur unique, même si plusieurs fiches reprennent le même auteur.
+  if(globalThis.IntersectionObserver)observer??=new IntersectionObserver(entries=>{
+    for(const entry of entries)if(entry.isIntersecting&&entry.target.isConnected){
+      observer.unobserve(entry.target)
+      reveal(entry.target)
+    }
+  },{rootMargin:'150px'})
+  observer?.disconnect()
+  for(const node of document.querySelectorAll('.avatar[data-avatar]')){
+    const entry=pictures.get(node.dataset.avatar)
+    if(entry?.data)display(node,entry.data)
+    if(!entry||entry.until<=Date.now())observer?observer.observe(node):reveal(node)
+  }
 }
 export function silk(){
   const lines=Array.from({length:23},(_,i)=>{

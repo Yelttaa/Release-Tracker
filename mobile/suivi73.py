@@ -5,6 +5,7 @@ import unicodedata
 from PySide6.QtWidgets import QMenu
 from art65 import ComboBox,Card,button,text,line,icon,badge,DIM,INK,COLORS
 from desktop65 import scroll,application
+from model65 import status
 import translation72
 
 
@@ -73,11 +74,11 @@ def selection(win,r,release):
     def accept(reset=False):
         items=[dict(file=name,role=field.currentData()) for name,field in choices]
         if not reset and sum(i["role"]=="primary" for i in items)!=1:
-            warning.setText("Sélectionne un seul fichier principal.")
+            translation72.notice(warning,"Sélectionne un seul fichier principal.","orange")
             warning.show()
             return
         if not reset and sum(i["role"]=="required" for i in items)>=50:
-            warning.setText("Choisis jusqu’à 49 compléments obligatoires.")
+            translation72.notice(warning,"Choisis jusqu’à 49 compléments obligatoires.","orange")
             warning.show()
             return
         box.accept()
@@ -124,13 +125,21 @@ class Suivi:
         r=row[3]["source"]
         summary=r["summary"]
         top,h=line(True)
+        h.addWidget(self.avatar(r["repo"],30))
         h.addWidget(text(r["repo"],13,DIM,elide=True),1)
         if r.get("category"):h.addWidget(text(r["category"],13,self.accent,elide=True),1)
+        message,color=status(self.rt,row)
+        h.addWidget(badge(message,COLORS[color]))
         v.addWidget(top)
         versions,h=line(True,9)
-        for title,tag,color in (("Installée",r.get("local"),INK),
+        remote=summary.get("tag")
+        installed_preview=summary.get("installedPreview")
+        stable=installed_preview and remote and remote==summary.get("stable")
+        beta=remote and remote==summary.get("beta")
+        remote_title="Dernière stable" if stable else "Dernière préversion" if beta else "Disponible"
+        for title,tag,color in (("Installée",r.get("local"),COLORS["purple"] if installed_preview else INK),
                                 ("Téléchargée",r.get("downloaded"),INK),
-                                ("Disponible",summary.get("tag"),self.accent)):
+                                (remote_title,remote,COLORS["purple"] if beta else self.accent)):
             card=Card(pad=13,gap=5)
             card.col.addWidget(text(title,12,DIM))
             label=text(tag or "—",17,color,True,elide=True)
@@ -141,7 +150,7 @@ class Suivi:
         v.addWidget(versions)
         origin=("Version déclarée après téléchargement" if r.get("localOrigin")=="download"
                 else "Version renseignée" if r.get("local") else "Version installée non renseignée")
-        v.addWidget(text(origin+"   ·   "+summary["status"],12,DIM,wrap=True))
+        v.addWidget(text(origin,12,DIM,wrap=True))
         def modify():
             form,layout=self.dialog("Version installée",470)
             layout.addWidget(text("Choisis une version ou saisis une référence personnalisée. Vide le champ pour effacer la déclaration.",13,DIM,wrap=True))
@@ -153,7 +162,7 @@ class Suivi:
             def save():
                 value=field.currentText().strip() or None
                 if not valid_version(r,value):
-                    feedback.setText("Utilise au plus 90 caractères, des lettres, chiffres, espaces, points, tirets, + ou _.")
+                    translation72.notice(feedback,"Utilise au plus 90 caractères, des lettres, chiffres, espaces, points, tirets, + ou _.","orange")
                     feedback.show()
                     field.setFocus()
                     return
@@ -166,7 +175,7 @@ class Suivi:
             b.addWidget(button("Enregistrer",save,"check","main"))
             layout.addWidget(bar)
             form.open()
-        bar,h=line(True)
+        bar,h=line(self.screen().availableGeometry().width()>=570)
         h.addWidget(button("Modifier la version",modify,"repos"))
         h.addWidget(button("Nom et catégorie",lambda:self.customize(row),"tag"))
         h.addWidget(button("Téléchargements",lambda:self.download_preferences(r),"down"))

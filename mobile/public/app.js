@@ -1,6 +1,7 @@
-import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,clock,urlFor} from './ui.js'
+import {home,navigation,duration,unread,releases,findRelease,btn,escape as safe,title,short,clock,urlFor,feedback,levelIcon,noticeLevel,failureMessage} from './ui.js'
+import {MAX_ACTIVE,MAX_TOTAL,limitMessage,historyLimit,invalidAddress,duplicateMessage} from './versions.js'
 import {repos,alerts,transfers,settings,sheet,repoList,cleanupLabel,withdrawable} from './pages.js'
-import {icon} from './art.js'
+import {icon,refreshAvatars,clearAvatars} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
 import {appVersion} from './build.js'
 import {downloadOptions} from './downloads73.js'
@@ -9,7 +10,7 @@ import {translationOptions,translationCopy,settingsFrom,stateOf,statusText,avail
 document.title='Release Tracker · V'+appVersion+' Unified'
 
 const editsKey='rt71-pending'
-let synchronizing=false,conflictKey='',rejected=''
+let synchronizing=false,conflictKey='',rejected='',activationRefused=false
 function edits(){
   try{
     // Écarte les options retirées des anciennes files, sans bloquer les autres modifications.
@@ -28,14 +29,23 @@ async function flush(value){
   rejected=''
   for(const p of edits()){
     const row=lookup(value,p)
-    if(!row){message('Modification en attente · élément indisponible');break}
+    if(!row){message('Modification en attente · élément indisponible','warning');break}
     const current=row[p.value.field]??null
     if(current!==p.value.next){
-      if(current!==p.value.before){message('Conflit · touche Synchroniser pour choisir la valeur à garder');break}
+      if(current!==p.value.before){message('Conflit · touche Synchroniser pour choisir la valeur à garder','warning');break}
       try{await request('action',{...p,stamp:Date.now(),nonce:crypto.randomUUID()})}
       catch(e){if(e.status===401)throw e
+        // Le plafond a pu être atteint sur un autre appareil pendant la coupure.
+        // Ne pas retenter ce changement ou jeter les autres écritures en attente.
+        if(e.status===422&&p.value.field==='active'&&p.value.next===true){
+          retain(edits().filter(x=>JSON.stringify(x)!==JSON.stringify(p)))
+          activationRefused=true
+          stamp=''
+          message(connectionError(e)+' Suivi non réactivé.','error')
+          continue
+        }
         if([400,404].includes(e.status))rejected=JSON.stringify(p)
-        message('Modification conservée en attente');break}
+        message(connectionError(e)+' Modification conservée en attente.','error');break}
       changed=true
     }
     retain(edits().filter(x=>JSON.stringify(x)!==JSON.stringify(p)))
@@ -43,28 +53,32 @@ async function flush(value){
   return changed
 }
 async function change(row,field,next,passive=false){
+  if(field==='active'&&next&&state.repos.filter(r=>r.active).length>=MAX_ACTIVE){
+    message(limitMessage,'error')
+    return false
+  }
   const patch={kind:'change',target:row.id||'global',value:{field,before:row[field]??null,next}}
   if(!offline&&!edits().length){
     const ok=await act(patch.kind,patch.target,patch.value,passive)
     if(ok||!offline||!state)return ok
   }
-  if(!state.demo&&!state.prefs.cache){message('Active le cache local pour modifier hors ligne');return false}
-  try{retain(enqueue(edits(),patch))}catch{message('Stockage local indisponible');return false}
+  if(!state.demo&&!state.prefs.cache){message('Active le cache local pour modifier hors ligne','warning');return false}
+  try{retain(enqueue(edits(),patch))}catch{message('Stockage local indisponible','error');return false}
   if(field==='local')row.localOrigin='manual'
-  row[field]=next;render();message('Modification en attente de synchronisation')
+  row[field]=next;render();message('Modification en attente de synchronisation','info')
   return true
 }
 async function resync(){
-  if(!await sync(true))return message('Relais indisponible')
+  if(!await sync(true))return message(syncError||'Erreur de synchronisation.','error')
   const [p]=edits()
-  if(!p)return message('Synchronisation terminée')
+  if(!p)return activationRefused?undefined:message('Synchronisation terminée')
   const row=lookup(state,p)
   conflictKey=JSON.stringify(p)
   if(!row||rejected===conflictKey)return modal('Modification en attente',
     '<p>La cible a disparu ou la valeur a été refusée. Ferme cette fiche pour conserver la modification.</p>'+
     btn('theirs','Abandonner cette modification','danger wide space'))
   const current=row[p.value.field]??null
-  if(current===p.value.before)return message('Envoi en attente')
+  if(current===p.value.before)return message('Envoi en attente','neutral')
   const names={category:'Catégorie',star:'Favori',active:'Suivi',local:'Version installée',followBeta:'Préversions',read:'Lecture'}
   modal('Conflit de synchronisation','<p>'+safe(names[p.value.field]||'Préférence')+' · '+safe(row.name||row.tag||'Réglages')+'</p>'+
     btn('mine','Garder ma valeur · '+safe(p.value.next??'vide'),'primary wide')+btn('theirs','Garder celle du relais · '+safe(current??'vide'),'secondary wide space'))
@@ -91,26 +105,88 @@ const $=sel=>document.querySelector(sel)
 const view=$('#view'),nav=$('nav'),dlg=$('dialog'),toast=$('#toast')
 const tabs=['home','repo','bell','download','settings']
 const pane=$('#phone'),positions={}
-let alertQuery='',alertSource=''
+let alertQuery='',alertSource='',alertLimit=60,syncError=''
 const cacheKey='rt-demo'
+// Une fiche peut contenir de longues notes. Garder de l’espace pour la file
+// hors ligne au lieu de saturer localStorage avec les gros catalogues.
+const catalogueDB='rt-catalogue-v1'
+let cacheWrite=0,largeCache=!!localStorage.getItem(cacheKey)?.startsWith('{"bulk":true,'),cacheWarning=false
+function forgetCatalogue(){
+  cacheWrite++
+  localStorage.removeItem(cacheKey)
+  localStorage.removeItem('rt-contact')
+  if(largeCache)try{indexedDB.deleteDatabase(catalogueDB)}catch{}
+  largeCache=false
+}
+function catalogue(json){
+  return new Promise((resolve,reject)=>{
+    const request=indexedDB.open(catalogueDB,1)
+    request.onerror=reject
+    request.onupgradeneeded=()=>request.result.createObjectStore('catalogue')
+    request.onsuccess=()=>{
+      const db=request.result
+      try{
+        const tx=db.transaction('catalogue',json?'readwrite':'readonly')
+        const store=tx.objectStore('catalogue')
+        const op=json?store.put(json,1):store.get(1)
+        tx.oncomplete=()=>resolve(op.result)
+        tx.onabort=reject
+      }catch(err){reject(err)}
+      finally{db.close()}
+    }
+  })
+}
+async function saveCatalogue(snapshot){
+  const revision=++cacheWrite
+  const json=JSON.stringify(snapshot)
+  if(json.length<2000000){
+    try{
+      localStorage.setItem(cacheKey,json)
+      if(largeCache)indexedDB.deleteDatabase(catalogueDB)
+      largeCache=false
+      cacheWarning=false
+      return
+    }catch{}
+  }
+  try{
+    largeCache=true
+    await catalogue(json)
+    if(revision!==cacheWrite)return
+    localStorage.setItem(cacheKey,JSON.stringify({bulk:true,saved:snapshot.saved}))
+    cacheWarning=false
+  }catch{
+    if(revision!==cacheWrite)return
+    forgetCatalogue()
+    if(!cacheWarning)message('Cache indisponible. Le catalogue reste consultable en ligne.','warning')
+    cacheWarning=true
+  }
+}
 let etag='',lastSync=0,failures=0,pendingRelease=''
 let state,page='home',filter='all',query='',repoFilter='',alertFilter='all',popup='',item='',busy=false
 let lastSheet,lastBody,revision,offline=false,nextSync=0,stamp='',timer,toastTimer,noticeTimer,sequence=0
 let lastNotice=localStorage.getItem('rt-notice')
 let translationView=''
 const recentTranslations=new Map()
-function message(text){
+function message(text,level='success'){
   if(!text)return
-  ;(dlg.open?dlg:$('#phone')).append(toast)
-  toast.textContent=text
+  if(level==='error'&&/^Quota GitHub atteint/.test(text))level='warning'
+  const submit=dlg.open&&dlg.querySelector('form[data-form="add"] button.primary')
+  if(submit)submit.before(toast)
+  else (dlg.open?dlg:$('#phone')).append(toast)
+  toast.dataset.level=level
+  toast.setAttribute('role',level==='error'?'alert':'status')
+  toast.innerHTML=feedback(text,level)
+  if(submit)toast.scrollIntoView({block:'nearest'})
   clearTimeout(toastTimer)
-  toastTimer=setTimeout(()=>toast.textContent='',2900)
+  toastTimer=setTimeout(()=>toast.textContent='',level==='error'||level==='warning'?5800:3200)
 }
 function notice(n){
   $('#notice')?.remove()
   clearTimeout(noticeTimer)
-  $('#phone').insertAdjacentHTML('beforeend',btn(n.type?.startsWith('expiry-')?'diag':n.release?'detail':'history','<img src="/logo.svg" width="38" alt=""><span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
+  const level=noticeLevel(n)
+  $('#phone').insertAdjacentHTML('beforeend',btn(n.type?.startsWith('expiry-')?'diag':n.release?'detail':'history',levelIcon(level)+'<span class="grow"><strong>Release Tracker'+(state.demo?' · Démo':'')+'</strong>'+safe(n.text)+'</span>'+icon('right',16),'notice','',n.release))
   $('.notice').id='notice'
+  $('#notice').dataset.level=level
   noticeTimer=setTimeout(()=>$('#notice')?.remove(),6800)
 }
 function updateBadge(n){
@@ -123,7 +199,7 @@ function tick(){
   if(marker){
     const p=currentNote(marker.dataset.aiStatus)
     const text=p&&statusText(p)
-    if(text&&marker.textContent!==text)marker.textContent=text
+    if(text&&marker.textContent!==text)marker.querySelector('.feedback>span').textContent=text
   }
   const retry=dlg.querySelector('[data-action=retryTranslation]')
   if(retry)retry.disabled=offline||recentTranslations.get(retry.dataset.id)>Date.now()
@@ -135,6 +211,7 @@ function tick(){
   if($('#next'))$('#next').textContent=offline||!state.next?'En pause':state.next>Date.now()?'Dans '+duration((state.next-Date.now())/1000):'Imminent'
 }
 function readOnly(){
+  if(state)refreshAvatars(!!(state.demo||state.prefs.cache),!offline)
   for(const el of dlg.querySelectorAll('form[data-form=translation] button')){
     el.disabled=offline||!!el.form.dataset.saving||el.form.dataset.conflict==='true'&&el.dataset.action!=='reloadTranslation'
   }
@@ -198,7 +275,7 @@ function render(animated=false){
   if(alertSource&&!state.repos.some(r=>r.id===alertSource&&r.active))alertSource=''
   const hash=page
   const body={
-    home:()=>home(state,offline),repo:()=>repos(state,filter,query,repoFilter),bell:()=>alerts(state,alertFilter,alertQuery,alertSource),
+    home:()=>home(state,offline),repo:()=>repos(state,filter,query,repoFilter),bell:()=>alerts(state,alertFilter,alertQuery,alertSource,alertLimit),
     download:()=>transfers(state,offline),settings:()=>settings(state)
   }[page]()
   if(view.dataset.render!==hash||lastBody!==body){
@@ -226,7 +303,7 @@ function render(animated=false){
   if(nav.innerHTML!==bar)nav.innerHTML=bar
   nav.hidden=false
   $('#offline').hidden=!offline
-  if(offline)$('#offline').textContent='Hors ligne · Données du '+short(lastSync)+' à '+clock(lastSync)
+  if(offline)$('#offline').innerHTML=feedback('Hors ligne · '+(syncError||'Connexion Internet indisponible.')+' Données du '+short(lastSync)+' à '+clock(lastSync),'warning')
   if(dlg.open&&popup==='translationSettings')refreshTranslationForm()
   if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','alternatives','diag','detail','repoInfo','downloadSettings','history'].includes(popup)){
     const [,html]=sheet(state,popup,item,offline,translationView)
@@ -292,6 +369,10 @@ function go(name){
   pane.scrollTop=destination
 }
 function clear(keepPending=false,showJoin=false){
+  clearAvatars()
+  alertLimit=60
+  syncError=''
+  toast.textContent=''
   latestNote=null
   recentTranslations.clear()
   sequence++
@@ -300,11 +381,10 @@ function clear(keepPending=false,showJoin=false){
   page='home';filter='all';query='';repoFilter='';alertQuery='';alertSource='';alertFilter='all'
   for(const key of Object.keys(positions))delete positions[key]
   pane.scrollTop=0
-  localStorage.removeItem(cacheKey)
+  forgetCatalogue()
   if(!keepPending)localStorage.removeItem(editsKey)
   conflictKey='';rejected=''
   localStorage.removeItem('rt-notice')
-  localStorage.removeItem('rt-contact')
   $('#notice')?.remove()
   $('#splash').hidden=true;$('#offline').hidden=true
   nav.hidden=true;nav.innerHTML=''
@@ -376,7 +456,7 @@ async function request(path,data,match='',retried=false){
   const res=await fetch('/api/'+path,{method:data?'POST':'GET',headers:{'X-RT-Client':'mobile','Content-Type':'application/json',...(match?{'If-None-Match':match}:{})},
     credentials:'same-origin',cache:'no-store',body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(7000)})
   if(res.status===304)return {same:true}
-  const result=await res.json()
+  const result=await res.json().catch(()=>null)
   if(res.status===401){
     if(!retried&&path!=='join'){
       reconnecting??=restorePhone().catch(()=>false).finally(()=>{reconnecting=null;signalRestored=null})
@@ -389,7 +469,10 @@ async function request(path,data,match='',retried=false){
     }
     clear()
   }
-  if(!res.ok)throw Object.assign(new Error(result.error||'Demande refusée'),{status:res.status})
+  if(!res.ok||!result||typeof result!=='object'){
+    const status=res.ok?502:res.status
+    throw Object.assign(new Error(failureMessage(status,result?.error)),{status})
+  }
   return path==='state'?{value:result,tag:res.headers.get('etag')||''}:result
 }
 function apply(value){
@@ -409,10 +492,9 @@ function apply(value){
           return {...kept,onlineOriginal:true}
         })})
       const cached={...snapshot,commands:[],notices:[],devices:[],saved:Date.now()}
-      try{localStorage.setItem(cacheKey,JSON.stringify(cached))}catch{}
+      void saveCatalogue(cached)
     }else{
-      localStorage.removeItem(cacheKey)
-      localStorage.removeItem('rt-contact')
+      forgetCatalogue()
     }
     // Réhydrater la fiche en mémoire seulement après avoir écrit le cache autorisé.
     if(popup==='detail'&&dlg.open)void loadNotes(item)
@@ -433,12 +515,14 @@ function plan(){
 }
 async function sync(force=false){
   const seq=++sequence
+  activationRefused=false
   synchronizing=true
   try{
     let answer=await request('state',null,state&&!edits().length&&!offline&&!force?etag:'')
     if(seq===sequence&&!answer.same&&edits().length&&await flush(answer.value))answer=await request('state',null)
     if(seq!==sequence)return false
     const reconnect=offline
+    syncError=''
     lastSync=Date.now();failures=0
     if(!answer.same&&(force||!state||state.prefs.sync||offline)){
       etag=answer.tag
@@ -460,26 +544,41 @@ async function sync(force=false){
     return true
   }catch(err){
     if(seq!==sequence||err.status===401)return false
+    syncError=connectionError(err)
     if(offline)failures++
     if(!state){
       let cached
-      try{cached=JSON.parse(localStorage.getItem(cacheKey)||'null')}catch{localStorage.removeItem(cacheKey)}
+      try{
+        cached=JSON.parse(localStorage.getItem(cacheKey)||'null')
+        if(cached?.bulk){
+          largeCache=true
+          const value=JSON.parse(await catalogue())
+          cached=value?.saved===cached.saved?value:null
+        }
+      }catch{cached=null}
+      if(seq!==sequence)return false
       lastSync=Math.max(cached?.saved||0,Number(localStorage.getItem('rt-contact'))||0)
       if((cached?.demo||cached?.prefs?.cache)&&Date.now()>=lastSync&&Date.now()-lastSync<86400000)state=cached
-      else localStorage.removeItem(cacheKey)
+      else{forgetCatalogue();clearAvatars()}
     }
     offline=true
     if(state){replay(state,edits());render()}
     else{
-      view.innerHTML=title('Release Tracker')+'<p class="muted">Connexion indisponible. Reconnexion en cours…</p>'
+      view.innerHTML=title('Release Tracker')+feedback(syncError+' Reconnexion en cours…','error')
       $('#splash').hidden=true;nav.hidden=true
     }
     return false
   }finally{synchronizing=false;plan();tick()}
 }
+function connectionError(error){
+  if(error?.status)return error.message
+  if(navigator.onLine===false)return 'Connexion Internet indisponible.'
+  return error?.name==='TimeoutError'?'Le relais Cloudflare ne répond pas.':
+    error instanceof TypeError?'Connexion au relais interrompue.':'Erreur de synchronisation.'
+}
 async function act(kind,target,value,passive=false){
   if(busy)return false
-  if(offline){message('Hors connexion · Consultation uniquement');return false}
+  if(offline){message('Hors connexion · Consultation uniquement','warning');return false}
   if(!passive){busy=true;sequence++}
   const control=kind==='check'?$('[data-action=check]'):null
   control?.classList.add('spinning')
@@ -490,13 +589,19 @@ async function act(kind,target,value,passive=false){
     // Une commande concurrente relit déjà le catalogue après sa validation.
     if(passive&&busy)return true
     if(control)await new Promise(r=>setTimeout(r,370))
-    if(!await sync(true))return false
+    if(!await sync(true)){
+      if(syncError)message(syncError+' Vérifie la synchronisation avant de réessayer.','error')
+      return false
+    }
     if(res.pin){
       modal('Association locale','<p class="muted">Code à usage unique, valable deux minutes dans un second navigateur de ce PC.</p><code class="pincode">'+safe(res.pin)+'</code>')
       const issued=$('.pincode')
       setTimeout(()=>{if(issued.isConnected)issued.textContent='Code expiré'},120000)
     }
-    if(!['test','publish'].includes(kind)||res.message?.includes('différé'))message(res.message)
+    if(!['test','publish'].includes(kind)||res.message?.includes('différé')){
+      const level=/différé/i.test(res.message)?'warning':/attente|demandé|programmé|à venir|en cours|verrouille/i.test(res.message)?'info':'success'
+      message(res.message,level)
+    }
     return true
   }catch(err){
     if(err.status===409&&(kind==='withdraw'||kind==='withdrawAll')){
@@ -504,8 +609,8 @@ async function act(kind,target,value,passive=false){
       if(popup==='withdrawAll')hide()
       await sync(true)
     }
-    if(!err.status){offline=true;render();plan()}
-    message(err.status?err.message:'Connexion interrompue · Vérifie l’état avant de réessayer');return false
+    if(!err.status){syncError=connectionError(err);offline=true;render();plan()}
+    message(connectionError(err)+(err.status?'':' Vérifie l’état avant de réessayer.'),'error');return false
   }
   finally{control?.classList.remove('spinning');if(!passive)busy=false}
 }
@@ -520,11 +625,7 @@ function stopNotes(){
   pollCount=0
 }
 function currentNote(id){
-  for(const r of state.repos){
-    if(!r.active)continue
-    const p=r.releases.find(v=>v.id===id)
-    if(p)return p
-  }
+  return findRelease(state,id)?.p
 }
 // Les changements de position et le passage en traitement n’invalident pas le corps.
 const noteKey=p=>[p.id,p.detail,p.aiRevision||0].join(':')
@@ -599,7 +700,7 @@ async function loadNotes(id,force=false,check=false){
 }
 let journalCursor=[null],journalIndex=0,journalNext=null
 async function journal(index){
-  if(offline||!state)return message('Reconnecte-toi pour consulter les archives.')
+  if(offline||!state)return message('Reconnecte-toi pour consulter les archives.','warning')
   const snap=state
   try{
     const data=await request('history',{cursor:journalCursor[index]})
@@ -611,12 +712,12 @@ async function journal(index){
     modal('Historique complet',btn('history','Retour au bilan','row')+
       (entries.join('')||'<p class="muted">Aucun événement pour le moment.</p>')+
       (index?btn('journalBack','Plus récents','row'):'')+(journalNext?btn('journalNext','Plus anciens','row'):''))
-  }catch{if(state)message('Historique indisponible · réessaie après la reconnexion.')}
+  }catch(error){if(state)message(connectionError(error),'error')}
 }
 async function detail(id){
-  const v=releases(state).find(({p})=>p.id===id)
+  const v=findRelease(state,id)
   $('#notice')?.remove()
-  if(!v){message('Cette publication n’est plus disponible');return}
+  if(!v){message('Cette publication n’est plus disponible','error');return}
   show('detail',id)
   if(!v.p.read&&(!offline||state.demo||state.prefs.cache))await change(v.p,'read',true,true)
 }
@@ -624,7 +725,7 @@ function route(){
   if(!state)return
   const key=location.hash.slice(1)
   if(/^p\/[\w-]{1,60}$/.test(key)){
-    if(offline&&!releases(state).some(v=>v.p.id===key.slice(2)))pendingRelease=key.slice(2)
+    if(offline&&!findRelease(state,key.slice(2)))pendingRelease=key.slice(2)
     go('bell');detail(key.slice(2))
   }else go(tabs.includes(key)?key:'home')
 }
@@ -641,18 +742,18 @@ document.addEventListener('click',async ev=>{
   if(k==='inheritTranslation')return saveTranslation(b.form,null)
   if(k==='refreshNotes')return loadNotes(id,true)
   if(['chooseTranslation','copyTranslation','retryTranslation'].includes(k)){
-    const p=releases(state).find(v=>v.p.id===id)?.p
+    const p=findRelease(state,id)?.p
     if(!p||p.withdrawn||popup!=='detail'||item!==id)return
     if(k==='copyTranslation'){
       const text=translationCopy(p,translationView)
       if(!text)return
       try{await navigator.clipboard.writeText(text);message('Traduction copiée')}
-      catch{message('Copie indisponible sur cet appareil')}
+      catch{message('Copie indisponible sur cet appareil','error')}
       return
     }
     const mode=k==='retryTranslation'?'retry':b.dataset.view
     if(mode!=='retry'&&available(p,mode)){translationView=mode;render();return}
-    if(recentTranslations.get(id)>Date.now())return message('Une demande vient d’être envoyée')
+    if(recentTranslations.get(id)>Date.now())return message('Une demande vient d’être envoyée','info')
     recentTranslations.set(id,Date.now()+30000)
     translationView=mode==='retry'?'':mode
     stopNotes()
@@ -672,7 +773,7 @@ document.addEventListener('click',async ev=>{
   if(k==='resync')return resync()
   if(k==='lab-delay'||k==='lab-series')return act(k)
   if(k==='ignore'){
-    const found=releases(state).find(v=>v.p.id===id)
+    const found=findRelease(state,id)
     if(found&&await change(found.r,'ignore',found.r.ignore===found.p.tag?null:found.p.tag))hide()
     return
   }
@@ -685,14 +786,14 @@ document.addEventListener('click',async ev=>{
   if(k==='editVersion'||k==='editCategory')return show(k,id)
   if(k==='again'){
     const multi=!!dlg.querySelector('.assets')
-    const asset=multi?Number(id):releases(state).find(v=>v.p.id===id)?.p.asset
+    const asset=multi?Number(id):findRelease(state,id)?.p.asset
     if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&
        await act('again',multi?item:id,asset))go('download')
     return
   }
   if(k==='installed'||k==='markDownloaded'){
     const r=state.repos.find(r=>k==='installed'?r.releases.some(p=>p.id===id):r.id===id)
-    if(!r||(k==='markDownloaded'&&!r.downloaded))return message('Cette version n’est plus disponible')
+    if(!r||(k==='markDownloaded'&&!r.downloaded))return message('Cette version n’est plus disponible','error')
     const v=k==='installed'?r.releases.find(p=>p.id===id).tag:r.downloaded
     if(await change(r,'local',v))show('repoInfo',r.id)
     return
@@ -712,7 +813,8 @@ document.addEventListener('click',async ev=>{
   if(k==='go')return go(id)
   if(k==='updates'||k==='tracked'){query='';repoFilter='';filter=k==='updates'?'updates':'all';positions.repo=0;return go('repo')}
   if(k==='filter'){filter=id;return render()}
-  if(k==='alerts'){alertFilter=id;return render()}
+  if(k==='alerts'){alertFilter=id;alertLimit=60;return render()}
+  if(k==='moreAlerts'){alertLimit+=60;return render()}
   if(k==='close')return hide()
   if(k==='journal'){journalCursor=[null];return journal(0)}
   if(k==='journalBack'&&journalIndex)return journal(journalIndex-1)
@@ -732,7 +834,7 @@ document.addEventListener('click',async ev=>{
   }
   if(k==='star'||k==='follow'){
     const r=state.repos.find(v=>v.id===id)
-    if(!r)return message('Ce dépôt n’est plus disponible')
+    if(!r)return message('Ce dépôt n’est plus disponible','error')
     if(await change(r,k==='star'?'star':'active',!(k==='star'?r.star:r.active))){
       if(k==='follow'||popup==='context')hide()
       else if(popup==='repoInfo')show(popup,item)
@@ -748,18 +850,18 @@ document.addEventListener('click',async ev=>{
   if(k==='test'){
     const available=releases(state).filter(({p})=>!p.dismissed)
     const newest=(!state.demo&&available.find(({p})=>!p.beta))||available[0]
-    return newest?act('test',newest.p.id):message('Aucune publication à tester')
+    return newest?act('test',newest.p.id):message('Aucune publication à tester','neutral')
   }
   if(k==='subscribe')return subscribe()
   if(['copy','share','repoCopy'].includes(k)){
-    const info=k==='repoCopy'?{r:state.repos.find(r=>r.id===id)}:releases(state).find(v=>v.p.id===id)
+    const info=k==='repoCopy'?{r:state.repos.find(r=>r.id===id)}:findRelease(state,id)
     if(!info?.r)return
     const url=urlFor(info.r,info.p)
     try{
       if(k==='share'&&navigator.share)return await navigator.share({title:info.r.name,url})
       await navigator.clipboard.writeText(url)
       message('Lien copié')
-    }catch(error){if(error.name!=='AbortError')message('Copie indisponible sur cet appareil')}
+    }catch(error){if(error.name!=='AbortError')message('Copie indisponible sur cet appareil','error')}
     return
   }
   if(k==='dismiss'){
@@ -774,24 +876,24 @@ document.addEventListener('click',async ev=>{
   }
   if(k==='undo'){if(await act(k,id))message('Notification restaurée');return}
   if(k==='read'||k==='toggleRead'){
-    const v=releases(state).find(({p})=>p.id===id)
+    const v=findRelease(state,id)
     if(v&&await change(v.p,'read',!v.p.read))hide()
     return
   }
-  let selection=k==='download'?releases(state).find(v=>v.p.id===id)?.p.asset:undefined
+  let selection=k==='download'?findRelease(state,id)?.p.asset:undefined
   if(k==='download'&&dlg.querySelector('.assets')){
     selection=[...dlg.querySelectorAll('input[name=asset]:checked')].map(el=>Number(el.value))
-    if(!selection.length)return message('Sélectionne au moins un fichier.')
-    if(selection.length>50)return message('Sélectionne au maximum 50 fichiers à la fois.')
+    if(!selection.length)return message('Sélectionne au moins un fichier.','error')
+    if(selection.length>50)return message('Sélectionne au maximum 50 fichiers à la fois.','error')
   }
   if(await act(k,id,selection)){
     if(k==='download'||k==='retry')go('download')
-    if(k==='publish'&&!$('#notice'))message('Publication reçue · Consulte les notifications')
+    if(k==='publish'&&!$('#notice'))message('Publication reçue · Consulte les notifications','info')
     if(['ignore','remind','open'].includes(k))hide()
   }
 })
 document.addEventListener('input',ev=>{
-  if(ev.target.id==='alerts-query'){alertQuery=ev.target.value;return render()}
+  if(ev.target.id==='alerts-query'){alertQuery=ev.target.value;alertLimit=60;return render()}
   if(ev.target.id==='query'){
     query=ev.target.value
     $('#results').innerHTML=repoList(state,filter,query,repoFilter)
@@ -822,7 +924,7 @@ document.addEventListener('change',async ev=>{
     select.disabled=offline
     return
   }
-  if(ev.target.id==='source'){alertSource=ev.target.value;render();return}
+  if(ev.target.id==='source'){alertSource=ev.target.value;alertLimit=60;render();return}
   if(ev.target.id==='pushMode'){
     if(!await change(state.prefs,'pushMode',ev.target.value))ev.target.value=state?.prefs.pushMode||'detailed'
     return
@@ -833,13 +935,13 @@ document.addEventListener('submit',async ev=>{
   ev.preventDefault()
   if(ev.target.dataset.form==='translation'){
     const prefs=settingsFrom(ev.target)
-    if(prefs.summaryAt<=prefs.simpleAt)return message('Le seuil du résumé doit dépasser celui de la simplification.')
+    if(prefs.summaryAt<=prefs.simpleAt)return message('Le seuil du résumé doit dépasser celui de la simplification.','error')
     return saveTranslation(ev.target,prefs)
   }
   if(ev.target.dataset.form==='roles'){
     const {id,release,tag}=ev.target.dataset
     const items=Array.from(ev.target.querySelectorAll('select[data-asset-name]'),el=>({file:el.dataset.assetName,role:el.value}))
-    if(items.filter(a=>a.role==='primary').length!==1)return message('Choisis un seul fichier principal')
+    if(items.filter(a=>a.role==='primary').length!==1)return message('Choisis un seul fichier principal','error')
     if(await act('asset-policy',id,{tag,items}))show('detail',release)
     return
   }
@@ -847,17 +949,26 @@ document.addEventListener('submit',async ev=>{
   if(['editVersion','editCategory'].includes(ev.target.dataset.form)){
     const r=state.repos.find(r=>r.id===ev.target.dataset.id)
     const version=ev.target.dataset.form==='editVersion'
-    if(!r)return message('Ce dépôt n’est plus disponible')
-    if(version&&/github_pat_|gh[pousr]_/i.test(value))return message('Version incorrecte.')
+    if(!r)return message('Ce dépôt n’est plus disponible','error')
+    if(version&&/github_pat_|gh[pousr]_/i.test(value))return message('Version incorrecte.','error')
     if(version&&value&&!r.releases.some(p=>p.tag===value)&&!/^[\p{L}\d][\p{L}\p{M}\d ._+-]{0,89}$/u.test(value))
-      return message('Commence par une lettre ou un chiffre. Espaces, points, tirets, + et _ autorisés.')
+      return message('Commence par une lettre ou un chiffre. Espaces, points, tirets, + et _ autorisés.','error')
     if(await change(r,version?'local':'category',version?value||null:value))show('repoInfo',r.id)
     return
   }
   if(ev.target.dataset.form==='join'){
     try{await request('join',{pin:value});retain([]);await sync(true);go('home')}
-    catch(err){message(err.status?err.message:'Service indisponible')}
-  }else if(await act('add','',value)){filter='all';query='';repoFilter='';go('repo')}
+    catch(err){message(connectionError(err),'error')}
+  }else if(ev.target.dataset.form==='add'){
+    const valid=/^https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9_][a-z0-9_.-]{0,99})\/?$/i.exec(value)
+    if(!valid)return message(invalidAddress,'error')
+    const key=(valid[1]+'/'+valid[2]).toLowerCase()
+    const duplicate=state.repos.find(r=>(r.owner+'/'+r.slug).toLowerCase()===key)
+    if(duplicate)return message(duplicate.active?duplicateMessage:'Ce dépôt est hors suivi. Rétablis-le depuis la liste des dépôts.','error')
+    if(state.repos.filter(r=>r.active).length>=MAX_ACTIVE)return message(limitMessage,'error')
+    if(state.repos.length>=MAX_TOTAL)return message(historyLimit,'error')
+    if(await act('add','',value)){filter='all';query='';repoFilter='';go('repo')}
+  }
 })
 dlg.addEventListener('cancel',e=>{e.preventDefault();hide()})
 document.addEventListener('error',ev=>{
@@ -923,7 +1034,7 @@ async function finishPull(ev){
   pull=null
   if(update&&!busy){
     strip.textContent='Actualisation…'
-    if(await sync(true))message('Données actualisées')
+    if(await sync(true)&&!activationRefused)message('Données actualisées')
   }
   strip.style.height='0';strip.textContent=''
 }
@@ -932,7 +1043,7 @@ document.addEventListener('touchcancel',finishPull)
 window.addEventListener('hashchange',route)
 window.addEventListener('online',()=>sync(true))
 window.addEventListener('pageshow',ev=>{if(ev.persisted)resume()})
-window.addEventListener('offline',()=>{offline=true;render()})
+window.addEventListener('offline',()=>{syncError='Connexion Internet indisponible.';offline=true;render()})
 let renewedAt=0,renewing
 async function foreground(){
   if(document.hidden||state?.demo)return
@@ -962,9 +1073,9 @@ navigator.serviceWorker?.addEventListener('message',async event=>{
   }
   const id=event.data?.release
   if(typeof id==='string'&&/^[\w-]{1,60}$/.test(id)){
-    if(!await sync(true)&&(!state||!releases(state).some(v=>v.p.id===id))){
+    if(!await sync(true)&&(!state||!findRelease(state,id))){
       pendingRelease=id
-      message('Fiche disponible à la reconnexion')
+      message('Fiche disponible à la reconnexion','info')
       return
     }
     if(state){go('bell');detail(id)}
@@ -999,10 +1110,10 @@ if(registration){
 }
 async function subscribe(){
   if(!state.vapid||!window.PushManager||!window.Notification||!navigator.serviceWorker){
-    return message('Web Push indisponible · Vérifie l’installation et la configuration du relais.')
+    return message('Web Push indisponible · Vérifie l’installation et la configuration du relais.','error')
   }
   try{
-    if(!state.subscribed&&await Notification.requestPermission()!=='granted')return message('Permission de notification requise')
+    if(!state.subscribed&&await Notification.requestPermission()!=='granted')return message('Permission de notification requise','warning')
     const reg=await navigator.serviceWorker.ready
     if(state.subscribed){
       if(await act('unsubscribe'))await (await reg.pushManager.getSubscription())?.unsubscribe()
@@ -1012,7 +1123,7 @@ async function subscribe(){
     const key=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))
     const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key})
     await act('subscribe','',sub.toJSON())
-  }catch{message('Impossible d’activer les notifications sur cet appareil')}
+  }catch{message('Impossible d’activer les notifications sur cet appareil','error')}
 }
 async function start(){
   const pin=location.hash.match(/^#pair=([a-zA-Z0-9_-]{32,64})$/)?.[1]
@@ -1033,7 +1144,7 @@ async function start(){
       setTimeout(expire,120000)
       return
     }
-    try{await request('join',{pin});retain([])}catch{message('Association impossible · Vérifie le code')}
+    try{await request('join',{pin});retain([])}catch(err){message(connectionError(err),'error')}
   }
   try{await foreground()}catch(err){if(err.status===401)return}
   await sync(true)

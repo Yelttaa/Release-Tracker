@@ -34,7 +34,7 @@ def controls(win,area):
             if key=="startup":
                 try:windows.require(startup(value)==value)
                 except (ValueError,OSError):
-                    win.say("Entrée de démarrage non modifiée.")
+                    win.say("Entrée de démarrage non modifiée.","red")
                     return win.settings(1)
             win.cfg[key]=value
             win.save()
@@ -89,14 +89,21 @@ def controls(win,area):
     area.addWidget(card)
     card.col.addWidget(text("Mise à jour de Release Tracker pour Windows",16,INK,True))
     option("Vérifier le canal stable chaque jour","auto_update",True,live)
+    def update_status(message):
+        if message.startswith(("Accès au canal","Vérification interrompue")):color="red"
+        elif message.startswith(("Version vérifiée","Retour préparé")):color="green"
+        elif message.startswith("Retour majeur"):color="orange"
+        elif message.startswith("Aucune"):color="gray"
+        else:color="blue"
+        win.say(message,color)
     def check():
         import updater71
-        win.submit("version71",updater71.check,win.say)
+        win.submit("version71",updater71.check,update_status)
     def revert():
         import updater71
         if QMessageBox.question(win,"Retour arrière","Revenir à la version précédente au prochain lancement ?",
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
-            win.submit("version71",lambda:updater71.restore(updater71.home_dir()),win.say)
+            win.submit("version71",lambda:updater71.restore(updater71.home_dir()),update_status)
     row,h=line(True)
     for label,fn in [("Vérifier maintenant",check),("Version précédente",revert)]:
         b=button(label,fn)

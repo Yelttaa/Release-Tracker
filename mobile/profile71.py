@@ -91,7 +91,7 @@ def desktop_settings(profile,base):
 def current_sources(snap,refs):
     # Aucun ajout depuis le seul téléphone ne donne le droit de commander le PC.
     rows=[r for r in snap["repos"] if r["active"]]
-    require(len(rows)<=20 and len(rows)==len(refs))
+    require(len(rows)<=windows.MAX_ACTIVE and len(rows)==len(refs))
     current={windows.validate_repo(r["repo"].lower()):r["star"] for r in rows}
     require(current==refs)
     return [dict(repo=k,star=v) for k,v in current.items()]

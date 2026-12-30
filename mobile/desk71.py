@@ -1,26 +1,144 @@
 """Interface Qt Unified. La démonstration reste strictement locale."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
+import hashlib
 import json
+from pathlib import Path
 import re
 import queue
 import subprocess
 import threading
 import time
 import uuid
-from urllib.error import HTTPError
+import weakref
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, ProxyHandler, Request
 
 import windows
 import updater71
 import Receiver as rt
 from desktop65 import Window, application, scroll, compact, size_text
-from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM
-from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QCheckBox
+from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, INK, DIM, set_avatar
+from PySide6.QtWidgets import QDialog, QInputDialog, QLineEdit, QMessageBox, QCheckBox
 from art65 import ComboBox as QComboBox
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, QBuffer, QIODevice, QStandardPaths
+from PySide6.QtGui import QImageReader, QPixmap
 
 
 UNAVAILABLE="Fichier indisponible sur GitHub pour cette version"
+
+
+class AvatarCache:
+    """Un portrait par propriétaire, conservé sous DPAPI hors du profil synchronisé."""
+    LIMIT=256*1024
+    TTL=24*3600
+    RETRY=5*60
+
+    def __init__(self,results,folder=None):
+        self.results=results
+        self.folder=folder or Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation))/"ReleaseTracker"/"avatars"
+        self.disk=ThreadPoolExecutor(1,thread_name_prefix="rt-cache")
+        self.network=ThreadPoolExecutor(3,thread_name_prefix="rt-avatar")
+        self.retry={}
+        self.labels={}
+        self.keys={}
+
+    def close(self):
+        self.disk.shutdown(wait=False,cancel_futures=True)
+        self.network.shutdown(wait=False,cancel_futures=True)
+
+    @classmethod
+    def decode(cls,raw):
+        windows.require(0<len(raw)<=cls.LIMIT)
+        buffer=QBuffer()
+        buffer.setData(raw)
+        buffer.open(QIODevice.ReadOnly)
+        reader=QImageReader(buffer)
+        windows.require(bytes(reader.format()) in (b"png",b"jpeg",b"webp",b"gif"))
+        size=reader.size()
+        windows.require(0<size.width()<=512 and 0<size.height()<=512)
+        image=reader.read()
+        windows.require(not image.isNull())
+        return image.scaled(96,96,Qt.KeepAspectRatio,Qt.SmoothTransformation)
+
+    def read(self,key,show,finish):
+        from unified71 import read_private
+        path=self.folder/(hashlib.sha256(key.encode()).hexdigest()+".dpapi")
+        cached=None
+        try:
+            if windows.archive.safe_path(path).stat().st_size<=2*self.LIMIT:
+                record=read_private(path)
+                image=self.decode(base64.b64decode(record["image"],validate=True))
+                age=time.time()-record["at"]
+                cached=record
+                self.results.put(("portrait",show,image,None))
+                if 0<=age<self.TTL:
+                    self.results.put(("portrait",finish,self.TTL-age,None))
+                    return
+        except (OSError,ValueError,TypeError,KeyError):
+            pass
+        # Le cache reste lisible immédiatement pour les autres propriétaires hors connexion.
+        self.network.submit(self.fetch,key,path,cached,show,finish)
+
+    def fetch(self,key,path,cached,show,finish):
+        from unified71 import save_private
+        delay=self.RETRY
+        try:
+            headers={"User-Agent":"ReleaseTracker-Windows","Accept":"image/png,image/jpeg,image/webp,image/gif"}
+            etag=(cached or {}).get("etag")
+            if isinstance(etag,str) and re.fullmatch(r'(?:W/)?"[!-~]{1,160}"',etag):
+                headers["If-None-Match"]=etag
+            request=Request("https://avatars.githubusercontent.com/"+key+"?s=96",headers=headers)
+            try:
+                with build_opener(windows.NoRedirect()).open(request,timeout=5) as response:
+                    windows.require(response.status==200 and response.headers.get_content_type() in
+                                    ("image/png","image/jpeg","image/webp","image/gif"))
+                    raw=response.read(self.LIMIT+1)
+                    image=self.decode(raw)
+                    record={"image":base64.b64encode(raw).decode("ascii"),"etag":response.headers.get("ETag","")[:170]}
+                    self.results.put(("portrait",show,image,None))
+            except HTTPError as exc:
+                exc.close()
+                if exc.code!=304 or not cached or "If-None-Match" not in headers:raise
+                record=cached
+            delay=self.TTL
+            record["at"]=time.time()
+            windows.archive.safe_path(self.folder).mkdir(parents=True,exist_ok=True)
+            save_private(path,record)
+        except (OSError,ValueError):
+            pass
+        finally:
+            self.results.put(("portrait",finish,delay,None))
+
+    def request(self,owner,key,pictures):
+        if self.retry.get(owner,0)>time.monotonic():return
+        self.retry[owner]=float("inf")
+        def show(image):
+            from shiboken6 import isValid
+            if self.keys.get(owner)!=key:return
+            pictures[owner]=pixmap=QPixmap.fromImage(image)
+            for label in list(self.labels.get(owner,())):
+                if isValid(label) and label.property("portrait")==key:
+                    set_avatar(label,pixmap)
+        def finish(delay):
+            if self.keys.get(owner)==key:self.retry[owner]=time.monotonic()+delay
+        self.disk.submit(self.read,key,show,finish)
+
+    def update(self,repos,pictures):
+        keys={}
+        for r in repos:
+            owner=r["repo"].partition("/")[0].lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,38}",owner):continue
+            uid=r.get("avatar")
+            if re.fullmatch(r"[1-9][0-9]{0,15}",str(uid)):keys[owner]=f"u/{uid}"
+            else:keys.setdefault(owner,owner)
+        for owner,key in self.keys.items():
+            if keys.get(owner)!=key:
+                self.retry.pop(owner,None)
+                pictures.pop(owner,None)
+                self.labels.pop(owner,None)
+        self.keys=keys
 
 
 class Demo:
@@ -74,21 +192,26 @@ def presentation(data):
     for r in data["repos"]:
         name=r["repo"]
         order=r["releases"]
-        selected=next((p for p in order if p["tag"]==r["summary"].get("tag")),next((p for p in order if not p.get("withdrawn")),None))
-        meta=dict(unified=r["summary"],source=r,failed=r.get("failed",False),days=r.get("days",{}),local=r.get("local"),downloaded=r.get("downloaded"),
+        summary=r["summary"]
+        selected=next((p for p in order if not p.get("withdrawn") and p["tag"]==summary.get("tag")),None)
+        failed=r.get("fetchStatus") in ("error","inaccessible","quota","full") or r.get("failed",False)
+        meta=dict(unified=summary,source=r,failed=failed,days=r.get("days",{}),local=r.get("local"),downloaded=r.get("downloaded"),
                   checked=(r.get("checked") or data["last"] or 0)//1000)
+        if summary.get("tag"):
+            meta.update(tag=summary["tag"],beta=summary["tag"]==summary.get("beta"))
+            at=summary.get("publishedAt") or (selected or {}).get("at")
+            if at:meta["published"]=dt.datetime.fromtimestamp(at/1000,dt.timezone.utc).isoformat()
         if selected:
             p=selected
-            meta.update(tag=p["tag"],beta=p.get("beta"),summary=p.get("notes",""),
-                url=f"https://github.com/{name}/releases/tag/{p['tag']}",
-                published=dt.datetime.fromtimestamp(p["at"]/1000,dt.timezone.utc).isoformat())
+            meta.update(beta=bool(p.get("beta") or p.get("prerelease") or meta["beta"]),summary=p.get("notes",""),
+                url=f"https://github.com/{name}/releases/tag/{p['tag']}")
             if p.get("file"):
                 meta["archives"]=[[f"https://github.com/{name}/releases/download/{p['tag']}/{a['file']}",round(a["size"]*1048576)] for a in p.get("archives") or [p]]
         rows.append([name,r["star"],r["active"],meta])
         for p in order:
             if not r["active"] or p.get("dismissed"):continue
             if p.get("read"):read.add(p["id"])
-            title=("Préversion" if p.get("beta") else "Version stable")+" · "+p["tag"]
+            title=("Préversion" if p.get("beta") or p.get("prerelease") or p["tag"]==summary.get("beta") else "Version stable")+" · "+p["tag"]
             body=title+"\n\n"+p.get("notes","")+"\n\n"+f"https://github.com/{name}/releases/tag/{p['tag']}"
             alerts.append((p["id"],p["at"]//1000,title,body))
     return rows,sorted(alerts,key=lambda a:a[1],reverse=True),read
@@ -120,11 +243,14 @@ class Unified(Suivi,Dashboard,Window):
         self.publications={}
         self.last_sync=0
         self.error=False
+        self.sync_problem=""
         self.busy=False
         self.reload_queue=False
+        self.portraits=None
         super().__init__(rt,stop or threading.Event(),requests or queue.Queue(),None,True)
         self.setWindowTitle(f"Release Tracker   ·   V{self.version} Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
         if not client.preview:
+            self.portraits=AvatarCache(self.results)
             self.cfg=client.settings
             self.expanded=self.cfg.get("collapsed") not in (True,"true","1")
             self.build_side()
@@ -137,7 +263,35 @@ class Unified(Suivi,Dashboard,Window):
         self.sync_timer.start(1800 if client.preview else 9000)
 
     def automatic(self):
+        if self.portraits and self.isVisible():
+            for owner,labels in self.portraits.labels.items():
+                if labels:self.portraits.request(owner,self.portraits.keys[owner],self.pictures)
         if self.translation_views or self.data.get("prefs",{}).get("sync",True) or self.error or getattr(self.client,"pending",None):self.refresh()
+
+    def avatar(self,name,size=34):
+        label=super().avatar(name,size)
+        owner=label.property("owner")
+        key=self.portraits and self.portraits.keys.get(owner)
+        if key:
+            label.setProperty("portrait",key)
+            self.portraits.labels.setdefault(owner,weakref.WeakSet()).add(label)
+            self.portraits.request(owner,key,self.pictures)
+        return label
+
+    def shutdown(self):
+        for box in self.findChildren(QDialog):
+            if box.isVisible():box.reject()
+        if hasattr(self,"sync_timer"):self.sync_timer.stop()
+        if self.portraits:self.portraits.close()
+        super().shutdown()
+
+    def say(self,value,kind="blue"):
+        translation72.notice(self.toast,value,kind)
+        self.toast.show()
+        self.toast_timer.start(6500)
+
+    def report_error(self,exc):
+        return windows.error_message(exc)
 
     def save(self):
         super().save()
@@ -154,7 +308,10 @@ class Unified(Suivi,Dashboard,Window):
         self.busy=True
         def fetch():
             try:return self.client.load()
-            except Exception:return None
+            except Exception as exc:
+                message=self.report_error(exc)
+                if hasattr(exc,"close"):exc.close()
+                return message
         self.submit("unified",fetch,self.received)
 
     def received(self,data):
@@ -163,8 +320,14 @@ class Unified(Suivi,Dashboard,Window):
             # La lecture en cours pouvait précéder le retrait de la demande.
             self.reload_queue=False
             if self.isVisible():return self.refresh()
-        self.error=data is None
-        if data is None:return
+        self.error=data is None or isinstance(data,str)
+        if self.error:
+            message=data or "Erreur de synchronisation. Nouvelle tentative automatique."
+            if self.sync_problem!=message:self.say(message,"red")
+            self.sync_problem=message
+            return
+        if self.sync_problem:self.say("Synchronisation rétablie.","green")
+        self.sync_problem=""
         self.last_sync=time.time()
         for update in list(self.translation_views.values()):update(data)
         if self.translation_limits:
@@ -194,6 +357,7 @@ class Unified(Suivi,Dashboard,Window):
                     j["state"] in windows.END for j in data["jobs"]):
                 self.transfer_tab=1
         self.data=data
+        if self.portraits:self.portraits.update(data["repos"],self.pictures)
         accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
         if self.accent!=accent:
             self.accent=accent
@@ -209,6 +373,7 @@ class Unified(Suivi,Dashboard,Window):
         for r in data["repos"]:self.cfg.setdefault("aliases",{}).setdefault(r["repo"].lower(),r["name"])
         if self.detail_dirty:self.refresh_detail()
         if self.page in (1,2):self.draw_table()
+        elif self.page in (4,5):self.update_timeline()
         elif self.page==3:
             position=self.job_area.verticalScrollBar().value() if previous_tab==self.transfer_tab else 0
             self.navigate(3)
@@ -228,10 +393,11 @@ class Unified(Suivi,Dashboard,Window):
 
     def update_status(self):
         super().update_status()
-        state="Conflit à résoudre" if getattr(self.client,"conflict",None) else "Hors ligne" if self.error else "Synchronisation" if self.busy else "Connecté" if self.last_sync else "En attente"
+        state="Conflit à résoudre" if getattr(self.client,"conflict",None) else "Échec de synchro" if self.error else "Synchronisation" if self.busy else "Connecté" if self.last_sync else "En attente"
         for label,value in zip(self.connections,[state,"Connecté" if self.data.get("pc") else "Déconnecté"]):
             label.setText(value)
-            color=self.accent if value=="Connecté" else DIM if value in ("En attente","Synchronisation") else COLORS["orange"]
+            color=COLORS[{"Connecté":"green","En attente":"gray","Synchronisation":"blue","Échec de synchro":"red"}.get(value,"orange")]
+            label.setToolTip(self.sync_problem if value=="Échec de synchro" else value)
             if label.property("stateColor")!=color:
                 label.setProperty("stateColor",color)
                 label.setStyleSheet(f"color:{color};font-size:12px;font-weight:600;background:transparent;")
@@ -240,9 +406,9 @@ class Unified(Suivi,Dashboard,Window):
             self.clock.setText(f"{s//60} min {s%60:02d} s" if self.data else "—")
             n=self.data.get("counts",{})
             self.transfer_count.setText(str(n.get("active","—")))
-            if self.error:self.clock.setText("Hors ligne")
+            if self.error:self.clock.setText("—")
             self.scan.setText(f"{n.get('installed',0)} installées   ·   {n.get('pending',0)} en attente\n"+
-                (state if self.error or not self.last_sync else self.data.get("monitor") or "Synchronisé à "+time.strftime("%H:%M:%S",time.localtime(self.last_sync))))
+                (self.sync_problem or state if self.error or not self.last_sync else self.data.get("monitor") or "Synchronisé à "+time.strftime("%H:%M:%S",time.localtime(self.last_sync))))
             self.transfer_count.setText(str(sum(j["state"] not in windows.END for j in self.data.get("jobs",[]))))
 
     def check_now(self):
@@ -277,7 +443,9 @@ class Unified(Suivi,Dashboard,Window):
         def send_batch():
             if hasattr(self.client,"batch") and all(c["kind"]=="change" for c in changes):
                 try:self.client.batch(changes)
-                except OSError:
+                except HTTPError:
+                    raise
+                except (ConnectionError,TimeoutError,URLError):
                     if not self.client.pending:raise
                     return False
             else:
@@ -290,11 +458,11 @@ class Unified(Suivi,Dashboard,Window):
         def done(result):
             if result is False:
                 self.error=True
-                return self.say("Modifications enregistrées sur ce PC. Reprise à la reconnexion.")
-            if result=="stale":self.say("La file a changé. Vérifie les transferts en cours.")
-            else:self.say("Conflit · clique sur Synchroniser" if getattr(self.client,"conflict",None) else "Modification synchronisée")
-            if self.busy and (withdrawal or changes[0]["kind"] in ("download","again")):
-                self.reload_queue=True
+                return self.say("Modifications enregistrées sur ce PC. Reprise à la reconnexion.","orange")
+            if result=="stale":self.say("La file a changé. Vérifie les transferts en cours.","orange")
+            elif getattr(self.client,"conflict",None):self.say("Conflit · clique sur Synchroniser","orange")
+            else:self.say("Dépôt ajouté." if changes[0]["kind"]=="add" else "Modification synchronisée","green")
+            if self.busy:self.reload_queue=True
             self.refresh()
         self.submit("unified-edit",send_batch,done)
 
@@ -307,7 +475,9 @@ class Unified(Suivi,Dashboard,Window):
 
     def add(self):
         url,ok=QInputDialog.getText(self,"Ajouter un dépôt","Adresse publique GitHub")
-        if ok and url.strip():self.send(action("add","",url.strip()))
+        if not ok:return
+        if not url.strip():return self.say("Adresse GitHub invalide.","red")
+        self.send(action("add","",url.strip()))
 
     def mark_all(self):
         self.send(action("readAll"))
@@ -417,7 +587,7 @@ class Unified(Suivi,Dashboard,Window):
             field.setAccessibleName(title)
             v.addWidget(text(title,13,DIM))
             v.addWidget(field)
-        warning=text("Utilise des lettres, chiffres, espaces, points, tirets, + ou _.",12,COLORS["orange"],wrap=True)
+        warning=text("⚠  Utilise des lettres, chiffres, espaces, points, tirets, + ou _.",12,COLORS["orange"],wrap=True)
         warning.hide()
         v.addWidget(warning)
         def save():
@@ -452,8 +622,11 @@ class Unified(Suivi,Dashboard,Window):
         if not self.client.preview and not r.get("approved"):
             def allow():
                 if QMessageBox.question(box,"Autorisation locale","Autoriser les téléchargements de ce dépôt sur ce PC ?")==QMessageBox.Yes:
-                    self.client.authorize(r["repo"])
                     box.accept()
+                    def authorized(_):
+                        self.say("Téléchargements autorisés sur ce PC.","green")
+                        self.refresh()
+                    self.submit("approve",lambda:self.client.authorize(r["repo"]),authorized)
             v.addWidget(button("Autoriser ce dépôt sur le PC",allow,"shield"))
         def set_value(field,value):
             box.accept()
@@ -461,17 +634,25 @@ class Unified(Suivi,Dashboard,Window):
         self.version_panel(row,box,v,set_value)
         body,items=line(False,10,(2,2,12,2))
         area=scroll(body)
-        area.setMinimumHeight(max(145,min(360,self.screen().availableGeometry().height()-440)))
+        screen=self.screen().availableGeometry()
+        narrow=screen.width()<540
+        area.setMinimumHeight(max(224 if narrow else 160,min(360,screen.height()-440)))
         v.addWidget(area)
-        if not r["releases"]:items.addWidget(text("Aucune publication disponible.",13,DIM))
+        if not r["releases"] and r["summary"]["status"]=="Tags uniquement":
+            items.addWidget(text("Ce dépôt propose des tags sans publication GitHub.",13,DIM,wrap=True))
         for p in r["releases"]:
             card=Card(pad=13)
             bar,h=line(True)
             h.addWidget(text(p["tag"],15,INK,True,elide=True),1)
-            for label,flag in (("Installée",r.get("local")==p["tag"]),("Téléchargée",r.get("downloaded")==p["tag"]),
-                               ("Préversion",p.get("beta"))):
-                if flag:h.addWidget(badge(label,self.accent))
-            card.col.addWidget(bar)
+            if narrow:
+                card.col.addWidget(bar)
+                bar,h=line(True,5)
+            preview=p.get("beta") or p.get("prerelease") or p["tag"]==r["summary"].get("beta")
+            for label,flag,color in (("Installée",r.get("local")==p["tag"],"green"),
+                                     ("Téléchargée",r.get("downloaded")==p["tag"],"blue"),
+                                     ("Préversion",preview,"purple")):
+                if flag:h.addWidget(badge(label,COLORS[color]))
+            if h.count():card.col.addWidget(bar)
             bar,h=line(True)
             if p.get("file"):card.col.addWidget(self.file_info(p))
             job=self.job(p)
@@ -487,7 +668,7 @@ class Unified(Suivi,Dashboard,Window):
                         h.addWidget(button("",lambda p=p:self.again(p),"down"))
                         h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
             elif job and job.get("issue")=="unavailable":
-                card.col.addWidget(text(UNAVAILABLE+". Choisis une autre version si disponible.",12,COLORS["orange"],wrap=True))
+                card.col.addWidget(text("✕  "+UNAVAILABLE+". Choisis une autre version si disponible.",12,COLORS["red"],wrap=True))
             elif job and job["state"]=="error" and r.get("repoType")!="watch":
                 h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
             if h.count()>1 or self.screen().availableGeometry().width()<700:
@@ -496,6 +677,9 @@ class Unified(Suivi,Dashboard,Window):
                 bar,h=line(True)
             if r.get("local")!=p["tag"]:
                 h.addWidget(button("Marquer comme installée",lambda p=p:set_value("local",p["tag"]),"check"))
+                if narrow:
+                    card.col.addWidget(bar)
+                    bar,h=line(True)
             h.addWidget(button("Notes",lambda p=p:self.notes(p),"repos"))
             h.addWidget(button("Réactiver" if r.get("ignore")==p["tag"] else "Ignorer",
                        lambda p=p:set_value("ignore",None if r.get("ignore")==p["tag"] else p["tag"])))
@@ -646,7 +830,7 @@ class Unified(Suivi,Dashboard,Window):
                 "En attente de transfert" if self.data.get("pc") else "En attente de connexion du PC")
             at=cmd.get("requestedAt")
             date=dt.datetime.fromtimestamp(at/1000).strftime("%d/%m/%Y à %H:%M") if at else "—"
-            card.col.addWidget(text(f"{status}   ·   Demande du {date}",12,DIM,wrap=True))
+            card.col.addWidget(text(f"ⓘ  {status}   ·   Demande du {date}",12,COLORS["blue"],wrap=True))
             layout.addWidget(card)
 
     def history_action(self,name,item,row):
@@ -730,7 +914,7 @@ class Unified(Suivi,Dashboard,Window):
                 def choose_time():
                     value,ok=QInputDialog.getText(self,"Récapitulatif quotidien","Heure de Paris · HH:mm",text=prefs.get("digestAt","19:00"))
                     if ok and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",value):self.send(patch(prefs,"digestAt",value))
-                    elif ok:self.say("Indique une heure valide.")
+                    elif ok:self.say("Indique une heure valide.","orange")
                 card.col.addWidget(button("Choisir l’heure",choose_time,"clock"))
             area.addWidget(card)
         area.addWidget(button("Autres paramètres de Windows",lambda:self.settings(1),"settings"))
@@ -776,7 +960,7 @@ class Unified(Suivi,Dashboard,Window):
                     toggle.blockSignals(True)
                     toggle.setChecked(settings.get(key,default) is True)
                     toggle.blockSignals(False)
-                    self.say("Impossible d’enregistrer le réglage de nettoyage.")
+                    self.say("Impossible d’enregistrer le réglage de nettoyage.","red")
                     return
                 if hasattr(self.client,"recheck"):self.client.recheck.set()
                 if hasattr(self.client,"wake"):self.client.wake.set()
@@ -806,16 +990,16 @@ class Unified(Suivi,Dashboard,Window):
                 path,_=QFileDialog.getSaveFileName(self,"Préférences locales","","JSON (*.json)")
                 if path:
                     with windows.Path(path).open("x",encoding="utf-8") as f:json.dump(model.portable(self.cfg),f)
-                    self.say("Préférences locales exportées sans identifiants.")
+                    self.say("Préférences locales exportées sans identifiants.","green")
             else:
                 path,_=QFileDialog.getOpenFileName(self,"Préférences locales","","JSON (*.json)")
                 if not path:return
                 with windows.Path(path).open("rb") as f:data=json.loads(f.read(4097))
                 self.cfg.update(model.validate(data,rt))
                 self.save()
-                self.say("Préférences locales restaurées. Les réglages communs restent synchronisés.")
+                self.say("Préférences locales restaurées. Les réglages communs restent synchronisés.","green")
         except (ValueError,OSError,KeyError,TypeError):
-            self.say("Vérifie le format et choisis un fichier de destination inexistant.")
+            self.say("Vérifie le format et choisis un fichier de destination inexistant.","red")
 
     def export_history(self):
         if self.client.preview:return self.say("Historique fictif · export désactivé.")
@@ -825,5 +1009,5 @@ class Unified(Suivi,Dashboard,Window):
         if not path:return
         try:
             with windows.Path(path).open("xb") as f:f.write(windows.protect(json.dumps(self.filtered_events).encode()))
-            self.say("Historique protégé enregistré.")
-        except OSError:self.say("Échec de l’export. Choisis un nouveau fichier.")
+            self.say("Historique protégé enregistré.","green")
+        except OSError:self.say("Échec de l’export. Choisis un nouveau fichier.","red")
