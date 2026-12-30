@@ -761,28 +761,34 @@ class Unified(Suivi,Dashboard,Window):
         card.col.addWidget(bar)
         area.addWidget(card)
         card=Card()
-        row,h=line(True)
-        label="Autoriser le nettoyage des téléchargements temporaires"
-        h.addWidget(text(label,15,INK,True,wrap=True),1)
-        def cleanup(value):
-            if self.client.preview:return
-            settings=self.client.settings
-            previous=settings.get("cleanup48")
-            settings["cleanup48"]=value
-            try:self.client.remember()
-            except (OSError,ValueError):
-                if previous is None:settings.pop("cleanup48",None)
-                else:settings["cleanup48"]=previous
-                toggle.blockSignals(True)
-                toggle.setChecked(settings.get("cleanup48",True))
-                toggle.blockSignals(False)
-                self.say("Impossible d’enregistrer le réglage de nettoyage.")
-        toggle=Switch(False if self.client.preview else self.client.settings.get("cleanup48",True),cleanup,self.accent)
-        toggle.setAccessibleName(label)
-        toggle.setEnabled(not self.client.preview)
-        h.addWidget(toggle)
-        card.col.addWidget(row)
-        card.col.addWidget(text("Le délai se règle dans les options de téléchargement. Par défaut, aucun nettoyage n’est programmé. Les fichiers modifiés, extensions et dossiers permanents restent protégés.",13,DIM,wrap=True))
+        def cleanup_option(label,key,default):
+            row,h=line(True)
+            h.addWidget(text(label,15,INK,True,wrap=True),1)
+            def cleanup(value):
+                if self.client.preview:return
+                settings=self.client.settings
+                previous=settings.get(key)
+                settings[key]=value
+                try:self.client.remember()
+                except (OSError,ValueError):
+                    if previous is None:settings.pop(key,None)
+                    else:settings[key]=previous
+                    toggle.blockSignals(True)
+                    toggle.setChecked(settings.get(key,default) is True)
+                    toggle.blockSignals(False)
+                    self.say("Impossible d’enregistrer le réglage de nettoyage.")
+                    return
+                if hasattr(self.client,"recheck"):self.client.recheck.set()
+                if hasattr(self.client,"wake"):self.client.wake.set()
+            checked=not self.client.preview and self.client.settings.get(key,default) is True
+            toggle=Switch(checked,cleanup,self.accent)
+            toggle.setAccessibleName(label)
+            toggle.setEnabled(not self.client.preview)
+            h.addWidget(toggle)
+            card.col.addWidget(row)
+        cleanup_option("Autoriser le nettoyage des téléchargements temporaires","cleanup48",True)
+        cleanup_option("À 15 min, inclure les dossiers modifiés","cleanupModified15",False)
+        card.col.addWidget(text("Avec cette option, tout le dossier temporaire va à la Corbeille, y compris les fichiers ajoutés ou modifiés. Les dossiers ouverts attendent leur fermeture. Les extensions et les destinations personnalisées restent exclues.",13,DIM,wrap=True))
         card.col.addWidget(button("Conservation des téléchargements",self.retention,"time"))
         area.addWidget(card)
         area.addWidget(button("Sauvegardes de Release Tracker",lambda:self.navigate(6),"box"))

@@ -123,22 +123,28 @@ def available(path):
     return bool(kernel.CloseHandle(w.HANDLE(handle)))
 
 
-def inventory(folder,check_use=False):
+def inventory(folder,check_use=False,blocked=None):
     """Refuser les extensions, liens et arbres ambigus, même imbriqués."""
+    def busy(path):
+        if not check_use or available(path):return False
+        if blocked is not None:blocked.append(Path(path))
+        return True
     entries_seen={}
     pending=[folder]
     while pending:
         parent=az.safe_path(pending.pop())
-        if check_use and not available(parent):return None
+        if busy(parent):return None
         with os.scandir(parent) as entries:
             for entry in entries:
                 name=entry.name.casefold()
                 if len(entries_seen)>=az.COUNT*3 or name=="manifest.json" or name.endswith((".crx",".xpi")):return None
-                info=entry.stat(follow_symlinks=False)
+                # Sous Windows, DirEntry.stat peut indiquer zéro lien même pour
+                # un fichier normal. Lire l'identité réelle, sans suivre de lien.
+                info=os.stat(entry.path,follow_symlinks=False)
                 if getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:return None
                 if stat.S_ISDIR(info.st_mode):pending.append(Path(entry.path))
-                elif not stat.S_ISREG(info.st_mode) or (check_use and not available(entry.path)):return None
-                entries_seen[entry.path]=(info.st_mode,info.st_size,info.st_mtime_ns)
+                elif not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or busy(entry.path):return None
+                entries_seen[entry.path]=(info.st_mode,info.st_size,info.st_mtime_ns,info.st_ino)
     return entries_seen
 
 
@@ -285,12 +291,19 @@ def protected(service,folder,group,snapshot):
     return False
 
 
-def intact(agent,folder,group):
+def receipt_matches(folder,group):
     marker=identity(folder)
-    if not all(j.get("managed731") is True and j.get("layout")==2 and j.get("naming")==71 and j.get("verified")
+    if any(j.get("extracted") for j in group) and len(group)!=1:return False
+    return all(j.get("managed731") is True and j.get("layout")==2 and j.get("naming")==71 and j.get("verified") is True
                and j.get("output72")==marker and not j.get("retained")
+               and isinstance(j.get("proof" if j.get("extracted") else "fileHash"),str)
+               and len(j["proof" if j.get("extracted") else "fileHash"])==64
                and j["command"]["repo"]==group[0]["command"]["repo"]
-               and j["command"]["release"]==group[0]["command"]["release"] for j in group):return False
+               and j["command"]["release"]==group[0]["command"]["release"] for j in group)
+
+
+def intact(agent,folder,group):
+    if not receipt_matches(folder,group):return False
     if any(j.get("extracted") for j in group):
         return len(group)==1 and bool(group[0].get("proof")) and agent.valid_folder(group[0])
     # Un seul fichier supplémentaire, même un dossier vide, protège tout le lot.
@@ -304,6 +317,29 @@ def movable(agent,folder,group):
     # peut changer. Contrôler aussi les fichiers ouverts avant tout déplacement.
     before=inventory(folder)
     return before is not None and intact(agent,folder,group) and inventory(folder,check_use=True)==before
+
+
+def retry_ready(client):
+    """Sonder uniquement le verrou constaté, sans nouvelle lecture du relais."""
+    for folder,marker,path in getattr(client,"cleanup_blocked",()):
+        try:
+            if identity(folder)!=marker or not az.safe_path(path).exists() or available(path):
+                return True
+        except (OSError,ValueError):
+            # La prochaine revue contrôlera à nouveau l'identité et les protections.
+            return True
+    return False
+
+
+def recyclable(agent,folder,group,hours,blocked,modified):
+    if not receipt_matches(folder,group):return False
+    before=inventory(folder)
+    if before is None:return False
+    empty=all(stat.S_ISDIR(info[0]) for info in before.values())
+    # L'autorisation des fichiers ajoutés est locale au PC et limitée à 15 min.
+    # Elle n'est jamais applicable à l'archivage des anciennes versions.
+    if not (hours==0.25 and (empty or modified)) and not intact(agent,folder,group):return False
+    return inventory(folder,check_use=True,blocked=blocked)==before
 
 
 def mark(agent,jobs,stage):
@@ -332,6 +368,8 @@ def sweep(service,snapshot,now=None):
     """Une seule passe locale après synchronisation. Lecture longue hors verrou."""
     now=int(time.time()*1000) if now is None else now
     agent=service.client.agent
+    waiting=[]
+    service.client.cleanup_blocked=()
     observe_types(service,snapshot)
     if not agent.settings.get("cleanup48",True):return 0
     moved=0
@@ -355,17 +393,21 @@ def sweep(service,snapshot,now=None):
                 if protected(service,folder,group,snapshot):continue
                 if not all(deadline(j,hours) and deadline(j,hours)<=now for j in group):continue
                 if identity(folder)!=group[0]["output72"]:continue
+                modified=agent.settings.get("cleanupModified15") is True
                 mark(agent,group,"pending")
             # L'enregistrement de la réservation SQLite peut être lent. Vérifier
             # les fichiers après celui-ci, sans bloquer les autres transferts.
-            try:valid=movable(agent,folder,group)
+            blocked=[]
+            try:valid=recyclable(agent,folder,group,hours,blocked,modified)
             except (ValueError,OSError,IndexError,KeyError,TypeError,RuntimeError,sqlite3.Error):
                 valid=False
             if not valid:
                 with agent.lock:mark(agent,group,"retry")
+                if blocked:waiting.append((folder,group[0]["output72"],blocked[0]))
                 continue
             with agent.lock:
                 if (not agent.settings.get("cleanup48",True) or protected(service,folder,group,snapshot)
+                        or (modified and agent.settings.get("cleanupModified15") is not True)
                         or any(agent.folder(j)!=folder for j in group)
                         or any(j not in group and j.get("layout")==2 and not j.get("recycled")
                                and agent.folder(j)==folder for j in agent.jobs.values())
@@ -375,9 +417,12 @@ def sweep(service,snapshot,now=None):
                 if trash(az.safe_path(folder)) and not folder.exists():
                     mark(agent,group,"done")
                     moved+=1
-                elif folder.exists():mark(agent,group,"retry")
+                elif folder.exists():
+                    mark(agent,group,"retry")
+                    if not available(folder):waiting.append((folder,group[0]["output72"],folder))
         except (ValueError,OSError,IndexError,KeyError,TypeError,RuntimeError,sqlite3.Error):
             continue
+    service.client.cleanup_blocked=tuple(waiting)
     return moved
 
 
@@ -408,6 +453,7 @@ def review(service):
     agent=client.agent
     now=int(time.time()*1000)
     with service.lock:
+        client.cleanup_blocked=()
         with agent.lock:
             needed=getattr(agent,"retention_requests",None) or any(
                 j.get("tracked73") and j.get("output72") and not j.get("recycled")

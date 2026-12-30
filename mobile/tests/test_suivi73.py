@@ -201,6 +201,24 @@ class Suivi73(unittest.TestCase):
             self.assertFalse(self.service.settings["cleanup48"])
         self.send.assert_not_called()
 
+    def test_modified_cleanup_is_local_opt_in_and_reverts_on_failure(self):
+        with patch.object(self.service,"preview",False),patch("controls71.controls"), \
+                patch.object(self.service,"settings",{},create=True), \
+                patch.object(self.service,"remember",create=True) as remember:
+            self.win.settings(1)
+            self.settle()
+            field=next(x for x in self.win.holder.findChildren(self.ui.Switch)
+                       if x.accessibleName().startswith("À 15 min"))
+            self.assertFalse(field.isChecked())
+            field.click()
+            self.assertEqual(self.service.settings,{"cleanupModified15":True})
+            remember.assert_called_once_with()
+            remember.side_effect=OSError()
+            field.click()
+            self.assertTrue(field.isChecked())
+            self.assertIs(self.service.settings["cleanupModified15"],True)
+            self.send.assert_not_called()
+
     def test_recycled_download_cannot_open_but_can_download_again(self):
         release=self.repo["releases"][1]
         job=dict(id="job",at=12,state="done",release=release["id"],fileOnly=True,verified=True)

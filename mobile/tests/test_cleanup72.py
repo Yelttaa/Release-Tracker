@@ -98,6 +98,96 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(self.run_sweep())
         self.trash.assert_not_called()
 
+    def test_empty_direct_folder_waits_for_open_and_full_quarter_hour(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        job,folder=self.create()
+        (folder/"test.asi").rename(self.home/"test.asi")
+        job["openedAt733"]=0
+        self.assertEqual(self.run_sweep(),0)
+        job["openedAt733"]=self.now-899999
+        self.assertEqual(self.run_sweep(),0)
+        self.assertTrue(folder.is_dir())
+        self.now+=1
+        self.assertEqual(self.run_sweep(),1)
+        self.assertTrue(job["recycled"])
+        self.assertFalse(folder.exists())
+        self.assertEqual((self.home/"test.asi").read_bytes(),b"abc")
+        self.assertEqual(self.run_sweep(),0)
+        self.trash.assert_called_once()
+
+    def test_empty_zip_tree_waits_until_explorer_releases_it(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        job,folder=self.create("exemple.zip",age=900000,archive=True)
+        (folder/"test.dll").rename(self.home/"test.dll")
+        nested=folder/"bin"/"modules"
+        nested.mkdir(parents=True)
+        proof=job.pop("proof")
+        self.assertEqual(self.run_sweep(),0)
+        job["proof"]=proof
+        for locked in (folder,nested):
+            with self.subTest(locked=locked.name),patch.object(clean,"available",side_effect=lambda p:Path(p)!=locked):
+                self.assertEqual(self.run_sweep(),0)
+                self.assertTrue(nested.is_dir())
+                self.assertFalse(job.get("recycling72"))
+        self.assertEqual(self.run_sweep(),1)
+        self.assertTrue((self.bin/"bin"/"modules").is_dir())
+        self.assertTrue(job["recycled"])
+        self.trash.assert_called_once()
+
+    def test_empty_or_hidden_personal_configuration_is_not_an_empty_folder(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        _,folder=self.create("exemple.zip",age=900000,archive=True)
+        (folder/"test.dll").rename(self.home/"test.dll")
+        nested=folder/"profil"
+        nested.mkdir()
+        for name,content in (("personnel.ini",b""),(".reglages.json",b'{"mode":"local"}')):
+            with self.subTest(name=name):
+                file=nested/name
+                file.write_bytes(content)
+                if sys.platform=="win32" and name.startswith("."):
+                    import ctypes
+                    self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(str(file),2))
+                self.assertEqual(self.run_sweep(),0)
+                self.assertEqual(file.read_bytes(),content)
+                file.rename(self.home/name)
+        self.trash.assert_not_called()
+
+    def test_late_configuration_protects_previously_empty_output(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        job,folder=self.create(age=900000)
+        (folder/"test.asi").rename(self.home/"test.asi")
+        added=folder/"reglages.ini"
+        original=clean.mark
+        def reserve(agent,jobs,stage):
+            original(agent,jobs,stage)
+            if stage=="pending":added.write_text("profil")
+        with patch.object(clean,"mark",side_effect=reserve):
+            self.assertEqual(self.run_sweep(),0)
+        self.assertEqual(added.read_text(),"profil")
+        self.assertFalse(job.get("recycling72"))
+        self.trash.assert_not_called()
+
+    def test_empty_output_requires_original_receipt_and_temporary_destination(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        job,folder=self.create(age=900000)
+        (folder/"test.asi").rename(self.home/"test.asi")
+        for key in ("fileHash","verified","output72","managed731"):
+            with self.subTest(key=key):
+                value=job.pop(key)
+                self.assertEqual(self.run_sweep(),0)
+                job[key]=value
+        self.agent.settings["installations"]={"demo/orbite":str(self.home/"installation")}
+        self.assertEqual(self.run_sweep(),0)
+        self.agent.settings.pop("installations")
+        self.row["downloads73"]={"cleanupHours":0}
+        self.assertEqual(self.run_sweep(),0)
+        self.row.pop("downloads73")
+        folder.rename(self.home/"original")
+        folder.mkdir()
+        self.assertEqual(self.run_sweep(),0)
+        self.assertTrue(folder.is_dir())
+        self.trash.assert_not_called()
+
     def test_inherit_without_classification_but_never_for_permanent_paths(self):
         self.row["repoType"]="unknown"
         job,folder=self.create()
@@ -112,6 +202,89 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(self.s.cleanup_list(self.snap)[0]["deadline"],self.now)
         self.assertEqual(self.run_sweep(),1)
         self.assertFalse(folder.exists())
+
+    def test_explicit_quarter_hour_includes_modified_files_only_in_the_recycle_bin(self):
+        j,folder=self.create("exemple.zip",archive=True)
+        settings=folder/"preferences.json"
+        settings.write_bytes(b'{"custom":true}')
+        self.agent.settings["cleanupModified15"]=True
+        self.assertFalse(self.run_sweep())  # Jamais à 48 h
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        self.agent.settings["cleanupModified15"]="true"
+        self.assertFalse(self.run_sweep())
+        self.agent.settings["cleanupModified15"]=True
+        self.assertFalse(clean.movable(self.agent,folder,[j]))  # archivage inchangé
+        j["pinned72"]=True
+        self.assertFalse(self.run_sweep())
+        j.pop("pinned72")
+        self.agent.protected_paths73=[folder/"jeu"]
+        self.assertFalse(self.run_sweep())
+        self.agent.protected_paths73=[]
+        self.assertEqual(self.run_sweep(),1)
+        self.assertEqual((self.bin/settings.name).read_bytes(),b'{"custom":true}')
+        self.assertTrue(j["recycled"])
+
+    def test_busy_folder_retried_after_close_with_fresh_protections(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        self.agent.settings["cleanupModified15"]=True
+        j,folder=self.create(age=900001)
+        other=folder/"notes.txt"
+        other.write_text("test")
+        for busy in (folder,other):
+            with patch.object(clean.time,"time",return_value=self.now/1000):
+                with patch.object(clean,"available",side_effect=lambda p:Path(p)!=busy):
+                    clean.review(self.s)
+                    self.assertFalse(clean.retry_ready(self.client))
+                    self.assertFalse(j.get("recycling72"))
+                    self.assertEqual(self.client.cleanup_blocked[0][2],busy)
+                self.assertTrue(clean.retry_ready(self.client))
+                j["pinned72"]=True
+                clean.review(self.s)
+                self.assertFalse(clean.retry_ready(self.client))
+                j.pop("pinned72")
+                self.trash.assert_not_called()
+        with patch.object(clean.time,"time",return_value=self.now/1000):
+            clean.review(self.s)
+        self.assertTrue(j["recycled"])
+        self.assertEqual((self.bin/other.name).read_text(),"test")
+        self.trash.assert_called_once()
+
+    def test_modified_folder_requires_stable_inventory_and_local_consent_until_move(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        self.agent.settings["cleanupModified15"]=True
+        j,folder=self.create(age=900001)
+        personal=folder/"local.ini"
+        personal.write_text("profil")
+        real=clean.inventory
+        def late_edit(path,**kwargs):
+            if kwargs.get("check_use"):personal.write_text("enregistrement en cours")
+            return real(path,**kwargs)
+        with patch.object(clean,"inventory",side_effect=late_edit):
+            self.assertFalse(self.run_sweep())
+        def revoke(path,**kwargs):
+            self.agent.settings["cleanupModified15"]=False
+            return real(path,**kwargs)
+        with patch.object(clean,"inventory",side_effect=revoke):
+            self.assertFalse(self.run_sweep())
+        self.assertFalse(j.get("recycling72"))
+        self.trash.assert_not_called()
+
+    def test_modified_option_preserves_extension_and_replaced_or_unverified_folder(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        self.agent.settings["cleanupModified15"]=True
+        j,folder=self.create(age=900001)
+        extra=folder/"addon.xpi"
+        extra.write_bytes(b"test")
+        self.assertFalse(self.run_sweep())
+        extra.rename(folder/"profil.json")
+        stamp=j.pop("fileHash")
+        self.assertFalse(self.run_sweep())
+        j["fileHash"]=stamp
+        folder.rename(self.home/"old")
+        folder.mkdir()
+        (folder/"perso.txt").write_text("personnel")
+        self.assertFalse(self.run_sweep())
+        self.trash.assert_not_called()
 
     def test_initial_never_stays_protected_even_if_type_or_global_delay_changes(self):
         job,folder=self.create()
@@ -376,6 +549,8 @@ class Cleanup(unittest.TestCase):
         self.trash.assert_not_called()
 
     def test_browser_extension_never_becomes_temporary_after_type_change(self):
+        self.agent.settings["cleanupModified15"]=True
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
         job,folder=self.create()
         self.row["repoType"]="extension"
         self.agent.settings["cleanup48"]=False

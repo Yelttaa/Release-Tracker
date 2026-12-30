@@ -216,7 +216,7 @@ class Suivi:
             cleanup.append(("Après "+str(raw["cleanupHours"])+" h",raw["cleanupHours"]))
         clean=add("cleanupHours","Nettoyage des dossiers temporaires",inherit+cleanup,
                   raw.get("cleanupHours",None if r else 0),raw.get("cleanupHours"))
-        helptext=text("Si le nettoyage est autorisé sur le PC, seuls les nouveaux dossiers temporaires vont à la Corbeille, même sans classement. Les extensions, dossiers personnalisés, modifiés ou utilisés sont protégés.",12,DIM,wrap=True)
+        helptext=text("À 15 min, Windows envoie les dossiers temporaires à la Corbeille, même vides. Les dossiers modifiés nécessitent une autorisation dans les paramètres Windows. Les extensions et dossiers personnalisés restent exclus.",12,DIM,wrap=True)
         v.addWidget(helptext)
         v.addWidget(text("Le suivi indique la version comme installée après vérification d’un fichier direct ou extraction complète. Une archive seule ne change pas cette version. L’installation reste manuelle.",12,DIM,wrap=True))
         if r:
@@ -260,7 +260,7 @@ class Suivi:
     def retention(self):
         def display(data):
             box,v=self.dialog("Conservation des téléchargements",680)
-            v.addWidget(text("Les versions et l’historique restent disponibles après le passage à la Corbeille. Les fichiers modifiés sont conservés.",13,DIM,wrap=True))
+            v.addWidget(text("Les versions et l’historique restent disponibles après le passage à la Corbeille. Un dossier occupé sera vérifié à nouveau après sa fermeture.",13,DIM,wrap=True))
             if not data["jobs"]:v.addWidget(text("Aucun téléchargement géré dans ce profil.",14))
             for job in data["jobs"]:
                 card=Card(pad=12)

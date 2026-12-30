@@ -173,6 +173,10 @@ def work(agent,stop,wake,client):
             pause=agent.poll()
             if (getattr(agent,"retention_requests",None)
                     or time.time()*1000>=getattr(client,"cleanup_at",float("inf"))):client.recheck.set()
+            if (getattr(client,"cleanup_blocked",()) and not client.recheck.is_set()
+                    and time.monotonic()>=retry_at and (not reviewer or not reviewer.is_alive())):
+                from cleanup72 import retry_ready
+                if retry_ready(client):client.recheck.set()
             with agent.lock:
                 completed=sum(j["state"]=="done" for j in agent.jobs.values())
             if last!=completed:

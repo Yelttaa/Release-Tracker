@@ -701,7 +701,7 @@ class Agent:
         if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.3 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.4 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
