@@ -162,6 +162,32 @@ try{
   await cleanupValue('','')
   assert.deepEqual(db.s.repos[0].downloads73??{},{})
   await windows('verify')
+  // Le client de transfert est arrêté. Les deux vues utilisent le vrai relais local.
+  db.s.seen=Date.now()-90000
+  await page.goto('about:blank')
+  await page.goto(origin+'/#p/gh-9')
+  const pending=page.locator('.request [data-action=withdraw]')
+  await page.getByText('Mettre en attente sur PC',{exact:true}).waitFor()
+  const [submitted]=await Promise.all([
+    page.waitForRequest(r=>r.url()===origin+'/api/action'&&r.postDataJSON().kind==='download'),
+    tap('download','gh-9')
+  ])
+  assert.equal(submitted.postDataJSON().value,117)
+  await pending.waitFor()
+  await page.getByText('En attente de connexion du PC',{exact:true}).waitFor()
+  const first=db.s.commands[0].id
+  await windows('withdraw')
+  await pending.waitFor({state:'detached'})
+  assert.deepEqual(db.s.commands,[])
+  await windows('request')
+  await pending.waitFor()
+  assert.notEqual(db.s.commands[0].id,first)
+  await tap('withdrawAll')
+  await page.getByRole('button',{name:'Confirmer l’annulation'}).tap()
+  await pending.waitFor({state:'detached'})
+  await windows('empty')
+  assert.equal(pc({op:'poll',downloads73:true}).command,null)
+  console.log('Demandes entre WebKit et Qt • annulations synchronisées dans les deux sens et aucune remise au réveil')
   child.stdin.end()
   assert.equal((await done)[0],0)
   assert.equal(db.devices.length,1)

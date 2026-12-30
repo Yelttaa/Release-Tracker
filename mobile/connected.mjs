@@ -6,7 +6,7 @@ import {migrateDownloads,downloadAction,reconcile,scheduleDownload,refreshProjec
 import {downloadOptions} from './public/downloads73.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
-import {act,activity,alert,can,find,id,need,Problem,tick} from './domain.mjs'
+import {act,activity,alert,can,find,id,need,Problem,tick,pendingView,requestedFile,unavailable,unavailableMessage} from './domain.mjs'
 import {comparison,observe} from './parallel.mjs'
 import {expiryDate} from './token-watch.mjs'
 import {translationAction,translationView} from './notes71.mjs'
@@ -343,7 +343,8 @@ function report(s,x,now){
       recycle(s,x)
     return
   }
-  if(x.seq<=j.seq)return
+  if(j.undispatched||x.seq<=j.seq)return
+  if(x.state==='cancelled'&&['cancelled','done'].includes(j.state))return
   need(Number.isSafeInteger(x.seq)&&['running','checking','extracting','paused','queued','done','error','cancelled'].includes(x.state))
   if(x.recycled===true){
     need(x.state==='done'&&x.verified===true&&x.bytes===j.total)
@@ -374,10 +375,12 @@ function report(s,x,now){
     (retained?x.extracted===false&&x.removed===false&&x.count===0:x.extracted===true&&Number.isSafeInteger(x.count)&&x.count>0))
   if(x.state==='done'&&retained&&!j.fileOnly)j.zipOnly=true
   const wasError=j.state==='error'
+  if(x.state==='error'&&x.issue==='unavailable')j.issue='unavailable'
+  else delete j.issue
   Object.assign(j,{seq:x.seq,bytes:x.bytes,speed:x.speed,state:x.state,percent:x.bytes*100/j.total,
     extraction:Number.isFinite(x.extraction)?Math.max(0,Math.min(x.extraction,100)):0,
     verified:x.verified===true,extracted:x.state==='done'&&!retained,removed:x.state==='done'&&x.removed===true,
-    count:x.state==='done'?x.count:0,at:now,error:x.state==='error'?'Échec du transfert ou de la vérification':null})
+    count:x.state==='done'?x.count:0,at:now,error:j.issue?unavailableMessage:x.state==='error'?'Échec du transfert ou de la vérification':null})
   if(j.state==='error'&&!wasError&&s.prefs.notifyFailure!==false){
     activity(s,'Échec du transfert · '+find(s,j.release,false).r.name,'warning',now)
     alert(s,j.release,'Transfert interrompu',now,'failure')
@@ -429,16 +432,30 @@ function exchange(db,b,now){
     s.synced=now
   }
   reconcile(s,now)
-  const compatible=c=>!c.auto72||b.downloads73===true
+  const compatible=c=>!(c.auto72||c.requiresAck)||b.downloads73===true
+  // Ne pas accuser réception d'un ordre avant la fin de la revalidation
+  // GitHub, même si le client a déjà écrit son identifiant sur disque.
+  const blocked=new Set()
+  if(suspended.size){
+    for(const r of s.repos)if(suspended.has(r.id))for(const p of r.releases)blocked.add(p.id)
+    for(const job of s.jobs)if(blocked.has(job.release))blocked.add(job.id)
+  }
+  let pendingAck73
   if(b.ack){
     const index=s.commands.findIndex(c=>c.id===b.ack&&c.sent&&compatible(c))
-    if(index>=0){
+    if(b.downloads73&&b.accepted&&(blocked.has(b.ack)||index>=0&&blocked.has(s.commands[index].target))){
+      pendingAck73=b.ack
+    }else if(index>=0){
       const [c]=s.commands.splice(index,1)
       if(b.accepted===true&&c.kind==='download'){
-        const {p}=find(s,c.target,false)
-        const a=c.dispatchedFile||selection(p,c)
-        s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,fileOnly:!isArchive(a.file),zipOnly:!!c.zipOnly,state:'queued',seq:0,total:Math.round(a.size*1048576),bytes:0,
-          speed:0,percent:0,at:now,order:now,tag:c.tag||p.tag,order73:c.order73,batchSize73:c.batchSize73})
+        const p=find(s,c.target)?.p
+        const a=requestedFile(p,c)
+        if(!a)unavailable(s,c,now)
+        else if(can(s,c.kind,c.target,c.repeat,c.asset)){
+          s.jobs.unshift({id:c.id,release:p.id,file:a.file,asset:a.asset,fileOnly:!isArchive(a.file),zipOnly:!!c.zipOnly,state:'queued',seq:0,total:c.total,bytes:0,
+            speed:0,percent:0,at:now,order:now,tag:c.tag,requestedAt:c.requestedAt,order73:c.order73,batchSize73:c.batchSize73})
+          if(c.device!=='pc')(db.downloadOwners??={})[c.id]=c.device
+        }
       }
       if(!b.accepted)activity(s,'Commande refusée par le PC','warning',now)
       else if(c.kind==='open'||c.kind==='folder')activity(s,'Ouverture demandée sur le PC','pc',now)
@@ -450,7 +467,7 @@ function exchange(db,b,now){
   }
   // Conserver les volumes antérieurs à la fenêtre de détail, sans conserver d’URL.
   s.jobs=s.jobs.filter((j,i)=>{
-    if(i<40||!['done','cancelled'].includes(j.state))return true
+    if(i<40||!j.undispatched&&!['done','cancelled'].includes(j.state))return true
     if(j.state==='done'){
       const source=find(s,j.release,false)
       if(source)(s.transfers71??=[]).push({source:source.r.id,tag:source.p.tag,total:j.total,at:j.completedAt||j.at})
@@ -458,13 +475,27 @@ function exchange(db,b,now){
     return false
   })
   if(s.transfers71?.length>500)s.transfers71=s.transfers71.sort((a,b)=>b.at-a.at).slice(0,500)
-  const blocked=new Set()
-  if(suspended.size){
-    for(const r of s.repos)if(suspended.has(r.id))for(const p of r.releases)blocked.add(p.id)
-    for(const job of s.jobs)if(blocked.has(job.release))blocked.add(job.id)
+  if(db.downloadOwners){
+    const queued=new Set(s.jobs.filter(j=>j.state==='queued').map(j=>j.id))
+    for(const id of Object.keys(db.downloadOwners))if(!queued.has(id))delete db.downloadOwners[id]
   }
+  // Les téléchargements suivent l'ordre de la file, y compris si le premier
+  // est temporairement suspendu. Les actions de contrôle restent possibles.
   let c
-  while(!discovery&&(c=s.commands.find(item=>compatible(item)&&!blocked.has(item.target)))){
+  while(!discovery){
+    const first=s.commands.find(item=>item.kind==='download')
+    const hold=!!pendingAck73||b.holdDownloads73===true||first?.auto72&&find(s,first.target)?.p.missing
+    c=s.commands.find(item=>(item.kind!=='download'||item===first&&!hold)&&
+      (item.kind!=='retry'||!hold)&&compatible(item)&&!blocked.has(item.target))
+    if(!c)break
+    if(c.kind==='download'){
+      const p=find(s,c.target)?.p
+      if(!requestedFile(p,c)){
+        s.commands.splice(s.commands.indexOf(c),1)
+        unavailable(s,c,now)
+        continue
+      }
+    }
     if(can(s,c.kind,c.target,c.repeat,c.asset))break
     s.commands.splice(s.commands.indexOf(c),1)
     activity(s,'Commande devenue indisponible','warning',now)
@@ -479,13 +510,16 @@ function exchange(db,b,now){
       if(c.kind==='download'&&!c.sent){
         const {file,asset,size}=selection(p,c)
         c.dispatchedFile={file,asset,size}
-        c.tag=p.tag
+        c.requiresAck=b.downloads73===true
         c.zipOnly=isArchive(file)&&!!(r.zipOnly??s.prefs.zipOnly)
         c.keepZip=!policy.deleteZip
       }
       c.sent=true
       const a=c.kind==='download'?c.dispatchedFile||selection(p,c):p
-      command={id:c.id,kind:c.kind,target:c.target,expires:c.expires,repo:key(r),tag:c.tag||p.tag,
+      // L'enveloppe Windows est de courte durée, indépendamment de l'âge
+      // de la demande persistante. Une remise réutilise toujours le même UUID.
+      command={id:c.id,kind:c.kind,target:c.target,expires:c.kind==='download'?now+300000:c.expires,
+        requestedAt:c.requestedAt,repo:key(r),tag:c.tag||p.tag,
         release:p.id,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),repeat:!!c.repeat,
         keepZip:!!c.keepZip,zipOnly:!!c.zipOnly}
       if(b.downloads73===true&&c.kind==='download'){
@@ -495,7 +529,7 @@ function exchange(db,b,now){
       }
     }
   }
-  return {command,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
+  return {command,pendingAck73,sources:b.sources?s.repos.map(r=>({repo:key(r),star:r.star,active:r.active,
     pending:r.active&&r.approved!==false&&r.translate!==false?r.releases.filter(p=>p.original&&(b.summaryRevision===2?p.summaryRevision!==2:!p.translated)).slice(0,1).map(({id,tag,original})=>({id,tag,original})):[]})):undefined}
 }
 function enforceTrust(db){
@@ -591,7 +625,7 @@ export function route(db,{path,body:b,session,auth},env,now){
       if(['download-pref','asset-policy'].includes(b.kind))return {message:downloadAction(s,b,now)}
       if(b.kind==='retention')return {message:retention(s,b.target,b.value,'pc',now)}
       if(b.kind==='check')return requestCheck(db,now)
-      need(['change','add','download','again','folder','pause','resume','cancel','retry','readAll','remind','ignore'].includes(b.kind))
+      need(['change','add','download','again','folder','pause','resume','cancel','retry','withdraw','withdrawAll','readAll','remind','ignore'].includes(b.kind))
       if(b.kind==='add')need(s.repos.filter(r=>r.active).length<20)
       const message=act(s,b,'pc',now)
       if(b.kind==='add'){
@@ -651,7 +685,13 @@ export function route(db,{path,body:b,session,auth},env,now){
     if(b.downloads73===true&&!b.discovery73){
       // Démarrage du transfert seulement après confirmation de l'inscription
       // du PC dans la file. Une réponse perdue peut être redemandée sans doublon.
-      if(b.accepted===true&&b.ack&&s.jobs.some(j=>j.id===b.ack))reply.ackDownload73=b.ack
+      if(b.accepted===true&&b.ack&&!reply.pendingAck73){
+        const job=s.jobs.find(j=>j.id===b.ack&&j.state==='queued')
+        const source=job&&find(s,job.release)
+        const owner=db.downloadOwners?.[b.ack]
+        if(source?.r.approved&&source.r.repoType!=='watch'&&!source.p.withdrawn&&source.r.ignore!==job.tag&&
+           (!owner||db.devices.some(d=>d.id===owner)))reply.ackDownload73=b.ack
+      }
       const keep=retentionPoll(s,b)
       if(keep.length)reply.retention72=keep
     }
@@ -707,7 +747,7 @@ export function route(db,{path,body:b,session,auth},env,now){
   if(path==='/api/notes')return note(s,b.target)
   if(path==='/api/state'){
     const {commands,notices,retention72,...rest}=translationView(db,now,!!env.AI)
-    return {...rest,retention72:retention72?.map(({target,value})=>({target,value})),lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(({device,dispatchedFile,fingerprint,...c})=>c),
+    return {...rest,retention72:retention72?.map(({target,value})=>({target,value})),lab71:env.LAB71==='isolated',labResult:env.LAB71==='isolated'?db.labResult:undefined,prefs:{...s.prefs,cache:!!dev.cache},commands:commands.map(pendingView),
       notices:notices.filter(n=>!n.deferred&&(!n.recipient||n.recipient===dev.id)).map(({recipient,...n})=>n),
       delivery:dev.delivery,demo:false,associationUntil:dev.until,labClock:env.LAB71==='isolated'?now:undefined,
       vapid:env.VAPID_PRIVATE&&env.VAPID_SUBJECT?env.VAPID_PUBLIC:null,subscribed:!!dev.subscription,

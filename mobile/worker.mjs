@@ -1,7 +1,7 @@
 import {initHistory,append,historyPage,normalized} from './history71.mjs'
 import {DurableObject} from 'cloudflare:workers'
 import {initial,route,advance,decode,collect,answer,failure,health,mergeFeed,scanSource,avatarId,dispatchPush,agentAuth,transmit,publishLabReference} from './connected.mjs'
-import {need,find,digest,alert} from './domain.mjs'
+import {need,find,digest,alert,migratePending} from './domain.mjs'
 import {storeNotes,readNotes,queueTranslation,takeTranslation,runTranslation,migrateQueue,openNotes} from './notes71.mjs'
 import {delivered} from './parallel.mjs'
 import {recordCheck,updateAccess} from './token-watch.mjs'
@@ -37,6 +37,7 @@ export class PrivateRelay extends DurableObject{
     const prior=rows.map(row=>row.body).join('')
     const db=prior?JSON.parse(prior):initial(now)
     migrateDownloads(db)
+    migratePending(db.s,now)
     migrateQueue(db,now)
     const previous=db.history71?db.s.activity[0]:null
     // V7 Mobile peut déjà avoir repris les téléchargements. Seul history71

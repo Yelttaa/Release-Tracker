@@ -130,6 +130,20 @@ with tempfile.TemporaryDirectory(prefix="rt72-paired-") as root:
             elif command=="verify":
                 translations(row(),1500,3000,"balanced")
                 cleanup(None)
+            elif command=="withdraw":
+                assert win.data["pc"] is False
+                assert [c["asset"] for c in win.data["commands"]]==[117]
+                win.navigate(3)
+                QTest.qWait(100)
+                next(b for b in win.job_area.findChildren(QPushButton) if b.isVisible() and b.text()=="Annuler").click()
+                wait()
+                assert win.data["commands"]==[]
+            elif command=="request":
+                win.send(desk71.action("download","gh-9",117))
+                wait()
+                assert [c["asset"] for c in win.data["commands"]]==[117]
+            elif command=="empty":
+                assert not win.data["commands"] and not win.data["jobs"]
             else:
                 raise AssertionError("Étape de vérification inattendue.")
             print("ok-"+command,flush=True)

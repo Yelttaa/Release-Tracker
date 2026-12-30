@@ -27,7 +27,7 @@ function lab(){
     published_at:new Date(now).toISOString(),body:'Contenu fictif',assets:[{id:1011,name:'data.zip',size}]},now)
   return {call,act,state,pc,release,credential,env,db:()=>db,advance(ms){now+=ms;advance(db,now)}}
 }
-test('PC absent, commande persistante, expiration, retrait et aucun avancement par le relais',()=>{
+test('PC absent, commande persistante après six heures, retrait et aucun avancement par le relais',()=>{
   const t=lab()
   t.pc({sources:[{repo:'demo/atlas'}]})
   t.release()
@@ -35,10 +35,11 @@ test('PC absent, commande persistante, expiration, retrait et aucun avancement p
   assert.equal(t.state().pc,false)
   t.act('download','gh-101')
   assert.throws(()=>t.act('download','gh-101'),/attente/)
+  const pending=t.state().commands[0]
   t.advance(21600000)
-  assert.equal(t.pc().command,null)
-  t.act('download','gh-101')
+  assert.throws(()=>t.act('download','gh-101'),/attente/)
   const {command:c}=t.pc()
+  assert.equal(c.id,pending.id)
   assert.equal(t.pc().command.id,c.id)
   t.pc({ack:c.id,accepted:true,reports:[{id:c.id,state:'running',seq:1,bytes:8,speed:2}]})
   t.advance(800000)
@@ -431,8 +432,15 @@ test('La vue Windows est réservée au client, les favoris sont partagés et les
   const snap=t.pc({op:'desktop'})
   const target=snap.repos[0].id
   // « original » est aussi un mode de lecture. Interdire la clé à toute profondeur.
-  const privateFields=new Set(['subscription','cookie','digest','endpoint','devices','device','asset','original'])
-  JSON.stringify(snap,(key,value)=>{assert.ok(!privateFields.has(key),key);return value})
+  // Le sélecteur Windows transmet aussi l'identifiant GitHub public d'un fichier unique.
+  assert.equal(snap.repos[0].releases[0].asset,1011)
+  const privateFields=new Set(['subscription','cookie','digest','endpoint','devices','device','original',
+    'dispatchedFile','requiresAck','downloadOwners'])
+  JSON.stringify(snap,(key,value)=>{
+    assert.ok(!privateFields.has(key),key)
+    if(key==='asset')assert.equal(value,1011)
+    return value
+  })
   const change={op:'desktop-action',kind:'change',target,value:{field:'star',before:false,next:true}}
   assert.throws(()=>t.call('pc',change))
   t.pc(change)

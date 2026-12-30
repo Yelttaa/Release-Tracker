@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit, quote
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 import uuid
@@ -86,6 +87,14 @@ def validate_repo(repo):
     return repo
 
 
+class ExpiredDelivery(ValueError):
+    """Redemander une remise fraîche sans refuser la demande conservée sur le relais."""
+
+
+class Unavailable(ValueError):
+    """La publication ou le fichier demandé ne correspond plus à GitHub."""
+
+
 class Transport:
     def __init__(self, origin, credential):
         self.origin = trusted_origin(origin)
@@ -120,13 +129,15 @@ class Transport:
         url = "https://api.github.com/repos/" + repo + "/releases/" + rid
         with build_opener(NoRedirect()).open(Request(url, headers={"User-Agent": "Release-Tracker-Mobile"}), timeout=12) as stream:
             meta = json.loads(stream.read(2097152))
-        require("gh-" + str(meta["id"]) == c["release"] and meta["tag_name"] == tag and not meta["draft"])
+        if "gh-" + str(meta["id"]) != c["release"] or meta["tag_name"] != tag or meta["draft"]:
+            raise Unavailable()
         if c["kind"] == "open":
             return "https://github.com/" + repo + "/releases/tag/" + tag
         asset_format(c["file"])
-        asset = next(a for a in meta["assets"] if a["id"] == c["asset"])
-        require(asset.get("state","uploaded")=="uploaded")
-        require(asset["name"] == c["file"] and asset["size"] == c["total"])
+        asset = next((a for a in meta["assets"] if a["id"] == c["asset"]), None)
+        if (not asset or asset.get("state","uploaded")!="uploaded" or
+                asset["name"]!=c["file"] or asset["size"]!=c["total"]):
+            raise Unavailable()
         digest = asset.get("digest")
         if digest:
             require(re.fullmatch("sha256:[0-9a-f]{64}", digest))
@@ -172,14 +183,21 @@ class Agent:
         self.jobs, self.ack, self.sync_at = {}, None, 0
         self.translations = {}
         self.dirty = set()
-        for key, raw in self.db.execute("SELECT id,job FROM operations WHERE job IS NOT NULL"):
+        # L'ordre d'insertion est celui des demandes acceptées, même après redémarrage.
+        self.recheck = {}
+        for key, raw in self.db.execute("SELECT id,job FROM operations WHERE job IS NOT NULL ORDER BY rowid"):
             job = self.jobs[key] = json.loads(raw)
-            if job["state"] not in END:
+            if job["state"]=="queued" and not job.get("started") and job["command"].get("kind")=="download":
+                # L'arrêt a pu précéder la réponse du relais. Conserver l'identifiant
+                # et attendre son accord actuel avant toute écriture de fichier.
+                self.recheck[key]=True
+            elif job["state"] not in END:
                 job["started"] = False
                 if job.get("fileHash") and self.valid_file(job):
-                    self.update(job,state="done",verified=True,extracted=False,removed=False,count=0)
+                    self.update(job,state="done",verified=True,extracted=False,removed=False,count=0,
+                                completedAt=int(time.time()*1000))
                 elif job.get("proof") and self.valid_folder(job):
-                    self.update(job, state="done", extracted=True, verified=True)
+                    self.update(job,state="done",extracted=True,verified=True,completedAt=int(time.time()*1000))
                 else:
                     self.update(job, state="error", speed=0)
             self.dirty.add(key)
@@ -321,8 +339,13 @@ class Agent:
         require(op in ("download", "pause", "resume", "cancel", "retry", "folder", "open"))
         prior = self.db.execute("SELECT accepted FROM operations WHERE id=?", (ident,)).fetchone()
         if prior:
+            if op=="download":
+                previous=self.jobs[ident]["command"]
+                require(all(previous[k]==c[k] for k in ("repo","release","tag","asset","file","total")))
             return bool(prior[0])
-        require(c["expires"] > time.time()*1000)
+        if not c["expires"]>time.time()*1000:
+            if op=="download":raise ExpiredDelivery()
+            raise ValueError()
         if c["repo"] not in self.approved:
             pin=self.automatic.get(c["repo"])
             require(pin and pin[0] in (self.settings.get("trusted71"),"pc") and op!="open")
@@ -368,7 +391,7 @@ class Agent:
             require(j["state"] == "error" and (not self.folder(j).exists() or
                     asset_format(j["command"]["file"]) not in ARCHIVES and not self.valid_file(j)))
             self.assign_title(j)
-            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, fileHash=None, count=0)
+            self.update(j, state="queued", bytes=0, speed=0, verified=False, extraction=0, proof=None, fileHash=None, count=0, issue=None)
         elif op == "cancel":
             require(j["state"] in ("running", "queued", "paused", "checking"))
             self.update(j, state="cancelled", speed=0)
@@ -387,10 +410,12 @@ class Agent:
             self.download(j)
         except Cancelled:
             pass
-        except Exception:
+        except Exception as error:
+            if isinstance(error,HTTPError):error.close()
             with self.lock:
                 if j["state"] not in END:
-                    self.update(j, state="error", speed=0, started=False)
+                    missing=isinstance(error,Unavailable) or isinstance(error,HTTPError) and error.code in (404,410)
+                    self.update(j, state="error", speed=0, started=False, issue="unavailable" if missing else None)
 
     def publish_file(self,j,path,digest,tick):
         # Uniquement un dossier neuf ou celui créé pour des fichiers frères de la même publication.
@@ -409,17 +434,19 @@ class Agent:
                 folder.mkdir()
             require(not archive.safe_path(target).exists())
             require(archive.stamp(path)[:2]==j["identity"] and self.file_hash(path)==digest)
-            self.update(j,fileHash=digest,completedAt=int(time.time()*1000))
+            self.update(j,fileHash=digest)
             if os.name=="nt":
                 path.rename(target)  # Refuse de remplacer une destination apparue entre-temps.
             else:
                 os.link(path,target)
                 path.unlink()
             require(self.valid_file(j))
-            self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False)
+            self.update(j,state="done",verified=True,extracted=False,removed=False,count=0,started=False,
+                        completedAt=int(time.time()*1000))
 
     def download(self, j):
         c = j["command"]
+        require(c["repo"] in self.approved or c.get("publicId"))
         fmt=asset_format(c["file"])
         individual=fmt not in ARCHIVES
         folder = self.folder(j)
@@ -662,7 +689,7 @@ class Agent:
         if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.1 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.2 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
@@ -670,10 +697,17 @@ class Agent:
             shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked","recycled","cleanupAt")
             if getattr(self,"retention_ack",None):
                 fields["retentionAck"]=list(self.retention_ack)[:40]
-            batch=sorted(self.dirty,key=lambda key:self.jobs[key]["state"] not in END)[:24]
+            # Laisser au relais les demandes sans créneau libre. Elles restent
+            # annulables et soumises à révocation, même pendant un long transfert.
+            limit=max(1,min(4,int(self.settings.get("parallel",2))))
+            busy=sum(t.is_alive() for t in self.workers.values())
+            if self.recheck or busy+sum(j["state"]=="queued" for j in self.jobs.values())>=limit:
+                fields["holdDownloads73"]=True
+            batch=sorted(self.dirty-self.recheck.keys(),key=lambda key:self.jobs[key]["state"] not in END)[:24]
             reports = [{k:self.jobs[key][k] for k in shared if k in self.jobs[key]} for key in batch]
-        if self.ack:
-            fields.update(ack=self.ack[0], accepted=self.ack[1])
+            for report in reports:
+                if report["state"]=="error" and self.jobs[report["id"]].get("issue")=="unavailable":
+                    report["issue"]="unavailable"
         # Bornes du relais. Ne pas bloquer les accusés de réception sur de longs textes.
         if full:
             remaining = 88000
@@ -690,35 +724,51 @@ class Agent:
             self.reconcile_sources(result)
             self.discovered73=True
             return .25
+        if not self.ack and self.recheck and busy<limit:
+            self.ack=(next(iter(self.recheck)),True)
+        if self.ack:
+            fields.update(ack=self.ack[0], accepted=self.ack[1])
         result = self.api.send(op="poll", reports=reports, **fields)
         with self.lock:
             self.retention_ack=getattr(self,"retention_ack",set())-set(fields.get("retentionAck",()))
             self.retention_requests=result.get("retention72",[])
-            # Un accusé perdu peut être répété. Une demande révoquée ou
-            # expirée avant l'accord du relais ne doit pas démarrer.
+            # Une suspension temporaire de la source ne vaut pas révocation.
+            # Continuer la synchronisation des sources pendant cette attente.
+            suspended=False
             if self.ack and self.ack[1]:
                 job=self.jobs.get(self.ack[0])
-                if job and job["state"]=="queued" and result.get("ackDownload73")!=job["id"]:
-                    self.update(job,state="cancelled")
-            self.ack = None
+                if job and job["state"]=="queued":
+                    suspended=result.get("pendingAck73")==job["id"]
+                    if not suspended and result.get("ackDownload73")!=job["id"]:
+                        self.update(job,state="cancelled")
+            if self.ack:
+                if suspended:
+                    self.recheck[self.ack[0]]=True
+                else:
+                    self.recheck.pop(self.ack[0],None)
+                self.ack=None
             for report in reports:
                 if report["seq"] == self.jobs[report["id"]]["seq"]:
                     self.dirty.discard(report["id"])
             cmd = result.get("command")
-            if cmd:
+            expired=False
+            if cmd and (not suspended or cmd.get("kind")!="download"):
                 try:
                     accepted = self.accept(cmd)
+                except ExpiredDelivery:
+                    # Une veille peut avoir interrompu le traitement de la réponse HTTP.
+                    expired=True
                 except (KeyError, OSError, ValueError, TypeError, StopIteration):
                     accepted = False
-                self.ack = (cmd["id"], accepted)
-                if accepted and cmd["kind"] == "download":
-                    self.dirty.add(cmd["id"])
+                if not expired:
+                    self.ack = (cmd["id"], accepted)
+                    if accepted and cmd["kind"] == "download":
+                        self.dirty.add(cmd["id"])
             self.workers={k:t for k,t in self.workers.items() if t.is_alive()}
-            limit=max(1,min(4,int(self.settings.get("parallel",2))))
             for j in self.jobs.values():
                 if len(self.workers)>=limit:break
                 if j["state"]!="queued" or j["id"] in self.workers:continue
-                if self.ack and j["id"]==self.ack[0]:continue
+                if j["id"] in self.recheck or self.ack and j["id"]==self.ack[0]:break
                 self.update(j,state="running",started=True)
                 task=threading.Thread(target=self.run_job,args=(j,),daemon=True)
                 self.workers[j["id"]]=task
@@ -734,7 +784,9 @@ class Agent:
         elif result.get("reconcile")!=self.revision71:
             self.sync_at=0
             return .25
-        if self.ack:
+        if suspended and not self.ack:
+            return 12
+        if self.ack or expired or self.recheck and len(self.workers)<limit:
             return .25
         if self.dirty or any(j["state"] in {"running", "checking", "extracting"} for j in self.jobs.values()):
             return 3

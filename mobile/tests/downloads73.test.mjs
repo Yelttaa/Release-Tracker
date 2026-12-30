@@ -143,7 +143,7 @@ test('Rôles • complément, principal et variantes, changement de noms et ambi
   changed.assets[1].name='inconnu.ini'
   t.merge([changed,pack(3),pack(2),release(1)])
   assert.deepEqual(t.r.assetPolicy.selected,[])
-  assert.deepEqual(t.s.commands,[])
+  assert.deepEqual(t.s.commands.map(c=>[c.tag,c.file]),[['v3','options.ini'],['v3','exemple-v3.luau']])
 })
 test('Rôles • refuser les noms en collision sur Windows et les versions répétées',()=>{
   const t=make()
@@ -240,13 +240,13 @@ test('Téléchargement automatique • uniquement les nouveautés compatibles, j
   assert.equal(t.s.commands.length,1)
   t.merge([release(4),release(3),release(2),release(1)])
   t.merge([release(4),release(3),release(2),release(1)])
-  assert.equal(t.s.commands.length,1)
+  assert.deepEqual(t.s.commands.map(c=>c.tag),['v2','v4'])
   assert.equal(t.pc('poll').command,null)
   const {command}=t.poll()
-  assert.equal(command.tag,'v4')
+  assert.equal(command.tag,'v2')
   assert.equal(command.auto72,true)
   assert.equal(t.poll().command.id,command.id)
-  t.poll({ack:command.id,accepted:true})
+  assert.equal(t.poll({ack:command.id,accepted:true}).command.tag,'v4')
   assert.equal(t.s.jobs.length,1)
 })
 test('Téléchargement automatique • 48 h hors ligne, dernière stable et indicateurs du PC',()=>{
@@ -266,7 +266,7 @@ test('Téléchargement automatique • 48 h hors ligne, dernière stable et indi
   assert.equal(t.poll().command.tag,'v3')
 })
 test('Téléchargement automatique • préversions, ambiguïté, retrait, préférence et autorisations',()=>{
-  for(const cause of ['beta','multi','withdrawn','disabled','expired','trust','ignored']){
+  for(const cause of ['beta','multi','withdrawn','disabled','trust','ignored']){
     const t=make()
     t.pref('autoDownload',true)
     const row=release(2)
@@ -275,7 +275,6 @@ test('Téléchargement automatique • préversions, ambiguïté, retrait, préf
     t.merge([row,release(1)])
     if(cause==='disabled')t.pref('autoDownload',false,true)
     if(cause==='withdrawn')t.merge([release(1)])
-    if(cause==='expired')t.advance(8*86400000)
     if(cause==='trust')t.poll({sources:[]})
     if(cause==='ignored')t.mobile('ignore',null,'gh-2')
     assert.equal(t.poll().command,null,cause)
@@ -502,12 +501,12 @@ test('Redémarrage • les demandes iPhone restent en file pendant la revalidati
     assert.equal(probe.command,null)
     assert.equal(probe.sources.find(source=>source.repo===name).addedBy,probe.paired[0])
     assert.equal(t.s.commands.length,2)
-    assert.equal(poll({sources:[t.source],pendingTrust73:[name]}).command.id,other)
-    assert.equal(poll({ack:other,accepted:true}).command,null)
+    assert.equal(poll({sources:[t.source],pendingTrust73:[name]}).command,null)
     assert.equal(poll({pendingTrust73:[name]}).command,null)
-    assert.equal(t.s.commands.length,1)
+    assert.equal(t.s.commands.length,2)
     assert.equal(poll({sources}).command.id,remote)
-    assert.equal(poll({ack:remote,accepted:true}).command,null)
+    assert.equal(poll({ack:remote,accepted:true}).command.id,other)
+    assert.equal(poll({ack:other,accepted:true}).command,null)
     assert.equal(t.s.jobs.length,2)
     assert.equal(t.s.commands.length,0)
   }
@@ -525,7 +524,7 @@ test('Revalidation • expiration, révocation et refus définitif restent prior
     assert.equal(poll({sources:[t.source],discovery73:true}).command,null)
     assert.throws(()=>poll({sources:[t.source],discovery73:true,ack:t.s.commands[0].id,accepted:true}))
     assert.throws(()=>poll({pendingTrust73:['../secret']}))
-    if(reason==='expired')t.advance(7*3600000)
+    if(reason==='expired')t.advance(28*86400000)
     if(reason==='revoked')t.mobile('logout',null,'')
     if(reason==='refused')assert.equal(poll({sources:[t.source]}).command,null)
     assert.equal(poll({sources}).command,null)
@@ -583,16 +582,18 @@ test('Ajout Windows • la redécouverte restitue uniquement la provenance authe
 })
 
 test('Acquittement • le client démarre uniquement après création de la tâche, même si la réponse est perdue',()=>{
-  for(const mode of ['accepted','expired','refused','unknown']){
+  for(const mode of ['accepted','delayed','expired','refused','unknown']){
     const t=make()
     t.mobile('download',101,'gh-1')
     const {command:c}=t.poll()
-    if(mode==='expired')t.advance(7*3600000)
+    if(mode==='delayed')t.advance(7*3600000)
+    if(mode==='expired')t.advance(28*86400000)
     const ack=mode==='unknown'?randomUUID():c.id,accepted=mode!=='refused'
     for(let i=0;i<2;++i){
       const reply=t.poll({ack,accepted})
-      assert.equal(reply.ackDownload73,mode==='accepted'?c.id:undefined)
-      assert.equal(t.s.jobs.length,mode==='accepted'?1:0)
+      const confirmed=mode==='accepted'||mode==='delayed'
+      assert.equal(reply.ackDownload73,confirmed?c.id:undefined)
+      assert.equal(t.s.jobs.length,confirmed?1:0)
       assert.equal(t.r.local,null)
       assert.equal(t.r.downloaded,undefined)
     }

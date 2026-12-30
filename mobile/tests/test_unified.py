@@ -47,6 +47,8 @@ class OldVersions(unittest.TestCase):
         found=m.recover(self.catalog,state,[self.job])[self.repo]
         self.assertEqual(found["downloaded"],"v1.0")
         self.assertFalse(found["at"])
+        self.job["command"].update(requestedAt=500,expires=90*86400000)
+        self.assertTrue(m.recover(self.catalog,state,[self.job])[self.repo]["ambiguous"])
         self.job["completedAt"]=2000
         self.assertEqual(m.recover(self.catalog,state,[self.job])[self.repo]["downloaded"],"v1.0")
 

@@ -5,7 +5,7 @@ import {repoTypes,typeOf,selectedAssets,downloadOptions,cleanupAllowed} from './
 import {availableFiles,format,isArchive} from './assets.js'
 import {versions,compare,counts,installation,statistics} from './versions.js'
 import {icon,avatar} from './art.js'
-import {escape as e,btn,clock,short,dayLabel,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
+import {escape as e,btn,clock,short,requestDay,dayLabel,hasUpdate,releases,unread,group,panel,empty,title,activity,releaseRow,pcLabel,pcButton,urlFor} from './ui.js'
 
 const field=(label,value)=>`<div class="row"><span class="grow">${label}</span><strong>${e(value||'—')}</strong></div>`
 const action=(kind,id,mark,name,cls='secondary')=>btn(kind,icon(mark,19)+name,cls,'',id)
@@ -16,15 +16,19 @@ const amount=n=>n>0&&n<1/1024?Math.max(1,Math.round(n*1048576))+' o':
   n>0&&n<.1?(1024*n).toLocaleString('fr-FR',{maximumFractionDigits:1})+' ko':
   n.toLocaleString('fr-FR',{maximumFractionDigits:1})+' Mo'
 const date=t=>short(t)+' à '+clock(t)
-const jobLabel=j=>j.recycled?'Dossier mis à la corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
+const requested=t=>requestDay(t)+' à '+clock(t)
+const waitingForPC='En attente de connexion du PC'
+export const withdrawable=s=>s.commands.filter(c=>c.kind==='download'&&!c.sent).map(c=>c.id)
+const unavailable=j=>j.state==='error'&&j.issue==='unavailable'
+const jobLabel=j=>unavailable(j)?'Fichier indisponible':j.recycled?'Dossier mis à la corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
 const fileLabel=a=>'<span class="asset-kind">'+e(format(a.file))+'</span><span class="grow">'+e(a.file)+'</span><span class="asset-size">'+amount(a.size)+'</span>'
-function filePicker(options,r,p){
+function filePicker(options,r,p,queue){
   if(!options.length)return ''
   if(options.length===1)return '<div class="file">'+fileLabel(options[0])+'</div>'
   let first=true
   const chosen=r.assetPolicy?selectedAssets(r,p):null
   return '<fieldset class="assets"><legend>Choisir les fichiers</legend>'+options.map(a=>{
-    const state=a.pending?'En attente du PC':a.job?jobLabel(a.job):''
+    const state=a.pending?(queue?waitingForPC:'Demande en attente'):a.job?jobLabel(a.job):''
     const select=!state&&(chosen?chosen.some(v=>v.asset===a.asset):first)
     if(select)first=false
     const input=state?'':'<input type="checkbox" name="asset" value="'+a.asset+'"'+(select?' checked':'')+'>'
@@ -92,6 +96,16 @@ function retention(s,r,j){
       r.active&&r.approved!==false&&!r.downloadOnly?action('delayFolder',j.id,'clock','Reporter le nettoyage','row')+
       action('keepFolder',j.id,'folder','Toujours conserver ce dossier','row'):'')
 }
+function alternatives(s,r,j){
+  if(!r.active||r.approved===false||typeOf(r)==='watch')return []
+  return r.releases.filter(p=>p.id!==j.release&&p.tag!==r.ignore&&!p.withdrawn&&!p.missing&&!p.labOnly&&
+    availableFiles(s,p).some(a=>!a.pending&&(!a.job||a.job.state==='done')))
+}
+function unavailableMessage(s,r,j){
+  return '<p class="missing-file">Le fichier demandé n’est plus disponible sur GitHub.</p>'+
+    (alternatives(s,r,j).length?action('alternatives',j.id,'box','Choisir une autre version','secondary wide'):
+      '<p class="sub">Aucune autre version à télécharger pour le moment.</p>')
+}
 function jobCard(s,j,offline,position){
   const r=s.repos.find(v=>v.releases.some(p=>p.id===j.release))
   const p=r?.releases.find(v=>v.id===j.release)
@@ -99,20 +113,20 @@ function jobCard(s,j,offline,position){
   const running=j.state==='running'&&s.pc&&!offline
   const pause=['queued','running','paused'].includes(j.state)
   const control=(name,mark,label)=>btn(name,icon(mark,18),'round control',label,j.id)
-  const size=j.total?j.total/1048576:p.size
+  const size=j.total?j.total/1048576:p.size||0
   const mb=s.demo?j.percent/100*size:(j.bytes||0)/1048576
   const speed=s.demo?3.2:(j.speed||0)/1048576
   const remaining=speed?Math.max(0,Math.ceil((size-mb)/speed)):null
   const stale=(offline||!s.pc)&&active(j)
   const pct=j.state==='extracting'?Math.floor(j.extraction||0):Math.floor(j.percent)
   const status=stale?'Dernier état connu':jobLabel(j)+(j.state==='queued'?' · nº '+position:'')
-  return `<article class="job"><div class="row">${btn('jobInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(p.tag)+' · '+e(j.file||p.file)+' · '+amount(size)+'</span></span>'+icon('right',14),'profile','Détails du transfert · '+r.name,j.id)}
+  return `<article class="job"><div class="row">${btn('jobInfo',avatar(r)+'<span class="grow"><strong>'+e(r.name)+'</strong><span class="sub">'+e(j.tag||p.tag)+' · '+e(j.file||p.file)+(size?' · '+amount(size):'')+'</span></span>'+icon('right',14),'profile','Détails du transfert · '+r.name,j.id)}
     ${pause?j.state==='paused'?control('resume','play','Reprendre'):control('pause','pause','Mettre en pause'):''}
     ${active(j)&&j.state!=='extracting'?control('cancel','cross','Annuler le transfert'):''}</div>
     <div class="split"><span>${status}</span><b>${active(j)?pct+' %':date(j.at)}</b></div>
     ${active(j)?'<progress aria-label="Progression" value="'+pct+'" max="100"></progress><div class="split"><span>'+amount(mb)+' sur '+amount(size)+'</span>'+(running&&speed?'<span>'+amount(speed)+'/s · '+(remaining>=60?Math.ceil(remaining/60)+' min':remaining+' s')+'</span>':'')+'</div>':''}
     ${stale?'<p class="sub">'+states[j.state]+' · '+date(j.at)+'</p>':''}
-    ${j.error?'<p class="red">'+e(j.error)+'</p>'+action('retry',j.id,'refresh','Réessayer','secondary wide'):''}
+    ${unavailable(j)?unavailableMessage(s,r,j):j.error?'<p class="red">'+e(j.error)+'</p>'+action('retry',j.id,'refresh','Réessayer','secondary wide'):''}
     ${j.verified?'<p class="proof">'+icon('check',16)+'Intégrité vérifiée</p>':''}
     ${j.recycled?(r.active&&!p.withdrawn&&p.file?action('detail',p.id,'download','Voir la publication','row'):''):
       j.fileOnly&&j.state==='done'?action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):j.extracted||j.zipOnly&&j.state==='done'?'<p class="sub">'+(j.count?j.count+' fichier'+(j.count>1?'s':'')+' · ':'')+(j.removed?'Archive supprimée':'Archive conservée')+'</p>'+action('folder',j.id,'folder','Ouvrir le dossier sur PC','row'):''}
@@ -122,17 +136,32 @@ function jobCard(s,j,offline,position){
 export function transfers(s,offline){
   const ongoing=s.jobs.filter(active).sort((a,b)=>Number(b.state==='running')-Number(a.state==='running')||(a.order||0)-(b.order||0))
   const done=s.jobs.filter(j=>!active(j)).sort((a,b)=>b.at-a.at)
-  const pending=s.commands.map(c=>{
-    const name={folder:'Ouvrir le dossier',retry:'Réessayer',open:'Ouvrir',download:'Télécharger',pause:'Mettre en pause',resume:'Reprendre',cancel:'Annuler'}[c.kind]
+  const downloads=s.commands.filter(c=>c.kind==='download')
+  const pending=downloads.map(c=>{
+    const source=s.repos.find(r=>r.releases.some(v=>v.id===c.target))
+    const release=source?.releases.find(p=>p.id===c.target)
+    const file=c.file||release?.file
+    const label='Annuler la demande · '+(file||source?.name||'Téléchargement')
+    return '<div class="row request"><div class="grow"><strong>'+e(source?.name)+' · '+e(c.tag||release?.tag)+'</strong>'+
+      '<span class="sub">'+e(file)+'</span>'+
+      (c.requestedAt?'<span class="sub">Demandé le '+requested(c.requestedAt)+'</span>':'')+
+      (c.sent?'<span class="sub">Transmise au PC</span>':'')+'</div>'+
+      (c.sent?'':btn('withdraw',icon('cross',18),'round control',label,c.id))+'</div>'
+  }).join('')
+  const other=s.commands.filter(c=>c.kind!=='download').map(c=>{
+    const name={folder:'Ouvrir le dossier',retry:'Réessayer',open:'Ouvrir',pause:'Mettre en pause',resume:'Reprendre',cancel:'Annuler'}[c.kind]
     const release=s.jobs.find(j=>j.id===c.target)?.release||c.target
     const source=s.repos.find(r=>r.releases.some(v=>v.id===release))
     return '<div class="row"><div class="grow"><strong>'+name+' · '+e(source?.name)+'</strong><span class="sub">'+(c.file?e(c.file)+' · ':'')+'Expire à '+clock(c.expires)+'</span></div>'+
       (c.sent?'<span class="sub">Transmise</span>':btn('withdraw',icon('cross',18),'round control','Retirer la commande',c.id))+'</div>'
   }).join('')
   return title('Téléchargements',btn(s.demo?'devices':'connection',icon('pc'),'fab','État du PC'))+
-    '<p class="muted">'+(offline?'Hors ligne · Progression non actualisée':s.pc?(s.demo?'PC simulé en ligne':'PC connecté'):'PC hors ligne · Commandes conservées 6 h')+'</p>'+
-    (pending?group('Commandes',panel(pending)):'')+
-    group('File d’attente',ongoing.length?ongoing.map((j,i)=>jobCard(s,j,offline,i+1)).join(''):empty('Aucun transfert en cours','download')+btn('go','Explorer les publications','primary wide','','bell'))+
+    '<p class="muted">'+(offline?'Hors ligne · Progression non actualisée':s.pc?(s.demo?'PC simulé en ligne':'PC connecté'):pending?waitingForPC:'PC hors ligne')+'</p>'+
+    (pending?group((downloads.length===1?'Demande':'Demandes')+' en attente · '+downloads.length,panel(pending)+
+      (withdrawable(s).length?btn('withdrawAll','Annuler toutes les demandes','danger wide space'):'')):'')+
+    (other?group('Commandes',panel(other)):'')+
+    (ongoing.length?group('File d’attente',ongoing.map((j,i)=>jobCard(s,j,offline,i+1)).join('')):
+      pending?'':group('File d’attente',empty('Aucun transfert en cours','download')+btn('go','Explorer les publications','primary wide','','bell')))+
     (done.length?group('Historique',done.map(j=>jobCard(s,j,offline)).join('')):'')
 }
 export function settings(s){
@@ -174,7 +203,7 @@ function publication(s,key,offline,translationView){
   const when=new Date(p.at).toLocaleString('fr-FR',{timeZone:'Europe/Paris',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'})
   const queue=!s.pc
   const dl=options.length===1&&!waiting&&archive?.recycled?action('again',p.id,'download','Télécharger à nouveau','primary'):
-    !selectable&&(archive||waiting)?action('go','download','download',waiting?'En attente du PC':jobLabel(archive),'primary'):
+    !selectable&&(archive||waiting)?action('go','download','download',waiting?(queue?waitingForPC:'Demande en attente'):jobLabel(archive),'primary'):
     action('download',p.id,'download',queue?'Mettre en attente sur PC':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${p.beta?'beta':''}">${p.beta?'Préversion':'Stable'}</span></div>
@@ -182,10 +211,10 @@ function publication(s,key,offline,translationView){
       r.downloadedRelease===p.id&&!r.downloadRecycled?'<p class="muted space">'+
         (r.extracted&&isArchive(archive?.file||p.file)?'Version téléchargée et extraite sur le PC':'Version téléchargée sur le PC')+'</p>':''}
     ${translationBlock(s,r,p,offline,translationView)}
-    ${!p.withdrawn&&!watch?filePicker(options,r,p):''}
+    ${!p.withdrawn&&!watch?filePicker(options,r,p,queue):''}
     ${!p.withdrawn&&!p.missing&&!p.labOnly&&!p.ambiguousAssets&&!watch&&(options.length>1||options.length&&r.assetPolicy)?action('roles',p.id,'settings','Rôle des fichiers','row'):''}
     ${!p.withdrawn&&!watch&&(p.ambiguousAssets||r.assetPolicy&&!selectedAssets(r,p).length||options.length>1&&downloadOptions(s,r).autoDownload&&!r.assetPolicy)?'<p class="muted space">Sélection à vérifier. Le téléchargement automatique est suspendu pour cette version.</p>':''}
-    <div class="pc-line">${pcButton(s,offline)}${queue&&!offline?' <span class="sub">File valable 6 h</span>':''}</div>
+    <div class="pc-line">${pcButton(s,offline)}</div>
     ${p.withdrawn?'<p class="muted space">Publication retirée ou devenue privée.</p>':watch?'<p class="muted space">Surveillance uniquement</p>':r.approved===false?'<p class="muted space">Autorise ce dépôt dans le profil Windows V7 pour envoyer des commandes.</p>':!ignored?'<div class="stack">'+(options.length?dl:'')+(s.lab71||r.downloadOnly?'':opening?action('go','download','clock','Ouverture en attente'):action('open',p.id,'pc',queue?'Mettre l’ouverture en attente':'Ouvrir sur PC'))+'</div>':''}
     ${!p.withdrawn&&!watch&&options.length===1&&!waiting&&archive?.state==='done'&&!archive.recycled?action('folder',archive.id,'pc','Ouvrir le dossier sur PC','row')+action('again',p.id,'download','Télécharger à nouveau','row'):''}
     ${!watch&&p.tag!==r.local?action('installed',p.id,'check','Marquer comme installée','row'):''}
@@ -202,17 +231,24 @@ export function sheet(s,type,key,offline,translationView){
     case 'downloadSettings':return downloadSheet(s,key)
     case 'translationSettings':return ['Traduction et résumés',translationForm(s,key)]
     case 'detail':return ['Publication',publication(s,key,offline,translationView)]
+    case 'alternatives':{
+      const j=s.jobs.find(job=>job.id===key)
+      const r=s.repos.find(repo=>repo.releases.some(v=>v.id===j?.release))
+      const list=r?alternatives(s,r,j):[]
+      return ['Autres versions',list.length?panel(list.map(p=>releaseRow({r,p})).join('')):empty('Aucune autre version disponible')]
+    }
     case 'jobInfo':{
       const j=s.jobs.find(job=>job.id===key)
       const r=s.repos.find(repo=>repo.releases.some(v=>v.id===j?.release))
       const p=r?.releases.find(v=>v.id===j.release)
       if(!p)return ['Transfert',empty('Transfert indisponible')]
-      return ['Détails du transfert',panel(field('Dépôt',r.name)+field('Version',p.tag)+field('Fichier',j.file||p.file)+field('Format',format(j.file||p.file))+
-        field('Taille',amount(j.total?j.total/1048576:p.size))+field('Dernier état',jobLabel(j))+field('Actualisé le',date(j.at))+
+      return ['Détails du transfert',panel(field('Dépôt',r.name)+field('Version',j.tag||p.tag)+field('Fichier',j.file||p.file)+field('Format',format(j.file||p.file))+
+        (j.requestedAt?field('Demandé le',requested(j.requestedAt)):'')+
+        field('Taille',j.total||p.size?amount(j.total?j.total/1048576:p.size):'—')+field('Dernier état',jobLabel(j))+field('Actualisé le',date(j.at))+
         field('Intégrité',j.verified?'Vérifiée':'Non confirmée')+
         (j.fileOnly?'':field('Extraction',j.zipOnly?'Archive seule':j.extracted?'Terminée':j.extraction?Math.floor(j.extraction)+' %':'—')+
         field('Suppression de l’archive',j.removed?'Confirmée':'Non confirmée')))+
-        (r.active?action('detail',p.id,'box','Voir la publication','row'):'')]
+        (unavailable(j)?unavailableMessage(s,r,j):r.active?action('detail',p.id,'box','Voir la publication','row'):'')]
     }
     case 'connection':return ['Connexion du PC',panel(
       field('Appareil',s.demo?'PC Windows simulé':s.machine)+field('État',pcLabel(s,offline))+
@@ -280,5 +316,10 @@ export function sheet(s,type,key,offline,translationView){
       field('Commandes',offline?'—':String(s.commands.length))+field('Cache',localStorage.getItem('rt-demo')?'Disponible':'Indisponible')+field('Web Push',!s.demo?(s.subscribed?'Activé':'Inactif'):s.notices.some(n=>n.prepared)?'Chiffrement validé':'Essai local')+(s.delivery?field('Dernier envoi',({accepted:'Accepté par Apple',expired:'Abonnement expiré',failed:'Échec',retry:'Nouvelle tentative prévue'})[s.delivery.status]+' · '+clock(s.delivery.at)) :''))+diagnostics(s)+(s.demo?'<p class="muted space">La démonstration n’accède ni au PC réel, ni à GitHub, ni à ntfy.</p>':'')]
     case 'logout':case 'revoke':return ['Révoquer cet accès ?', '<p class="muted">La session et ses commandes en attente seront annulées. Un nouveau code sera nécessaire.</p>'+btn('confirm',type==='logout'?'Se déconnecter':'Révoquer','danger wide space','',key)]
     case 'cancel':return ['Annuler le transfert ?',btn('confirm','Confirmer l’annulation','danger wide space','',key)]
+    case 'withdrawAll':return ['Annuler les demandes ?',
+      '<p class="muted">'+(key.length===1?'Une demande sera annulée.':key.length+' demandes seront annulées.')+
+      ' Les transferts déjà transmis au PC continueront.</p>'+
+      btn('confirm','Confirmer l’annulation','danger wide space','','downloads')+
+      btn('close','Conserver les demandes','secondary wide space')]
   }
 }

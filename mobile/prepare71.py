@@ -23,6 +23,12 @@ def local_file(p):
     return p.read_bytes()
 
 
+def requested_at(command):
+    # Seul l'ancien format déduisait la date de demande de l'expiration.
+    if "requestedAt" in command:return command["requestedAt"]
+    if command.get("expires"):return command["expires"]-21600000
+
+
 def recover(catalogue,profile,jobs):
     prefs=profile.get("preferences",{})
     history=list(profile.get("completed",{}).items())+prefs.get("transfers",[])
@@ -47,10 +53,10 @@ def recover(catalogue,profile,jobs):
             if not (job.get("verified") and job.get("extracted") and job.get("count") and
                     job.get("proof") and job.get("bytes")==c.get("total") and TAG.fullmatch(c["tag"])):continue
             options.append((job.get("completedAt") or job.get("extractionAt",0),c["tag"],True,"mobile"))
-            if c.get("expires"):
-                # Les commandes V7 ont un délai de six heures. Un transfert ne peut
-                # pas précéder sa demande. Ne pas en déduire une heure de fin.
-                earliest[c["tag"]]=max(earliest.get(c["tag"],0),c["expires"]-21600000)
+            requested=requested_at(c)
+            if requested:
+                # Un transfert ne peut pas précéder sa demande. Ne pas en déduire une heure de fin.
+                earliest[c["tag"]]=max(earliest.get(c["tag"],0),requested)
         versions={x[1] for x in options}
         # Sans horodatage V7 historique, ne pas inventer l'ordre de versions concurrentes.
         latest=max(options) if options and (len(versions)==1 or all(x[0] for x in options)) else None
@@ -82,7 +88,8 @@ def extraction_dates(base,jobs):
         try:
             path=reader.folder(job)
             stamp=int(path.stat().st_birthtime*1000)
-            if path.is_dir() and job["command"]["expires"]-21600000<=stamp<=time.time()*1000:
+            requested=requested_at(job["command"])
+            if path.is_dir() and requested is not None and requested<=stamp<=time.time()*1000:
                 job["extractionAt"]=stamp
         except (ValueError,KeyError,OSError,AttributeError):
             continue

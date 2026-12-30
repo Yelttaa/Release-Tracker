@@ -14,7 +14,7 @@ test('Clôturer sans retour arrière, sans toucher aux transferts ou au suivi',(
   recordCheck(db,now,'ok',true)
   const device=randomUUID()
   db.devices.push({id:device,until:now+3600000})
-  db.s.commands.push({id:randomUUID(),device,kind:'download',expires:now+60000})
+  db.s.commands.push({id:randomUUID(),device,kind:'download',requestedAt:now})
   const before=JSON.stringify(db.s)
   assert.throws(()=>run('finish',{},false))
   assert.throws(()=>run('finish',{plan:randomUUID()}))

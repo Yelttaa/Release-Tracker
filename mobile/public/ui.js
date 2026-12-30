@@ -11,6 +11,7 @@ const paris=options=>{
   }
 }
 export const clock=paris({hour:'2-digit',minute:'2-digit'})
+export const requestDay=paris({day:'2-digit',month:'2-digit',year:'numeric'})
 export const short=paris({day:'numeric',month:'short'})
 export const dayLabel=paris({weekday:'long',day:'numeric',month:'long',year:'numeric'})
 export function ago(at) {

@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
+from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 import windows
@@ -17,6 +18,9 @@ from art65 import theme, Switch, Card, line, text, badge, button, icon, COLORS, 
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QCheckBox
 from art65 import ComboBox as QComboBox
 from PySide6.QtCore import QTimer, Qt
+
+
+UNAVAILABLE="Fichier indisponible sur GitHub pour cette version"
 
 
 class Demo:
@@ -57,6 +61,12 @@ def timestamp(ms):
 def file_caption(a):
     size=size_text(round(a["size"]*1048576)).replace(".",",")
     return f'{a["file"].rsplit(".",1)[-1].upper()}   ·   {a["file"]}   ·   {size}'
+
+
+def same_asset(row,asset):
+    if row.get("asset") is not None and asset.get("asset") is not None:
+        return row["asset"]==asset["asset"]
+    return not row.get("file") or row["file"]==asset["file"]
 
 
 def presentation(data):
@@ -111,6 +121,7 @@ class Unified(Suivi,Dashboard,Window):
         self.last_sync=0
         self.error=False
         self.busy=False
+        self.reload_queue=False
         super().__init__(rt,stop or threading.Event(),requests or queue.Queue(),None,True)
         self.setWindowTitle(f"Release Tracker   ·   V{self.version} Unified   ·   "+("Aperçu en direct" if client.preview else "Windows"))
         if not client.preview:
@@ -148,6 +159,10 @@ class Unified(Suivi,Dashboard,Window):
 
     def received(self,data):
         self.busy=False
+        if self.reload_queue:
+            # La lecture en cours pouvait précéder le retrait de la demande.
+            self.reload_queue=False
+            if self.isVisible():return self.refresh()
         self.error=data is None
         if data is None:return
         self.last_sync=time.time()
@@ -171,6 +186,13 @@ class Unified(Suivi,Dashboard,Window):
                 queue=[c for c in snapshot.get("commands",[]) if c["target"] in ids]
                 return repo,jobs,queue
             self.detail_dirty|=cleanup_changed or detail_state(data)!=detail_state(self.data)
+        previous_tab=self.transfer_tab
+        if self.page==3 and previous_tab==0:
+            previous={j["id"] for j in self.data.get("jobs",[]) if j.get("issue")=="unavailable"}
+            failed=any(j.get("issue")=="unavailable" and j["id"] not in previous for j in data["jobs"])
+            if failed and not any(c["kind"]=="download" for c in data.get("commands",[])) and all(
+                    j["state"] in windows.END for j in data["jobs"]):
+                self.transfer_tab=1
         self.data=data
         accent={"menthe":COLORS["green"],"bleu":COLORS["blue"],"lilas":COLORS["purple"]}.get(data["prefs"].get("color"),COLORS["green"])
         if self.accent!=accent:
@@ -187,6 +209,13 @@ class Unified(Suivi,Dashboard,Window):
         for r in data["repos"]:self.cfg.setdefault("aliases",{}).setdefault(r["repo"].lower(),r["name"])
         if self.detail_dirty:self.refresh_detail()
         if self.page in (1,2):self.draw_table()
+        elif self.page==3:
+            position=self.job_area.verticalScrollBar().value() if previous_tab==self.transfer_tab else 0
+            self.navigate(3)
+            if position:
+                # Qt recalcule la plage de défilement après la mise en page.
+                area=self.job_area
+                QTimer.singleShot(0,area,lambda:area.verticalScrollBar().setValue(position))
         elif self.page!=8 or self.settings_page==0:self.navigate(self.page)
         self.update_status()
 
@@ -244,6 +273,7 @@ class Unified(Suivi,Dashboard,Window):
 
     def send(self,*changes):
         if not changes:return
+        withdrawal=changes[0]["kind"] in ("withdraw","withdrawAll")
         def send_batch():
             if hasattr(self.client,"batch") and all(c["kind"]=="change" for c in changes):
                 try:self.client.batch(changes)
@@ -251,12 +281,20 @@ class Unified(Suivi,Dashboard,Window):
                     if not self.client.pending:raise
                     return False
             else:
-                for params in changes:self.client.change(**params)
-        def done(_):
-            if _ is False:
+                try:
+                    for params in changes:self.client.change(**params)
+                except HTTPError as error:
+                    if not withdrawal or error.code!=409:raise
+                    error.close()
+                    return "stale"
+        def done(result):
+            if result is False:
                 self.error=True
                 return self.say("Modifications enregistrées sur ce PC. Reprise à la reconnexion.")
-            self.say("Conflit · clique sur Synchroniser" if getattr(self.client,"conflict",None) else "Modification synchronisée")
+            if result=="stale":self.say("La file a changé. Vérifie les transferts en cours.")
+            else:self.say("Conflit · clique sur Synchroniser" if getattr(self.client,"conflict",None) else "Modification synchronisée")
+            if self.busy and (withdrawal or changes[0]["kind"] in ("download","again")):
+                self.reload_queue=True
             self.refresh()
         self.submit("unified-edit",send_batch,done)
 
@@ -287,9 +325,9 @@ class Unified(Suivi,Dashboard,Window):
             or owner.get("ignore") and owner["ignore"]==p.get("tag") or not owner.get("active",True)):return []
         result=[]
         for a in p.get("archives") or [p]:
-            if any(c["kind"]=="download" and c["target"]==p["id"] and c.get("file",p["file"])==a["file"]
+            if any(c["kind"]=="download" and c["target"]==p["id"] and same_asset(c,a)
                    for c in self.data.get("commands",[])):continue
-            existing=self.job(p,a["file"])
+            existing=self.job(p,a)
             if (not existing and not again) or (again and existing and existing["state"]=="done"):
                 result.append(a)
         return result
@@ -297,7 +335,7 @@ class Unified(Suivi,Dashboard,Window):
     def request_files(self,p,again=False,queue=None):
         choices=self.eligible(p,again)
         if not choices:return self.say("Aucun fichier disponible pour cette action.")
-        asset=None
+        asset=choices[0].get("asset")
         if p.get("archives"):
             box,v=self.dialog("Choisir les fichiers",580)
             v.addWidget(text("Sélectionne un ou plusieurs fichiers de cette publication.",13,DIM))
@@ -352,11 +390,11 @@ class Unified(Suivi,Dashboard,Window):
             if job and self.is_recycled(job):return release
         return None
 
-    def job(self,p,file=None):
+    def job(self,p,asset=None):
         retired=None
         for j in self.data.get("jobs",[]):
             if j["release"]!=p["id"] or j["state"]=="cancelled":continue
-            if file is not None and (j.get("file") or p["file"])!=file:continue
+            if asset is not None and not same_asset(j,asset):continue
             if not self.is_recycled(j):return j
             retired=j
         return retired
@@ -448,6 +486,8 @@ class Unified(Suivi,Dashboard,Window):
                     if self.eligible(p,True):
                         h.addWidget(button("",lambda p=p:self.again(p),"down"))
                         h.itemAt(h.count()-1).widget().setToolTip("Télécharger à nouveau")
+            elif job and job.get("issue")=="unavailable":
+                card.col.addWidget(text(UNAVAILABLE+". Choisis une autre version si disponible.",12,COLORS["orange"],wrap=True))
             elif job and job["state"]=="error" and r.get("repoType")!="watch":
                 h.addWidget(button("Réessayer",lambda j=job:self.send(action("retry",j["id"])),"update","main"))
             if h.count()>1 or self.screen().availableGeometry().width()<700:
@@ -568,6 +608,52 @@ class Unified(Suivi,Dashboard,Window):
                 return
         super().open_event(event)
 
+    def withdraw_requests(self,ids):
+        question=(f"Annuler les demandes de téléchargement en attente ({len(ids)}) ?\n"
+                  "Les transferts déjà transmis au PC continueront.")
+        if QMessageBox.question(self,"Annuler toutes les demandes",question,
+                                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+            self.send(action("withdrawAll","downloads",list(ids)))
+
+    def draw_requests(self,layout):
+        commands=[c for c in self.data.get("commands",[]) if c["kind"]=="download"]
+        if not commands:return
+        # Limiter la confirmation à cette vue, même si une autre demande arrive entre-temps.
+        ids=tuple(c["id"] for c in commands if c.get("id") and not c.get("sent"))
+        header,h=line(True)
+        h.addWidget(text(f"Demandes en attente · {len(commands)}",14,INK,True,elide=True),1)
+        if ids:
+            h.addWidget(button("Annuler toutes les demandes",lambda:self.withdraw_requests(ids),"close"))
+        layout.addWidget(header)
+        for cmd in commands:
+            r,p=self.publications.get(cmd["target"],({},{}))
+            tag=cmd.get("tag") or p.get("tag") or "—"
+            name=r.get("repo")
+            card=Card(pad=15)
+            bar,row=line(True)
+            if name:row.addWidget(self.avatar(name))
+            title,col=line(False,2)
+            label=self.alias(name) if name else "Publication"
+            col.addWidget(text(f"{label}  ·  {tag}",14,INK,True,elide=True))
+            col.addWidget(text(cmd.get("file") or p.get("file") or "—",12,DIM,elide=True))
+            row.addWidget(title,1)
+            if cmd.get("id") in ids:
+                cancel=button("Annuler",lambda ident=cmd["id"]:self.send(action("withdraw",ident)),"close")
+                cancel.setAccessibleName(f"Annuler la demande de {label} {tag} · {cmd.get('file','')}")
+                row.addWidget(cancel)
+            card.col.addWidget(bar)
+            status="Transmise au PC" if cmd.get("sent") else (
+                "En attente de transfert" if self.data.get("pc") else "En attente de connexion du PC")
+            at=cmd.get("requestedAt")
+            date=dt.datetime.fromtimestamp(at/1000).strftime("%d/%m/%Y à %H:%M") if at else "—"
+            card.col.addWidget(text(f"{status}   ·   Demande du {date}",12,DIM,wrap=True))
+            layout.addWidget(card)
+
+    def history_action(self,name,item,row):
+        if item[1]!=UNAVAILABLE:return
+        source=next((r for r in self.rows if r[0]==name),None)
+        if source:row.addWidget(button("Autres versions",lambda:self.detail(source),"repos"))
+
     def map_jobs(self):
         self.publications=publications={p["id"]:(r,p) for r in self.data["repos"] for p in r["releases"]}
         names={"queued":"En attente","running":"En cours","paused":"En pause","checking":"Vérification",
@@ -577,9 +663,10 @@ class Unified(Suivi,Dashboard,Window):
         for j in sorted(self.data["jobs"],key=lambda x:x["at"]):
             if j["release"] not in publications:continue
             r,p=publications[j["release"]]
-            url=f"https://github.com/{r['repo']}/releases/download/{p['tag']}/{j.get('file') or p.get('file') or 'archive.zip'}"
+            tag=j.get("tag") or p["tag"]
+            url=f"https://github.com/{r['repo']}/releases/download/{tag}/{j.get('file') or p.get('file') or 'archive.zip'}"
             total=j.get("total") or round(p.get("size",0)*1048576)
-            state=names[j["state"]]
+            state=UNAVAILABLE if j.get("issue")=="unavailable" else names[j["state"]]
             if j["state"]=="done" and (j.get("zipOnly") or j.get("fileOnly")):
                 state=url.rsplit(".",1)[-1].upper()+" vérifié"
             if j["state"] in windows.END:

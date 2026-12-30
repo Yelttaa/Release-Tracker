@@ -54,12 +54,53 @@ export function can(s,kind,target,repeat=false,asset) {
   }
   const j=s.jobs.find(job=>job.id===target)
   if(kind==='folder')return j?.state==='done'&&!j.recycled&&(!!j.extracted||(!!j.zipOnly||!!j.fileOnly)&&!!j.verified)
-  if(kind==='retry')return j?.state==='error'&&!!find(s,j.release)&&typeOf(find(s,j.release).r)!=='watch'
+  if(kind==='retry'||kind==='resume'){
+    const source=j&&find(s,j.release)
+    if(!source||source.r.approved===false||source.r.ignore===source.p.tag||source.p.withdrawn||typeOf(source.r)==='watch')return false
+    return kind==='retry'?j.state==='error'&&!j.undispatched:j.state==='paused'
+  }
   if(!j||finished(j))return false
   if(kind==='pause')return ['queued','running'].includes(j.state)
-  if(kind==='resume')return j.state==='paused'
   return kind==='cancel' && j.state!=='extracting'
 }
+// Les demandes durables n'ont pas d'échéance. Lors de la première lecture,
+// convertir uniquement celles qui étaient toujours valides sous l'ancien format.
+export function migratePending(s,now){
+  if(!s.commands.some(c=>c.kind==='download'&&c.expires!=null))return
+  s.commands=s.commands.filter(c=>{
+    if(c.kind!=='download'||c.expires==null)return true
+    if(!Number.isSafeInteger(c.expires)||c.expires<=now||s.jobs.some(j=>j.id===c.id))return false
+    const p=find(s,c.target,false)?.p
+    const a=c.dispatchedFile||filesFor(p).find(f=>c.asset!=null?f.asset===c.asset:f.file===c.file)
+    c.requestedAt=c.expires-(c.auto72?7*day:6*3600000)
+    c.tag??=c.autoTag??p?.tag
+    if(a){
+      c.asset??=a.asset
+      c.file??=a.file
+      c.total=Math.round(a.size*1048576)
+    }
+    delete c.expires
+    return true
+  })
+}
+export function requestedFile(p,c){
+  if(!p||p.withdrawn||p.tag!==c.tag)return
+  return filesFor(p).find(a=>a.asset===c.asset&&a.file===c.file&&Math.round(a.size*1048576)===c.total)
+}
+export const unavailableMessage='Fichier ou version indisponible sur GitHub. Choisis une autre version.'
+export function unavailable(s,c,now){
+  if(s.jobs.some(j=>j.id===c.id))return
+  s.jobs.unshift({id:c.id,release:c.target,file:c.file,asset:c.asset,tag:c.tag,requestedAt:c.requestedAt,
+    at:now,state:'error',issue:'unavailable',error:unavailableMessage,undispatched:true,
+    total:c.total||0,bytes:0,speed:0,percent:0,seq:0})
+  activity(s,unavailableMessage,'warning',now)
+}
+// Un client récent ne commence qu'après l'accusé du relais. Une réponse
+// perdue ne doit pas rendre sa demande impossible à annuler hors ligne.
+export const locked=c=>!!c.sent&&!(c.kind==='download'&&c.requiresAck)
+export const pendingView=c=>({id:c.id,kind:c.kind,target:c.target,file:c.file,asset:c.asset,
+  tag:c.tag,requestedAt:c.requestedAt,sent:locked(c),...(c.kind==='download'?{}:{expires:c.expires})})
+
 // Remplace le PC Windows uniquement pour l’essai. Aucun appel au système.
 function nextOrder(s){
   s.order=(s.order||0)+1
@@ -67,9 +108,10 @@ function nextOrder(s){
 }
 function consume(s,now){
   for(const cmd of s.commands){
-    if(cmd.expires<=now){activity(s,'Commande expirée','clock',now);continue}
+    if(cmd.kind!=='download'&&cmd.expires<=now){activity(s,'Commande expirée','clock',now);continue}
     if(!s.pc)continue
     const {kind,target}=cmd
+    if(kind==='download'&&!requestedFile(find(s,target)?.p,cmd)){unavailable(s,cmd,now);continue}
     if(!can(s,kind,target,cmd.repeat,cmd.asset)){activity(s,'Commande devenue sans objet','mute',now);continue}
     if(kind==='open')activity(s,'Ouverture simulée sur le PC','pc',now)
     else if(kind==='folder')activity(s,'Ouverture simulée du dossier','pc',now)
@@ -77,7 +119,7 @@ function consume(s,now){
       const {r,p}=find(s,target)
       const a=filesFor(p).find(x=>x.asset===(cmd.asset??p.asset))
       const fileOnly=!isArchive(a.file)
-      s.jobs.unshift({id:cmd.id,release:target,order73:cmd.order73,batchSize73:cmd.batchSize73,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),fileOnly,
+      s.jobs.unshift({id:cmd.id,release:target,tag:cmd.tag,requestedAt:cmd.requestedAt,order73:cmd.order73,batchSize73:cmd.batchSize73,asset:a.asset,file:a.file,total:Math.round(a.size*1048576),fileOnly,
         zipOnly:!fileOnly&&!!(r.zipOnly??s.prefs.zipOnly),state:'queued',percent:0,at:now,order:nextOrder(s)})
       activity(s,'Fichier ajouté à la file','download',now)
     }else{
@@ -88,7 +130,7 @@ function consume(s,now){
       j.at=now
     }
   }
-  s.commands=s.commands.filter(v=>!s.pc&&v.expires>now)
+  s.commands=s.commands.filter(v=>!s.pc&&(v.kind==='download'||v.expires>now))
 }
 function progress(s,now) {
   if(!s.pc)return
@@ -152,6 +194,7 @@ export function digest(s,now){
 }
 const dayMs=86400000
 export function tick(s,now){
+  migratePending(s,now)
   digest(s,now)
   if(!s.live&&now>=s.next){
     check(s,now)
@@ -168,7 +211,7 @@ export function tick(s,now){
   s.reminders=s.reminders.filter(v=>v.due>now)
   if(!quiet(s.prefs,now))for(const item of s.notices)if(item.deferred&&!postponed(s,find(s,item.release,false)?.r,now)){item.deferred=false;item.at=now}
   if(s.live){
-    const waiting=s.commands.filter(c=>c.expires>now)
+    const waiting=s.commands.filter(c=>c.kind==='download'||c.expires>now)
     if(waiting.length<s.commands.length)activity(s,'Commande expirée sans confirmation du PC','clock',now)
     s.commands=waiting
     return
@@ -191,7 +234,7 @@ function enqueueDownloads(s,target,value,device,now,repeat){
       !s.commands.some(c=>c.kind==='download'&&c.target===target&&matchAsset(c,a)),
       'Fichier indisponible, déjà demandé ou en attente',409)
     if(repeat)need(s.jobs.some(j=>j.release===target&&matchAsset(j,a)&&j.state==='done'),'Copie indisponible',409)
-    return {id:id(),device,kind:'download',target,asset,file:a.file,repeat,expires:now+21600000}
+    return {id:id(),device,kind:'download',target,tag:p.tag,asset,file:a.file,total:Math.round(a.size*1048576),repeat,requestedAt:now}
   })
   const order73=sequence(found.r)
   for(const c of commands)Object.assign(c,{order73,batchSize73:commands.length})
@@ -234,7 +277,7 @@ export function recordDownload(r,p,j,at,live=true){
   }
 }
 export function cancelAutomatic(s,r){
-  s.commands=s.commands.filter(c=>c.sent||c.auto72!==r.id)
+  s.commands=s.commands.filter(c=>locked(c)||c.auto72!==r.id)
 }
 export function act(s,{kind,target,value},device,now){
   if(kind==='change'){
@@ -251,7 +294,7 @@ export function act(s,{kind,target,value},device,now){
       need((r.repoType??null)===before||!r.repoType&&before==='unknown','Type déjà modifié, synchronise la fiche.',409)
       if(typeOf(r)!==next){
         cancelAutomatic(s,r)
-        if(next==='watch')s.commands=s.commands.filter(c=>c.sent||!['download','open'].includes(c.kind)||
+        if(next==='watch')s.commands=s.commands.filter(c=>locked(c)||!['download','open'].includes(c.kind)||
           !r.releases.some(p=>p.id===c.target))
       }
       // La protection survit à un reclassement effectué hors ligne sur le PC.
@@ -287,7 +330,7 @@ export function act(s,{kind,target,value},device,now){
     need(can(s,kind,target),'Action indisponible',409)
     need(!s.commands.some(c=>c.kind===kind&&c.target===target),'Commande déjà en attente',409)
     need(s.commands.length<50,'File de commandes pleine',409)
-    s.commands.push({id:id(),device,kind,target,expires:now+21600000})
+    s.commands.push({id:id(),device,kind,target,requestedAt:now,expires:now+21600000})
     if(s.live&&!s.pc&&device!=='pc'&&kind==='open')
       alert(s,target,'Commande en attente du PC',now,'pending',device,{command:s.commands.at(-1).id})
     if(s.live)return s.pc?'Commande transmise au relais':'Commande en attente du PC'
@@ -295,10 +338,24 @@ export function act(s,{kind,target,value},device,now){
     progress(s,now)
     return s.pc?(kind==='open'?'Ouverture simulée sur le PC':'File mise à jour'):'Commande en attente du PC'
   }
+  if(kind==='withdrawAll'){
+    // Utiliser les identifiants affichés avant confirmation. Une autre demande
+    // arrivée entre-temps doit rester en file.
+    need(target==='downloads'&&Array.isArray(value)&&value.length>0&&value.length<=50&&
+      value.every(k=>typeof k==='string'&&k.length===36)&&new Set(value).size===value.length)
+    const ids=new Set(value)
+    const remaining=s.commands.filter(c=>c.kind!=='download'||locked(c)||!ids.has(c.id))
+    const removed=s.commands.length-remaining.length
+    need(removed,'Demandes déjà traitées',409)
+    s.commands=remaining
+    const message=removed===1?'Une demande annulée':removed+' demandes annulées'
+    activity(s,message,'cross',now)
+    return message
+  }
   if(kind==='withdraw'){
     const index=s.commands.findIndex(c=>c.id===target)
     need(index>=0,'Commande déjà traitée',409)
-    need(!s.commands[index].sent,'Commande déjà transmise au PC',409)
+    need(!locked(s.commands[index]),'Commande déjà transmise au PC',409)
     s.commands.splice(index,1)
     activity(s,'Commande retirée de la file','cross',now)
     return 'Commande annulée'

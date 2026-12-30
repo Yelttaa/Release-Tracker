@@ -79,6 +79,7 @@ test('Reconnexion avec file persistante, ordre des transferts et détection des 
   advance(1000)
   act('download','p1')
   assert.throws(()=>act('download','p0'),/attente/)
+  advance(48*3600000)
   restart()
   assert.equal(state().commands.length,2)
   act('pc','',true)
@@ -116,7 +117,7 @@ test('Contrôle, extraction, confirmation unique et déclaration de version',t=>
   assert.throws(()=>act('download','p0'))
 })
 
-test('Le PC éteint ne bloque pas les contrôles ni les rappels. Commandes caduques abandonnées',t=>{
+test('Le PC éteint conserve le téléchargement et les rappels. Seule l’ouverture expire',t=>{
   const {state,act,advance}=setup(t)
   const scheduled=state().next
   act('pc','',false)
@@ -128,14 +129,15 @@ test('Le PC éteint ne bloque pas les contrôles ni les rappels. Commandes caduq
   assert.equal(state().next,scheduled)
   assert.throws(()=>act('check'),/déjà effectué/)
   advance(6*3600000)
-  assert.equal(state().commands.length,0)
+  assert.deepEqual(state().commands.map(c=>c.kind),['download'])
   assert.equal(state().notices.length,0)
   advance(18*3600000)
   assert.equal(state().next,scheduled+86400000)
   assert.equal(state().notices.length,1)
   assert.equal(state().repos[0].releases[0].read,false)
   act('pc','',true)
-  assert.equal(state().jobs.length,1)
+  assert.equal(state().jobs.length,2)
+  assert.equal(state().jobs[0].release,'p1')
 })
 
 test('Préférences, favoris, suivi, retrait, réactivation et rappel ignoré',t=>{

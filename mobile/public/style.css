@@ -103,6 +103,9 @@ input[type=time]{width:auto;margin-left:auto;max-width:49%;color:var(--a)}
 .job .row{gap:9px}
 .job .avatar{width:42px;height:42px}
 .job [data-action=cancel]{color:#ff9087}
+.request .control{color:#ff9087}
+.request .sub:last-child{font-variant-numeric:tabular-nums}
+.missing-file{color:#ff9087;font-size:14px;line-height:1.45;margin:12px 0}
 progress{width:100%;height:7px;display:block;border:0;background:#2c323b;border-radius:10px;overflow:hidden;margin:5px 0 12px;accent-color:var(--a)}
 progress::-webkit-progress-bar{background:transparent}
 progress::-webkit-progress-value{background:var(--a);border-radius:8px;transition:width .7s ease}

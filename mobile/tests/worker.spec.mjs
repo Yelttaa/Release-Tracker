@@ -95,6 +95,45 @@ test('Worker SQLite local • retrait des ordres et synchronisation de la décla
   assert.equal(desktop.repos[0].downloaded,'v2')
 })
 
+test('Worker SQLite • migration sans résurrection puis annulation durable depuis Windows',async t=>{
+  // Injecter dans le stockage local deux anciennes demandes identiques,
+  // dont une seule était encore en cours de validité lors de la mise à jour.
+  const fixture=String.raw`
+    const base=PrivateRelay.prototype.update
+    PrivateRelay.prototype.update=function(fn){
+      if(!this.seededPending){
+        this.seededPending=true
+        base.call(this,db=>{})
+        const row=JSON.parse(this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0].body)
+        const s=row.s
+        s.repos.push({id:'r',owner:'demo',slug:'atlas',name:'Atlas',active:true,approved:true,repoType:'mod',
+          releases:[{id:'gh-9',at:1000,tag:'v9',read:true,original:'',notes:[],asset:33,file:'test.zip',size:1}]})
+        const old={device:'pc',kind:'download',target:'gh-9',file:'test.zip',asset:33}
+        s.commands.push({...old,id:crypto.randomUUID(),expires:Date.now()-1},
+          {...old,id:crypto.randomUUID(),expires:Date.now()+3600000})
+        this.sql.exec('UPDATE profile SET body=? WHERE id=1',JSON.stringify(row))
+      }
+      const result=base.call(this,fn)
+      const {s}=JSON.parse(this.sql.exec('SELECT body FROM profile WHERE id=1').toArray()[0].body)
+      if(s.commands.some(c=>'expires' in c||!c.requestedAt||c.tag!=='v9')||s.commands.length>1)
+        throw Error('Conversion SQLite incorrecte')
+      return result
+    }
+  `
+  const {pc,call}=await isolatedWorker(t,'const fetch=async()=>new Response(null,{status:404});',{},fixture)
+  const pin=await (await pc({op:'pair'})).json()
+  const cookie=(await call('join',pin)).headers.get('set-cookie').split(';')[0]
+  const state=async()=>await (await call('state',null,cookie)).json()
+  const commands=(await state()).commands
+  assert.equal(commands.length,1)
+  assert.ok(Math.abs(Date.now()-commands[0].requestedAt-5*3600000)<60000)
+  assert.deepEqual((await (await pc({op:'desktop'})).json()).commands,commands)
+  const result=await pc({op:'desktop-action',kind:'withdrawAll',target:'downloads',value:[commands[0].id]})
+  assert.equal(result.status,200)
+  assert.deepEqual((await state()).commands,[])
+  assert.equal((await (await pc({op:'poll',downloads73:true})).json()).command,null)
+})
+
 test('Migration SQLite • 18 dépôts fictifs, aucune reprise des ordres et conservation du profil',async t=>{
   const fixture=String.raw`
     const update73=PrivateRelay.prototype.update

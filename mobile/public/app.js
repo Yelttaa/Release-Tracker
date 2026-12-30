@@ -1,5 +1,5 @@
 import {home,navigation,duration,unread,releases,btn,escape as safe,title,short,clock,urlFor} from './ui.js'
-import {repos,alerts,transfers,settings,sheet,repoList,cleanupLabel} from './pages.js'
+import {repos,alerts,transfers,settings,sheet,repoList,cleanupLabel,withdrawable} from './pages.js'
 import {icon} from './art.js'
 import {enqueue,lookup,replay} from './outbox.js'
 import {appVersion} from './build.js'
@@ -143,7 +143,7 @@ function readOnly(){
     const name=control.dataset.action
     if(['star','follow','followBeta','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert'].includes(name)&&
       (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
-    if(!name||['installed','markDownloaded','followBeta','sourceZip','keepFolder','delayFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','publish','test','confirm'].includes(name)){
+    if(!name||['installed','markDownloaded','followBeta','sourceZip','keepFolder','delayFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','withdrawAll','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -228,7 +228,7 @@ function render(animated=false){
   $('#offline').hidden=!offline
   if(offline)$('#offline').textContent='Hors ligne · Données du '+short(lastSync)+' à '+clock(lastSync)
   if(dlg.open&&popup==='translationSettings')refreshTranslationForm()
-  if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','diag','detail','repoInfo','downloadSettings','history'].includes(popup)){
+  if(dlg.open&&!$('.pincode')&&['devices','connection','jobInfo','alternatives','diag','detail','repoInfo','downloadSettings','history'].includes(popup)){
     const [,html]=sheet(state,popup,item,offline,translationView)
     const content=$('#sheet-body')
     if(content&&lastSheet!==html){
@@ -286,6 +286,7 @@ function go(name){
   positions[page]=pane.scrollTop
   const destination=name===page?0:positions[name]||0
   page=name
+  if(page==='download'&&state.prefs.sync&&!offline)nextSync=Math.min(nextSync,lastSync+3500)
   history.replaceState(null,'','#'+name)
   render(true)
   pane.scrollTop=destination
@@ -426,7 +427,8 @@ function apply(value){
   }
 }
 function plan(){
-  const moving=['repoInfo','downloadSettings','translationSettings'].includes(popup)&&state?.prefs.sync||state?.pc&&(state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state)))
+  const moving=state?.prefs.sync&&(page==='download'||['repoInfo','downloadSettings','translationSettings'].includes(popup)||
+    state.pc&&(state.retention72?.length||state.commands.length||state.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state))))
   nextSync=Date.now()+(offline?Math.min(60000,4500*2**Math.min(4,failures)):moving?(state?.demo?1000:3500):state?.prefs.sync?(state.demo?1700:9000):60000)
 }
 async function sync(force=false){
@@ -497,6 +499,11 @@ async function act(kind,target,value,passive=false){
     if(!['test','publish'].includes(kind)||res.message?.includes('différé'))message(res.message)
     return true
   }catch(err){
+    if(err.status===409&&(kind==='withdraw'||kind==='withdrawAll')){
+      // Le PC ou un autre appareil a déjà traité la demande. Relire sans rejouer.
+      if(popup==='withdrawAll')hide()
+      await sync(true)
+    }
     if(!err.status){offline=true;render();plan()}
     message(err.status?err.message:'Connexion interrompue · Vérifie l’état avant de réessayer');return false
   }
@@ -678,8 +685,9 @@ document.addEventListener('click',async ev=>{
   if(k==='editVersion'||k==='editCategory')return show(k,id)
   if(k==='again'){
     const multi=!!dlg.querySelector('.assets')
+    const asset=multi?Number(id):releases(state).find(v=>v.p.id===id)?.p.asset
     if(confirm('Télécharger une nouvelle copie sans remplacer le dossier existant ?')&&
-       await act('again',multi?item:id,multi?Number(id):null))go('download')
+       await act('again',multi?item:id,asset))go('download')
     return
   }
   if(k==='installed'||k==='markDownloaded'){
@@ -711,9 +719,15 @@ document.addEventListener('click',async ev=>{
   if(k==='journalNext'&&journalNext){journalCursor[journalIndex+1]=journalNext;return journal(journalIndex+1)}
   if(k==='detail')return detail(id)
   if(k==='sample')return detail('sample250')
-  if(['connection','context','jobInfo','add','repoInfo','devices','history','diag','cancel','logout','revoke'].includes(k))return show(k,id)
+  if(['connection','context','jobInfo','alternatives','add','repoInfo','devices','history','diag','cancel','logout','revoke'].includes(k))return show(k,id)
+  if(k==='withdrawAll'){
+    // Figé à l’ouverture pour exclure les demandes arrivées pendant la confirmation.
+    const ids=withdrawable(state)
+    if(ids.length)show(k,ids)
+    return
+  }
   if(k==='confirm'){
-    if(await act(popup,id))hide()
+    if(await act(popup,id,popup==='withdrawAll'?item:undefined))hide()
     return
   }
   if(k==='star'||k==='follow'){
@@ -764,7 +778,7 @@ document.addEventListener('click',async ev=>{
     if(v&&await change(v.p,'read',!v.p.read))hide()
     return
   }
-  let selection
+  let selection=k==='download'?releases(state).find(v=>v.p.id===id)?.p.asset:undefined
   if(k==='download'&&dlg.querySelector('.assets')){
     selection=[...dlg.querySelectorAll('input[name=asset]:checked')].map(el=>Number(el.value))
     if(!selection.length)return message('Sélectionne au moins un fichier.')
@@ -962,7 +976,7 @@ async function live(){
     const r=await (await fetch('/live',{cache:'no-store',headers:{'X-Preview':screen,'X-Visible':document.hidden?'no':'yes'}})).json()
     if(!r.hot)return
     if(revision&&revision!==r.revision){
-      sessionStorage.setItem('reload',JSON.stringify({y:pane.scrollTop,query,filter,repoFilter,alertFilter,alertQuery,alertSource,popup,item}))
+      sessionStorage.setItem('reload',JSON.stringify({y:pane.scrollTop,query,filter,repoFilter,alertFilter,alertQuery,alertSource,popup,item:popup==='withdrawAll'?'':item}))
       return location.reload()
     }
     revision=r.revision

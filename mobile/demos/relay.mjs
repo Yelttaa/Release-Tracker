@@ -121,7 +121,7 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       const next=JSON.stringify(s)
       if(prev!==next)run('UPDATE snapshot SET body=? WHERE id=1',next)
       const moving=s.pc&&s.jobs.some(j=>['running','checking','extracting','queued'].includes(j.state))
-      const earliest=Math.min(s.next,...s.commands.map(c=>c.expires),...s.reminders.map(r=>r.due))
+      const earliest=Math.min(s.next,...s.commands.map(c=>c.expires??Infinity),...s.reminders.map(r=>r.due))
       const checkQuiet=s.notices.some(n=>n.deferred)?now+30000:Infinity
       db.exec('COMMIT')
       wakeup=Math.min(earliest,checkQuiet,moving?now+750:Infinity)

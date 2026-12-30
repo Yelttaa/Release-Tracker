@@ -1535,6 +1535,8 @@ class Window(QMainWindow):
                     card.col.addWidget(bar)
                     v.addWidget(card)
             else:
+                if mode==0 and getattr(self,"unified",False):
+                    self.draw_requests(v)
                 entries=history[::-1][:150] if mode else list(jobs.items())
                 for url,item in entries:
                     name="/".join(url.split("/")[3:5])
@@ -1550,6 +1552,7 @@ class Window(QMainWindow):
                     card.col.addWidget(bar)
                     if mode:
                         h.addWidget(text(self.rt.date_text(item[0],"%d/%m  %H:%M"),12,DIM))
+                        if getattr(self,"unified",False):self.history_action(name,item,h)
                         extracted=item[7] if len(item)>7 else ""
                         archive=item[2] or (item[10] if len(item)>10 else "")
                         if extracted or archive:

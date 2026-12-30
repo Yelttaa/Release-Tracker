@@ -1,4 +1,4 @@
-import {activity,can,id,need,cancelAutomatic,sequence} from './domain.mjs'
+import {activity,can,id,need,cancelAutomatic,sequence,requestedFile,unavailable,migratePending,locked} from './domain.mjs'
 import {filesFor} from './public/assets.js'
 import {preview} from './public/versions.js'
 import {assetRoles,defaults,downloadOptions,selectedAssets,typeOf,cleanupAllowed} from './public/downloads73.js'
@@ -187,21 +187,25 @@ export function retentionPoll(s,b){
 }
 
 export function reconcile(s,now,devices){
+  migratePending(s,now)
   if(s.retention72?.length)s.retention72=s.retention72.filter(c=>['keep','delay'].includes(c.value)&&
     c.at+week>now&&eligibleJob(s,c.target)&&
     (!devices||c.device==='pc'||devices.some(d=>d.id===c.device)))
   if(!s.commands.some(c=>c.auto72))return
-  const allowed=new Map()
   s.commands=s.commands.filter(c=>{
-    if(!c.auto72||c.sent)return true
-    if(!allowed.has(c.auto72)){
-      const r=source(s,c.auto72)
-      const p=trusted(s,r)&&currentRelease(r,downloadOptions(s,r))
-      allowed.set(c.auto72,p&&{p,files:selectedAssets(r,p)})
+    if(!c.auto72||locked(c))return true
+    const r=source(s,c.auto72)
+    if(!trusted(s,r))return false
+    const prefs=downloadOptions(s,r)
+    const p=r.releases.find(p=>p.id===c.target)
+    if(!prefs.autoDownload||r.ignore===c.tag||p&&preview(p)&&(!prefs.allowBeta||r.followBeta===false))return false
+    // L'autorisation porte sur les fichiers sélectionnés de cette publication,
+    // jamais sur la première publication du catalogue au réveil du PC.
+    if(!requestedFile(p,c)||p.fingerprint!==c.fingerprint){
+      unavailable(s,c,now)
+      return false
     }
-    const current=allowed.get(c.auto72)
-    return current&&current.p.id===c.target&&current.p.fingerprint===c.fingerprint&&current.p.tag===c.autoTag&&
-      current.files.some(a=>a.file===c.file&&a.asset===c.asset)
+    return p.missing||selectedAssets(r,p).some(a=>a.file===c.file&&a.asset===c.asset)
   })
 }
 
@@ -225,7 +229,6 @@ export function scheduleDownload(s,r,fresh,now){
   if(!fresh.length||!trusted(s,r))return
   const p=currentRelease(r,downloadOptions(s,r))
   if(!p||!fresh.includes(p))return
-  cancelAutomatic(s,r)
   const chosen=selectedAssets(r,p)
   if(!chosen.length){
     if(r.assetPolicy)activity(s,'Fichiers requis à vérifier · '+r.name+' '+p.tag,'warning',now)
@@ -235,6 +238,6 @@ export function scheduleDownload(s,r,fresh,now){
     s.commands.some(c=>c.target===p.id&&c.kind==='download'))return
   const order73=sequence(r)
   for(const a of chosen)s.commands.push({id:id(),kind:'download',target:p.id,asset:a.asset,file:a.file,device:'pc',
-    auto72:r.id,autoTag:p.tag,order73,batchSize73:chosen.length,fingerprint:p.fingerprint,expires:now+week})
+    auto72:r.id,tag:p.tag,total:Math.round(a.size*1048576),order73,batchSize73:chosen.length,fingerprint:p.fingerprint,requestedAt:now})
   activity(s,'Téléchargement automatique demandé · '+r.name+' '+p.tag,'download',now)
 }
