@@ -1,6 +1,6 @@
 # Release Tracker 7.3 Unified
 
-Version stable **7.3.2**. Consulter le [guide de la file de téléchargements](docs/UNIFIED.md#synchronisation).
+Version stable **7.3.3**. Consulter le [guide de la file de téléchargements](docs/UNIFIED.md#synchronisation).
 
 Depuis la 7.2, utiliser le [lanceur de transition](docs/TRANSITION-73.md) et vérifier les [sauvegardes](docs/SAUVEGARDE-73.md) avant l’activation. Les mises à jour correctives de la série 7.3 utilisent ensuite le canal signé.
 
