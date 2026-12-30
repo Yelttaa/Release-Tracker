@@ -138,6 +138,30 @@ class Desktop(unittest.TestCase):
             self.assertIn(self.ui.COLORS[kind],w.toast.styleSheet())
             self.assertIn(symbol,w.toast.text())
 
+    def test_table_keeps_unchanged_rows_and_targets_the_right_repository(self):
+        from PySide6.QtWidgets import QPushButton
+        w=self.win
+        rows=[repo(i) for i in range(100)]
+        w.received(snapshot(rows))
+        w.navigate(1)
+        self.settle()
+        retained=w.tree.cellWidget(0,1)
+        w.received(dict(snapshot([dict(r) for r in rows]),seen=555))
+        self.assertIs(w.tree.cellWidget(0,1),retained)
+        w.search.setText("Projet9")
+        w.reorder(1)
+        w.reorder(1)
+        w.search.clear()
+        self.settle()
+        sent=[]
+        w.send=sent.append
+        for i in (0,10,89,99):
+            target=w.visible[i][3]["source"]
+            self.assertEqual(w.tree.item(i,1).toolTip().splitlines()[0],target["repo"])
+            w.tree.cellWidget(i,0).findChild(QPushButton).click()
+            self.assertEqual(sent[-1]["target"],target["id"])
+            self.assertEqual(sent[-1]["value"]["next"],not target["star"])
+
     def test_limit_with_connected_relay(self):
         w=self.win
         w.received(snapshot([repo(i) for i in range(100)]))

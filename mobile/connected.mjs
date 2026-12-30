@@ -885,7 +885,8 @@ export async function decode(req,origin){
   let body={}
   if(!get){
     need(h.get('content-type')==='application/json','Format refusé',415)
-    const max=path==='/api/pc'?131072:4096
+    // Seul le PC authentifié peut importer le catalogue et ses statistiques.
+    const max=path==='/api/pc'?262144:4096
     need(+h.get('content-length')<=max,'Requête trop grande',413)
     const reader=req.body?.getReader()
     need(reader)

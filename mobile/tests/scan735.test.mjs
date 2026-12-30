@@ -135,3 +135,41 @@ test('Un échec temporaire ne fait perdre ni la version ni son ETag et 304 réta
   assert.equal(db.s.repos[0].fetchStatus,'ok')
   assert.equal(db.s.notices.length,0)
 })
+test('Un accès GitHub refusé ne provoque pas cent échecs successifs',async()=>{
+  let calls=0
+  const db=await scan(profile(100),now,async()=>{calls++;return new Response(null,{status:401})})
+  assert.equal(calls,1)
+  assert.equal(db.checks[0].result,'error')
+  assert.equal(db.s.monitor,'Accès GitHub non autorisé.')
+  assert.ok(db.s.repos.every(r=>r.fetchStatus==='error'))
+  assert.equal(db.s.notices.length,0)
+})
+test('Une réactivation rattrape une version passée, même après une panne, puis alerte sur les prochaines',async()=>{
+  let db=await scan(profile(1),now,async()=>ok([release(1)]))
+  db.s.repos[0].fetchStatus='pending'
+  queuePending(db,now+1)
+  db=await scan(db,now+interval,async()=>new Response(null,{status:500}))
+  const rows=[{...release(2),published_at:new Date(now).toISOString()},release(1)]
+  db=await scan(db,now+interval*2,async()=>ok(rows))
+  assert.equal(db.s.repos[0].tag,'v2')
+  assert.equal(db.s.notices.length,0)
+  rows.unshift({...release(3),published_at:new Date(now+1000).toISOString()})
+  db=await scan(db,now+interval*3,async()=>ok(rows))
+  assert.equal(db.s.repos[0].tag,'v3')
+  assert.equal(db.s.notices.length,1)
+})
+test('Les pages supplémentaires, les tags et les avatars sont comptés dans le même plafond',async()=>{
+  const db=await scan(profile(100),now,async url=>{
+    const parsed=new URL(url)
+    if(parsed.origin!=='https://api.github.com')throw Error('Destination inattendue')
+    if(parsed.pathname.startsWith('/users/'))return ok({login:parsed.pathname.slice(7),id:10})
+    if(parsed.pathname.endsWith('/tags'))return ok([])
+    const page=Number(parsed.searchParams.get('page')||1)
+    return Response.json([{...release(page),draft:true}],{
+      headers:page<4?{Link:'<https://externe.invalid/suivant>; rel="next"'}:{}})
+  })
+  assert.ok(db.s.repos.every(r=>r.fetchStatus==='empty'&&r.avatar===10))
+  assert.equal(db.scanUsage.requests,500)
+  assert.equal(db.scanUsage.avatars,100)
+  assert.equal(db.scanUsage.peak,42)
+})

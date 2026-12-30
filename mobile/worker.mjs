@@ -50,8 +50,11 @@ export class PrivateRelay extends DurableObject{
     db.history71=true
     db.s.activity=db.s.activity.slice(0,120)
     collect(db,now)
-    const body=JSON.stringify(db)
-    need(new TextEncoder().encode(body).length<8000000,'Profil plein',507)
+    // Une variation de longueur des nonces ou des baux ne doit pas décaler tous
+    // les fragments du catalogue à chaque pulsation. Le format reste du JSON.
+    const {s, ...metadata}=db
+    const body=JSON.stringify({s,...metadata})
+    need(Buffer.byteLength(body)<=12*1024*1024,'Profil plein',507)
     if(body!==prior||fresh.length){
       // La copie, la reprise des événements et le nouveau profil sont indivisibles.
       this.ctx.storage.transactionSync(()=>{
@@ -209,7 +212,15 @@ export class PrivateRelay extends DurableObject{
   }
   async runBatch(batch){
     const result=await inspectBatch(batch,this.env)
-    this.update((db,now)=>commitBatch(db,now,result,this.sql,this.env))
+    try{
+      this.update((db,now)=>commitBatch(db,now,result,this.sql,this.env))
+    }catch(error){
+      if(error.status!==507)throw error
+      // Ne pas bloquer toute la surveillance ni remplacer une publication
+      // par une liste incomplète si le plafond de stockage est atteint.
+      const refused={...result,rows:result.rows.map(({id,cache})=>({id,cache,status:'full',error:true}))}
+      this.update((db,now)=>commitBatch(db,now,refused,this.sql,this.env))
+    }
   }
   async checkAddition(data){
     // Contrôler association, authentification, nonce, format, doublons et capacité

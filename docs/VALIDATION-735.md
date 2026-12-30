@@ -1,0 +1,31 @@
+# Validation et retour arrière de Release Tracker 7.3.5
+
+Cette procédure concerne la branche de développement. La publication stable, la signature et la bascule nécessitent l’accord du propriétaire.
+
+## Capacité du catalogue
+
+- Le relais, la PWA et la démo partagent les constantes de `mobile/public/versions.js`. Les valeurs Windows de `mobile/windows.py` sont comparées à ce contrat par `test_catalog735.py`. Le catalogue accepte 100 suivis actifs et 400 fiches au total. Suspendre un suivi conserve ses données et libère une place active. Restaurer un suivi demande une place active, même hors connexion.
+- Les contrôles restent programmés toutes les 30 minutes. Chaque lot traite au plus 20 sources avec un budget de 44 sous-requêtes comprenant les pages supplémentaires, les tags et les portraits. Les alarmes SQLite reprennent les lots restants. Un bail borné permet de reprendre après redémarrage. Le rapprochement des publications repose sur leurs identifiants. Une liste partielle ne prouve pas un retrait.
+- À 100 dépôts sur une page, prévoir 4 800 lectures des publications par jour, soit 200 par heure. Utiliser un accès GitHub dédié à la lecture publique. Une réponse conditionnelle 304 authentifiée économise le [quota primaire GitHub](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api). Les contrôles des tags, la pagination, les portraits et les validations locales peuvent s’ajouter. Sur Windows, les résolutions anonymes d’identité partagent la limite de l’adresse IP. Les autorisations en attente sont reprises après une limitation.
+- Le stockage de profil est plafonné à 12 Mio de JSON UTF-8. Les notes longues et l’historique sont conservés dans des tables séparées. La taille dépend du nombre de fichiers, des noms, des traductions et des commandes, y compris les suivis suspendus. Un échec de capacité conserve le dernier catalogue validé. Contrôler le volume réel avant d’importer des historiques particulièrement riches.
+- Consulter les [limites du Worker](https://developers.cloudflare.com/workers/platform/limits/), la [capacité du Durable Object](https://developers.cloudflare.com/durable-objects/platform/limits/) et les [quotas SQLite](https://developers.cloudflare.com/durable-objects/platform/pricing/). Vérifier les requêtes, les temps CPU, les lectures et écritures de lignes et le stockage sur l’ensemble du compte. Les chiffres mesurés sous Miniflare ne constituent pas une mesure de facturation. Une limite atteinte impose d’attendre sa réinitialisation. Ne pas changer de formule.
+
+## Recette isolée
+
+1. Utiliser une copie de travail et des données synthétiques sans accès au compte. Lancer les tests Python à la racine puis dans `mobile` avec `python -B -m unittest discover -s tests`. Utiliser Qt hors écran pour les tests de géométrie à 100, 125, 150, 175 et 200 %.
+2. Dans `mobile`, exécuter `npm run verify`, `node tests/mobile735-ui.mjs` et `node tests/paired72.mjs`. Définir `RT71_FULL_CLOCK=1` pour inclure le test de deux minutes sans agent. Le test du Worker utilise une construction locale Wrangler avec `--dry-run` et des services simulés.
+3. Vérifier 20, 21, 30, 50, 100 puis le rejet du 101ᵉ ajout sur les deux appareils. Vérifier le retrait puis la reprise, une publication exclusivement en préversion, le retour d’une panne, les avatars hors connexion et la non-répétition des alertes.
+4. Contrôler le manifeste des fichiers Windows tel que distribué par le mécanisme de mise à jour. Tout changement d’un fichier Windows exige une nouvelle empreinte avant publication. Le fichier de développement ne prouve aucune signature.
+
+## Bascule après accord
+
+1. Attendre la fin des transferts en cours. Capturer l’état récent du relais et du PC, y compris leur version de code, l’instance SQLite, les lignes de profil, l’historique, les notes, les autorisations, l’association, les paramètres, les commandes, les téléchargements et les preuves de nettoyage. Sauvegarder le lanceur, son pointeur actif, les fichiers de la version précédente et l’entrée de démarrage. Chiffrer et vérifier chaque copie, puis restaurer dans un répertoire isolé avec les appels externes bloqués.
+2. Consigner localement les nombres et identifiants des dépôts, favoris, transferts et publications, les préférences et versions déclarées. Rapprocher les changements survenus depuis la copie. Interrompre en cas d’écart inexpliqué. Garder les anciennes sauvegardes.
+3. Publier le code approuvé avec une signature vérifiée. Valider chaque fichier du paquet contre le manifeste. Conserver l’origine de la PWA, les clés, les identifiants de liaison, le namespace et le calendrier. Mettre à jour le relais sur place et activer le paquet Windows avec le lanceur. N’effectuer aucun nouvel import de catalogue, aucun réappairage et aucun envoi historique.
+4. Garder le catalogue dans les limites de l’ancienne version pendant la recette de bascule. Vérifier un seul client en arrière-plan, le démarrage enregistré, la concordance des vues, les trois cas de version et la mise à jour du service worker. Contrôler deux échéances successives de surveillance et les indicateurs `scanUsage`. Vérifier que les préférences de nettoyage, y compris 15 minutes et 48 heures, restent à l’identique. N’ajouter de nouveau suivi au-delà de l’ancien plafond qu’après ce contrôle.
+
+## Repli sans perte
+
+- Si l’activation échoue, arrêter seulement le nouveau client, sauvegarder les écarts et conserver toutes les commandes et preuves de remise. Sélectionner le paquet antérieur vérifié dans le lanceur et restaurer le Worker précédent sans changer son origine ni ses clés si les données sont compatibles. Ne jamais lancer deux agents sur le même profil.
+- Si le catalogue dépasse déjà les capacités antérieures (20 suivis, 80 fiches ou 8 Mo de profil), garder le relais compatible disponible et préparer un rapprochement hors ligne avant tout repli. Conserver les nouvelles données. Ne jamais tronquer la liste, écraser l’historique ou rejouer une commande pour forcer le retour.
+- En cas de récupération depuis la sauvegarde, rapprocher les modifications postérieures et les identifiants déjà traités avant la reprise de l’agent. Vérifier les deux appareils, la surveillance et les compteurs. Aucun fichier de jeu ne participe à ces opérations.

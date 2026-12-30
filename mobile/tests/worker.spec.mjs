@@ -623,7 +623,7 @@ test('Migration 7.1.5 avec ETag, réindexation unique et conservation des notes 
   }
 })
 
-test('Vingt dépôts à cent publications et plusieurs ZIP, textes hors profil et second contrôle 304',async t=>{
+for(const count of [20,100])test(count+' dépôts à cent publications et plusieurs ZIP, textes hors profil et second contrôle 304',async t=>{
   const network=`
     const fetch=async (url,options)=>{
       const m=/sample(\\d+)\\/releases/.exec(url)
@@ -632,33 +632,47 @@ test('Vingt dépôts à cent publications et plusieurs ZIP, textes hors profil e
       const start=Number(m[1])*100
       const rows=Array.from({length:100},(_,i)=>({
         id:start+i,tag_name:'v'+(start+i),published_at:new Date(Date.now()-(i+1)*60000).toISOString(),
-        author:{id:123,login:'demo'},body:'Version '+(start+i)+'\\n'+'Éléments publics. '.repeat(350),
+        author:{id:123,login:'demo'},body:'Version '+(start+i)+'\\n'+'Éléments publics. '.repeat(${count===20?350:60}),
         assets:Array.from({length:8},(_,j)=>({name:'exemple-public-'+j+'-v1234567890.zip',id:10*(start+i)+j,size:2048}))
       }))
       return Response.json(rows,{headers:{etag:'"v1"'}})
     }
   `
   const {mf,pc,call}=await isolatedWorker(t,network)
-  const sources=Array.from({length:20},(_,i)=>({repo:'demo/sample'+(i+1)}))
+  const sources=Array.from({length:count},(_,i)=>({repo:'demo/sample'+(i+1)}))
   await pc({op:'poll',sources})
   const {pin}=await (await pc({op:'pair'})).json()
   const cookie=(await call('join',{pin})).headers.get('set-cookie').split(';')[0]
   const worker=await mf.getWorker('relay')
   for(let i=0;i<2;i++){
-    const run=await worker.scheduled({scheduledTime:new Date(Math.floor(Date.now()/1800000)*1800000+i*1800000),cron:'*/30 * * * *'})
+    const at=Math.floor(Date.now()/1800000)*1800000+i*1800000
+    const run=await worker.scheduled({scheduledTime:new Date(at),cron:'*/30 * * * *'})
     assert.equal(run.outcome,'ok')
-    const status=await (await pc({op:'status'})).json()
-    assert.equal(status.scanUsage.requests,20)
-    assert.equal(status.scanUsage.unchanged,i*20)
+    let status
+    for(let n=0;n<40;n++){
+      status=await (await pc({op:'status'})).json()
+      if(status.checks?.[0]?.at===at)break
+      await new Promise(resolve=>setTimeout(resolve,300))
+    }
+    assert.equal(status.checks[0].at,at)
+    assert.equal(status.checks[0].result,'ok')
+    assert.equal(status.scanUsage.requests,count)
+    assert.equal(status.scanUsage.unchanged,i*count)
     const s=await (await call('state',null,cookie)).json()
     assert.equal(s.notices.length,0)
-    assert.equal(s.repos.length,20)
+    assert.equal(s.repos.length,count)
+    if(i===1){
+      const windows=await (await pc({op:'desktop'})).json()
+      assert.equal(windows.counts.tracked,count)
+      assert.equal(windows.repos.at(-1).releases.at(-1).archives.length,8)
+      assert.deepEqual(await (await pc({op:'desktop',revision:windows.revision})).json(),{unchanged:true})
+    }
     assert.ok(s.repos.every(r=>r.releases.length===100))
     const p=s.repos[0].releases[0]
     assert.equal(p.archives.length,8)
     assert.equal(p.original,'')
     const note=await (await call('notes',{target:p.id},cookie)).json()
-    assert.ok(note.original.length>5000)
+    assert.ok(note.original.length>(count===20?5000:1000))
     assert.deepEqual(note,await (await pc({op:'desktop-notes',target:p.id})).json())
     assert.equal((await call('notes',{target:p.id})).status,401)
   }

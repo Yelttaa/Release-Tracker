@@ -284,8 +284,9 @@ export function commitBatch(db,now,batch,sql,env){
     if(!run.failures&&usage.active)s.last=now
   }
   s.next=Math.max(nextSlot(now),resume)
-  const failures=s.repos.filter(r=>r.active&&['inaccessible','error','quota'].includes(r.fetchStatus)).length
+  const failures=s.repos.filter(r=>r.active&&['inaccessible','error','quota','full'].includes(r.fetchStatus)).length
   s.monitor=failures?'Sources indisponibles · '+failures:s.repos.some(r=>r.active)?'Active':'Aucun dépôt'
+  if(s.repos.some(r=>r.active&&r.fetchStatus==='full'))s.monitor='Profil plein · dernier catalogue conservé'
   if(run.unauthorized)s.monitor='Accès GitHub non autorisé.'
   delete db.scan735
   if(db.afterScan735){
