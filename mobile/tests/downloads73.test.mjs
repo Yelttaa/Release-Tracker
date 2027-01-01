@@ -75,7 +75,7 @@ test('Un dépôt non classé hérite du nettoyage global, sans autoriser les cas
   const p=t.r.releases[0]
   t.mobile('download',p.asset,p.id)
   assert.equal(t.poll().command.downloads73.cleanupHours,48)
-  for(const policy of [{repoType:'other'},{repoTypeConflict:true},{downloadOnly:true,approved:undefined},
+  for(const policy of [{repoType:'watch'},{repoTypeConflict:true},{downloadOnly:true,approved:undefined},
     {repoType:undefined},{repoType:'invalid'},{approved:false},{browserExtension72:true}]){
     assert.equal(downloadOptions(t.s,{...t.r,...policy}).cleanupHours,0)
   }
@@ -155,6 +155,18 @@ test('Nettoyage à 15 min • choix unique, héritage, exception et transmission
   t.pref(field,null,0.25)
   t.mobile('download',t.r.releases[0].asset,t.r.releases[0].id)
   assert.equal(t.poll().command.downloads73.cleanupHours,0.25)
+})
+test('Les téléchargements temporaires de toutes les catégories héritent du quart d’heure',()=>{
+  for(const next of ['unknown','windows','tools','other']){
+    const t=make()
+    t.pref('cleanupHours',0.25,null,'global')
+    t.mobile('change',{field:'repoType',before:'mod',next})
+    const p=t.r.releases[0]
+    t.mobile('download',p.asset,p.id)
+    assert.equal(t.poll().command.downloads73.cleanupHours,0.25)
+    t.pref('cleanupHours',0)
+    assert.equal(downloadOptions(t.s,t.r).cleanupHours,0)
+  }
 })
 test('Nettoyage à 15 min • aucune dérogation pour une extension protégée',()=>{
   const t=make()
@@ -561,11 +573,11 @@ test('Nettoyage • un dépôt public ajouté sur iPhone conserve son délai apr
   assert.equal(r.approved,true)
   assert.equal(r.downloadOnly,true)
   assert.throws(()=>t.mobile('open',null,'gh-2'))
-  for(const repoType of ['mod','unknown']){
+  for(const repoType of ['mod','unknown','windows','tools','other']){
     const active={...r,repoType}
     assert.equal(downloadOptions(t.s,active).cleanupHours,0.25)
     for(const policy of [{active:false},{approved:false},{approved:1},{approved:undefined},{browserExtension72:true},
-      {repoTypeConflict:true},{repoType:'other'},{repoType:'extension'},{repoType:'tools'}])
+      {repoTypeConflict:true},{repoType:'watch'},{repoType:'extension'},{repoType:'invalid'}])
       assert.equal(downloadOptions(t.s,{...active,...policy}).cleanupHours,0)
   }
   t.pref('cleanupHours',0,null,r.id)

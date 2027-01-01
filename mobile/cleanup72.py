@@ -284,7 +284,9 @@ def control(service,op,jid,receipt_id=None,snapshot=None,requested_at=None):
 def temporary_type(row):
     # « Non classé » est un type explicite du relais. Une fiche absente ou
     # incomplète ne vaut jamais autorisation.
-    return (row and row.get("active") and row.get("repoType") in ("mod","unknown")
+    # La catégorie décrit le dépôt. Le reçu et le chemin prouvent que la
+    # sortie est temporaire, y compris pour un outil ou un logiciel Windows.
+    return (row and row.get("active") and row.get("repoType") in ("mod","unknown","windows","tools","other")
             and not row.get("repoTypeConflict") and not browser_extension(row)
             and row.get("approved") is not False
             and (not row.get("downloadOnly") or row.get("approved") is True))
@@ -333,7 +335,8 @@ def protection(service,folder,group,snapshot):
                 or not pin[0] or not pin[1] or any(j["command"].get("publicId")!=pin[1] for j in group)):
             return "source"
     if any(j.get("pinned72") for j in group):return "pinned"
-    if folder.parent not in (agent.root/"files",agent.root/"files"/"_Archives"):return "location"
+    if any(j.get("location71") for j in group) or folder.parent not in (
+            agent.root/"files",agent.root/"files"/"_Archives"):return "location"
     if not managed(group):return "unverified"
     if any(c.get("target") in ids or c.get("target")==cmd["release"] for c in snapshot.get("commands",[])):return "pending"
     return None

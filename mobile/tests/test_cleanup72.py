@@ -683,9 +683,20 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(self.run_sweep(),0)
         self.trash.assert_not_called()
 
-    def test_permanent_and_non_mod_destinations(self):
+    def test_global_retention_on_every_downloadable_type(self):
+        self.snap["prefs"]["downloads73"]["cleanupHours"]=0.25
+        j,folder=self.create(age=900000)
+        for kind in ("mod","unknown","other","windows","tools"):
+            self.row["repoType"]=kind
+            self.assertEqual(clean.plan(self.s,folder,[j],self.snap),("scheduled",self.now))
+            j["location71"]="permanent"
+            self.assertEqual(clean.plan(self.s,folder,[j],self.snap)[0],"location")
+            j.pop("location71")
+        self.assertTrue(self.run_sweep())
+
+    def test_permanent_and_protected_destinations(self):
         j,folder=self.create()
-        for kind in ("extension","other","windows","tools","watch","invalid",None):
+        for kind in ("extension","watch","invalid",None):
             self.row["repoType"]=kind
             self.assertFalse(self.run_sweep())
         self.row["repoType"]="mod"

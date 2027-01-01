@@ -61,7 +61,7 @@ export const defaults={
   autoDownload:false,allowBeta:false,openFolder:true,deleteZip:true,keepOld:true,cleanupHours:0
 }
 
-export const cleanupAllowed=r=>!r||(['unknown','mod'].includes(r.repoType)&&
+export const cleanupAllowed=r=>!r||(['unknown','mod','windows','tools','other'].includes(r.repoType)&&
   !r.browserExtension72&&!r.repoTypeConflict&&r.approved!==false&&
   (!r.downloadOnly||r.downloadOnly===true&&r.approved===true&&r.active===true))
 
