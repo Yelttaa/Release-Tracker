@@ -100,6 +100,27 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(job.get("cleanNow736"))
         self.trash.assert_not_called()
 
+    def test_early_clean_reason_survives_next_poll_before_due(self):
+        for status in ("personal","modified"):
+            with self.subTest(status=status):
+                job,base=self.received()
+                self.now-=600000
+                target=base/("prefs.ini" if status=="personal" else "test.dll")
+                target.write_bytes(b"xyz")
+                clean.control(self.s,"clean",job["id"])
+                clean.synchronize(self.s,self.snap)
+                self.assertEqual(job["cleanupAt"],0)
+                self.assertFalse(self.run_sweep())
+                clean.synchronize(self.s,self.snap)
+                self.assertEqual(job["cleanupStatus"],status)
+                self.assertEqual(job["cleanupAt"],self.now+600000)
+                self.assertFalse(job.get("cleanNow736"))
+                self.assertTrue(target.is_file())
+                self.trash.assert_not_called()
+                self.agent.jobs.clear()
+                base.rename(self.home/status)
+                self.now+=600000
+
     def test_extension_protected_even_after_manifest_disappears(self):
         job,base=self.received()
         (base/"manifest.json").write_bytes(b"{}")

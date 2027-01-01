@@ -368,9 +368,11 @@ def plan(service,folder,group,snapshot):
     if all(j.get("cleanNow736") for j in group):
         status=group[0].get("cleanupStatus")
         return (status if status in ("locked","failed","unavailable") else "pending"),0
-    if group[0].get("cleanupAt")==at:
-        status=group[0].get("cleanupStatus")
-        if status in ("locked","personal","modified","extension","failed","unavailable","unverified"):return status,at
+    status=group[0].get("cleanupStatus")
+    # Une vérification anticipée peut avoir temporairement ramené cleanupAt
+    # à zéro. Recalculer le délai ne vérifie pas le contenu du dossier.
+    if status in ("personal","modified","extension","unverified"):return status,at
+    if group[0].get("cleanupAt")==at and status in ("locked","failed","unavailable"):return status,at
     return default,at
 
 
