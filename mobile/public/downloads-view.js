@@ -60,6 +60,6 @@ export function downloadSheet(s,key){
       hint('Release Tracker déclare la version installée après vérification d’un fichier direct ou extraction complète. Une archive seule reste indiquée comme téléchargée. Aucun fichier n’est copié dans le jeu.'))+
     group('Dossiers temporaires',cleanupAllowed(r)?
       panel(setting('cleanupHours','Envoyer à la Corbeille'))+
-        hint('À 15 min, les dossiers temporaires vont à la Corbeille, même vides. Les fichiers ajoutés ou modifiés peuvent être inclus selon le réglage du PC. Les dossiers ouverts attendent leur fermeture. Les extensions et destinations personnalisées restent exclues.'):
+        hint('Le délai commence dès la fin du transfert et de l’extraction éventuelle. Seuls les dossiers temporaires vont à la Corbeille, même vidés en partie. Les fichiers ajoutés ou modifiés, les extensions et les destinations personnalisées restent protégés.'):
       hint('Ce dépôt est exclu du nettoyage automatique.'))]
 }

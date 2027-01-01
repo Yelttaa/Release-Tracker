@@ -169,7 +169,9 @@ test('Worker SQLite local • retrait des ordres et synchronisation de la décla
   const {command:c}=await poll()
   assert.equal(c.file,'module.asi')
   assert.equal(c.downloads73.cleanupHours,48)
-  const report={id:c.id,state:'done',bytes:c.total,speed:0,verified:true,extracted:false,removed:false,count:0,seq:1}
+  const completedAt=Date.now()
+  const report={id:c.id,state:'done',bytes:c.total,speed:0,verified:true,extracted:false,removed:false,count:0,seq:1,
+    completedAt,cleanupStatus:'scheduled',cleanupManaged:true,cleanupAt:completedAt+48*3600000}
   for(let i=0;i<2;++i)assert.equal((await poll({ack:c.id,accepted:true})).ackDownload73,c.id)
   assert.equal((await state()).jobs.length,1)
   assert.equal((await state()).repos[0].local,null)
@@ -179,6 +181,26 @@ test('Worker SQLite local • retrait des ordres et synchronisation de la décla
   assert.equal(s.notices.filter(n=>n.type==='zip').length,1)
   assert.equal(s.repos[0].local,'v2')
   assert.equal(s.repos[0].downloaded,'v2')
+  assert.equal(s.jobs[0].cleanupAt,report.cleanupAt)
+  assert.equal((await call('action',sign({kind:'retention',target:c.id,value:'clean'}))).status,401)
+  const beforeRequest=Date.now()
+  assert.equal((await call('action',{...sign({kind:'retention',target:c.id,value:'clean'}),
+    at:beforeRequest+60000},cookie)).status,400)
+  assert.equal((await call('action',{...sign({kind:'retention',target:c.id,value:'clean'}),
+    stamp:beforeRequest-60000},cookie)).status,200)
+  assert.equal((await poll()).retention72,undefined)
+  const [clean]=(await poll({cleanup736:true})).retention72
+  assert.ok(Number.isSafeInteger(clean.at)&&clean.at>=beforeRequest&&clean.at<=Date.now())
+  assert.deepEqual(clean,{id:clean.id,target:c.id,value:'clean',release:'gh-7',completion:completedAt,at:clean.at})
+  const ack={cleanup736:true,retentionAck:[clean.id],reports:[{...report,seq:2,cleanupAt:0,
+    cleanupStatus:'recycled',cleanupManaged:false,recycled:true}]}
+  for(let i=0;i<2;++i)assert.equal((await poll(ack)).retention72,undefined)
+  const after=await state()
+  assert.equal(after.jobs[0].cleanupStatus,'recycled')
+  assert.equal(after.repos[0].local,'v2')
+  assert.equal(after.repos[0].downloaded,'v2')
+  assert.deepEqual(after.notices,s.notices)
+  assert.equal((await mobile('retention','clean',c.id)).status,409)
   assert.equal((await mobile('change',{field:'repoType',before:'mod',next:'extension'})).status,200)
   assert.equal((await mobile('change',{field:'local',before:'v2',next:'v1'})).status,200)
   const desktop=await (await pc({op:'desktop'})).json()

@@ -201,23 +201,84 @@ class Suivi73(unittest.TestCase):
             self.assertFalse(self.service.settings["cleanup48"])
         self.send.assert_not_called()
 
-    def test_modified_cleanup_is_local_opt_in_and_reverts_on_failure(self):
+    def test_legacy_opt_in_never_offers_to_discard_personal_files(self):
         with patch.object(self.service,"preview",False),patch("controls71.controls"), \
-                patch.object(self.service,"settings",{},create=True), \
+                patch.object(self.service,"settings",{"cleanupModified15":True},create=True), \
                 patch.object(self.service,"remember",create=True) as remember:
             self.win.settings(1)
             self.settle()
-            field=next(x for x in self.win.holder.findChildren(self.ui.Switch)
-                       if x.accessibleName().startswith("À 15 min"))
-            self.assertFalse(field.isChecked())
-            field.click()
-            self.assertEqual(self.service.settings,{"cleanupModified15":True})
-            remember.assert_called_once_with()
-            remember.side_effect=OSError()
-            field.click()
-            self.assertTrue(field.isChecked())
-            self.assertIs(self.service.settings["cleanupModified15"],True)
+            self.assertFalse(any("modifiés" in x.accessibleName() for x in self.win.holder.findChildren(self.ui.Switch)))
+            remember.assert_not_called()
             self.send.assert_not_called()
+
+    def history(self,**status):
+        job=dict(id="file",at=12,state="done",release="r2",fileOnly=True,verified=True)
+        job.update(status)
+        self.win.received(dict(self.data,last=10,jobs=[job]))
+        self.win.tab(1)
+        self.settle()
+        return job
+
+    def test_cleanup_clock_and_controls_survive_refresh_and_resize(self):
+        now=1_800_000_000_000
+        job=self.history(cleanupManaged=True,cleanupAt=now+872000,cleanupStatus="scheduled")
+        from PySide6.QtWidgets import QPushButton
+        label,actions,clean=self.win.cleanup_rows["file"]
+        pin=next(b for b in actions.findChildren(QPushButton) if b.text()=="Toujours conserver")
+        self.assertFalse(clean.isEnabled())
+        self.assertEqual((clean.text(),pin.text()),("Nettoyer maintenant","Toujours conserver"))
+        with patch.object(self.service,"preview",False),patch.object(self.win,"refresh"), \
+                patch.object(self.service,"retention",create=True) as request, \
+                patch.object(self.win,"submit",side_effect=lambda key,work,done:done(work())):
+            for width in (1240,640,880,1240):
+                self.win.resize(width,560)
+                self.win.update_cleanup_rows(now)
+                self.settle()
+                self.assertEqual(label.text(),"Nettoyage dans 14 min 32 s")
+                self.assertLessEqual(label.geometry().right(),label.parentWidget().width())
+                self.assertFalse(label.geometry().intersects(actions.geometry()))
+                self.assertEqual(self.win.job_area.horizontalScrollBar().maximum(),0)
+                self.assertTrue(clean.isVisible() and pin.isVisible())
+            self.win.update_cleanup_rows(now+1000)
+            self.assertEqual(label.text(),"Nettoyage dans 14 min 31 s")
+            clean.click()
+            request.assert_called_once_with("clean","file")
+            request.reset_mock()
+            pin.click()
+            request.assert_called_once_with("pin","file")
+            self.send.assert_not_called()
+            self.assertNotIn("recycled",job)
+
+    def test_local_cleanup_state_wins_and_unverified_jobs_have_no_actions(self):
+        job=self.history(cleanupAt=1,cleanupStatus="scheduled")
+        label,actions,clean=self.win.cleanup_rows["file"]
+        self.assertFalse(actions.isVisible())
+        self.assertEqual(label.text(),"Nettoyage en attente du PC")
+        local=dict(job,cleanupManaged=True,cleanupAt=0)
+        with patch.object(self.service,"agent",SimpleNamespace(jobs={"file":local}),create=True):
+            for state,caption in (("locked","fermeture du fichier"),("unavailable","indisponible"),
+                                   ("personal","fichier ajouté"),("modified","fichier modifié"),
+                                   ("pinned","toujours conserver"),("failed","Échec du nettoyage"),
+                                   ("extension","extension de navigateur"),("manual","pour ce dossier"),
+                                   ("recycled","Dossier mis à la Corbeille")):
+                local["cleanupStatus"]=state
+                self.win.draw_jobs()
+                self.settle()
+                self.assertIn(caption,label.text())
+                self.assertEqual(clean.isVisible(),state in ("locked","failed","unavailable","manual"))
+                self.assertEqual(actions.isVisible(),state not in ("pinned","recycled"))
+            local["cleanupStatus"]="manual"
+            self.win.data["retention72"]=[{"target":"file","value":"keep"}]
+            self.win.draw_jobs()
+            self.assertFalse(actions.isVisible())
+            self.assertIn("en cours de vérification",label.text())
+
+    def test_cleanup_intent_requires_trusted_source(self):
+        for approved in (True,None,False):
+            r=dict(self.repo,downloadOnly=True,approved=approved)
+            self.win.download_preferences(r)
+            self.assertEqual(self.fields()["Nettoyage des dossiers temporaires"].isEnabled(),approved is True)
+            self.click("Annuler")
 
     def test_recycled_download_cannot_open_but_can_download_again(self):
         release=self.repo["releases"][1]

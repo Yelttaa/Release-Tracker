@@ -256,6 +256,14 @@ dialog .status:before{inset:0}
 .job .split+.split,.job progress+.split span{color:var(--sub);font-size:12px;font-weight:400}
 .proof{color:var(--a);font-size:13px;margin:11px 0 6px}
 .job button.row{padding-bottom:0;font-size:14px}
+.retention{border-top:1px solid var(--line);margin-top:12px;padding-top:12px;font-size:14px;overflow-wrap:anywhere}
+.cleanup-state{display:flex;align-items:center;gap:8px;line-height:1.4;font-variant-numeric:tabular-nums}
+.cleanup-state>svg{color:var(--a);flex:none}
+.retention-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:7px;margin-top:12px}
+.retention-action{border-radius:12px;min-height:44px;background:var(--line);color:var(--white);font-size:13px;font-weight:550;line-height:1.35;padding:8px 4px;gap:5px;min-width:0}
+.retention-action svg{flex:none}
+.retention-action[data-action=cleanFolder]{color:#ffb4b1;background:#ff999a17}
+.retention-action[data-action=delayFolder]{grid-column:1/-1;color:var(--sub);background:none}
 #toast{bottom:calc(var(--dock) + 2px)}
 @media(max-width:365px){.sheet-head .avatar{width:44px;height:44px}.split{font-size:12px}.job progress+.split span{font-size:11px}.row .sub{font-size:12px}}
 

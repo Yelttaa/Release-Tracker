@@ -220,7 +220,7 @@ function readOnly(){
     const name=control.dataset.action
     if(['star','follow','followBeta','sourceZip','installed','markDownloaded','read','pref','sourceMute','sourceAlert'].includes(name)&&
       (state.demo||state.prefs.cache)&&control.dataset.id!=='cache'){control.disabled=false;continue}
-    if(!name||['installed','markDownloaded','followBeta','sourceZip','keepFolder','delayFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','withdrawAll','publish','test','confirm'].includes(name)){
+    if(!name||['installed','markDownloaded','followBeta','sourceZip','keepFolder','delayFolder','cleanFolder','sourceMute','sourceAlert','again','subscribe','unsubscribe','retry','folder','toggleRead','dismiss','undo','add','pc','pair','open','check','star','read','readAll','ignore','remind','download','pref','color','revoke','logout','pause','resume','cancel','follow','withdraw','withdrawAll','publish','test','confirm'].includes(name)){
       control.disabled=offline
     }
   }
@@ -762,7 +762,8 @@ document.addEventListener('click',async ev=>{
     if(state&&popup==='detail'&&item===id){render();void loadNotes(id)}
     return
   }
-  if(k==='delayFolder'||k==='keepFolder')return act('retention',id,k==='keepFolder'?'keep':'delay')
+  if(k==='cleanFolder'||k==='delayFolder'||k==='keepFolder')
+    return act('retention',id,k==='cleanFolder'?'clean':k==='keepFolder'?'keep':'delay')
   if(k==='roles')return show('roles',id)
   if(k==='clearRoles'){
     const release=b.closest('form').dataset.release

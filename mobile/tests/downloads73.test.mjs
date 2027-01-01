@@ -4,6 +4,7 @@ import {randomUUID,randomBytes} from 'node:crypto'
 import {hash,initial,mergeFeed,route} from '../connected.mjs'
 import {downloadOptions} from '../public/downloads73.js'
 import {downloadSheet} from '../public/downloads-view.js'
+import {cleanupLabel,sheet,transfers} from '../public/pages.js'
 import {inferType} from '../downloads73.mjs'
 
 const now=Date.now()-40000
@@ -22,7 +23,8 @@ function make(){
   const pref=(field,next,before=null,dest)=>mobile('download-pref',{field,next,before},dest)
   const poll=(opts={})=>pc('poll',{downloads73:true,...opts})
   const merge=rows=>mergeFeed(s,r,rows,time)
-  return {r,s,db,pc,call,source,merge,mobile,pref,poll,advance(ms){time+=ms}}
+  const renew=()=>{session=call('start').cookie;call('state')}
+  return {r,s,db,pc,call,source,merge,mobile,pref,poll,renew,advance(ms){time+=ms}}
 }
 test('Le PC reçoit le changement de délai au prochain relevé',()=>{
   const t=make()
@@ -73,7 +75,7 @@ test('Un dépôt non classé hérite du nettoyage global, sans autoriser les cas
   const p=t.r.releases[0]
   t.mobile('download',p.asset,p.id)
   assert.equal(t.poll().command.downloads73.cleanupHours,48)
-  for(const policy of [{repoType:'other'},{repoTypeConflict:true},{downloadOnly:true},
+  for(const policy of [{repoType:'other'},{repoTypeConflict:true},{downloadOnly:true,approved:undefined},
     {repoType:undefined},{repoType:'invalid'},{approved:false},{browserExtension72:true}]){
     assert.equal(downloadOptions(t.s,{...t.r,...policy}).cleanupHours,0)
   }
@@ -229,6 +231,33 @@ test('Dossier • confirmation PC, report unique et conservation sans réémettr
   assert.throws(()=>request('delay'))
   assert.equal(j.cleanupAt,0)
   assert.equal(JSON.stringify([t.s.activity,t.s.notices,t.r.downloadedAt,t.r.downloaded,j.at]),before)
+})
+test('Toujours conserver • permanence hors ligne, accusé unique et révocation prioritaire',()=>{
+  const day=86400000
+  for(const reason of ['ack','expired','logout','delay','clean']){
+    const t=make()
+    ready(t)
+    const j=t.s.jobs[0]
+    t.poll({reports:[{id:j.id,seq:2,state:'done',verified:true,bytes:j.total,cleanupAt:now+900000,
+      cleanupStatus:'scheduled',cleanupManaged:true,completedAt:now+1000}]})
+    const value=['delay','clean'].includes(reason)?reason:'keep'
+    t.mobile('retention',value,j.id)
+    const {id}=t.s.retention72[0]
+    if(reason==='expired')t.advance(28*day)
+    else if(reason==='ack'){
+      // L’iPhone renouvelle l’association pendant l’arrêt du PC.
+      for(let i=0;i<6;i++){t.advance(15*day);t.renew()}
+      const expected=[{id,target:j.id,value:'keep'}]
+      assert.deepEqual(t.poll().retention72,expected)
+      assert.deepEqual(t.poll().retention72,expected)
+      t.poll({retentionAck:[id]})
+    }else{
+      t.advance(8*day)
+      if(reason==='logout')t.mobile('logout',null,'')
+    }
+    assert.equal(t.poll({cleanup736:true}).retention72,undefined,reason)
+    assert.deepEqual(t.s.retention72,[],reason)
+  }
 })
 test('Corbeille • rapport authentifié, sans seconde alerte ni modification des historiques',()=>{
   const t=make()
@@ -519,6 +548,151 @@ test('Source ajoutée par un appareil autorisé • téléchargement seul, puis 
   t.mobile('logout',null,'')
   assert.equal(t.poll({sources}).command,null)
   assert.equal(r.approved,false)
+})
+
+test('Nettoyage • un dépôt public ajouté sur iPhone conserve son délai après autorisation stricte',()=>{
+  const t=make()
+  t.pref('cleanupHours',0.25,null,'global')
+  t.mobile('add','https://github.com/demo/orbite','')
+  const r=t.s.repos[0]
+  assert.equal(downloadOptions(t.s,r).cleanupHours,0)
+  const sources=[t.source,{repo:'demo/orbite',downloadOnly:true,bootstrap:[release(2)]}]
+  t.poll({sources,trust71:true})
+  assert.equal(r.approved,true)
+  assert.equal(r.downloadOnly,true)
+  assert.throws(()=>t.mobile('open',null,'gh-2'))
+  for(const repoType of ['mod','unknown']){
+    const active={...r,repoType}
+    assert.equal(downloadOptions(t.s,active).cleanupHours,0.25)
+    for(const policy of [{active:false},{approved:false},{approved:1},{approved:undefined},{browserExtension72:true},
+      {repoTypeConflict:true},{repoType:'other'},{repoType:'extension'},{repoType:'tools'}])
+      assert.equal(downloadOptions(t.s,{...active,...policy}).cleanupHours,0)
+  }
+  t.pref('cleanupHours',0,null,r.id)
+  assert.equal(downloadOptions(t.s,r).cleanupHours,0)
+  t.pref('cleanupHours',null,0,r.id)
+  t.mobile('download',102,'gh-2')
+  const {command}=t.poll()
+  assert.equal(command.downloads73.cleanupHours,0.25)
+  t.poll({ack:command.id,accepted:true,reports:[{id:command.id,state:'done',seq:1,
+    bytes:256,speed:0,verified:true,extracted:false,removed:false,count:0,completedAt:now+8000,
+    cleanupStatus:'scheduled',cleanupManaged:true,cleanupAt:now+908000}]})
+  assert.equal(r.local,'v2')
+  assert.equal(r.downloaded,'v2')
+  assert.equal(r.downloadedAt,now+8000)
+  assert.equal(t.s.jobs[0].cleanupAt,now+908000)
+  assert.equal(t.s.jobs[0].completedAt,now+8000)
+  t.mobile('retention','clean',command.id)
+  const poll=opts=>t.poll({trust71:true,cleanup736:true,...opts})
+  assert.equal(poll({sources:[t.source],reports:[],discovery73:true}).retention72,undefined)
+  assert.equal(poll({pendingTrust73:['demo/orbite']}).retention72,undefined)
+  const [clean]=poll({sources}).retention72
+  assert.deepEqual(clean,{id:clean.id,target:command.id,value:'clean',release:'gh-2',completion:now+8000,at:now+10000})
+  t.mobile('logout',null,'')
+  assert.equal(poll({sources}).retention72,undefined)
+  assert.equal(r.approved,false)
+  assert.equal(downloadOptions(t.s,r).cleanupHours,0)
+})
+
+test('Nettoyer maintenant • reçu confirmé, client compatible et cible unique',()=>{
+  const t=make()
+  ready(t)
+  const j=t.s.jobs[0]
+  const request=()=>t.mobile('retention','clean',j.id)
+  const state=()=>JSON.stringify([t.r.local,t.r.downloadedAt,t.s.activity,t.s.notices,j.at])
+  const before=state()
+  const status={id:j.id,seq:2,state:'done',bytes:j.total,verified:true,cleanupAt:now+900000}
+  const poll=(opts={})=>t.poll({cleanup736:true,...opts})
+  t.poll({reports:[status]})
+  assert.throws(request)
+  assert.throws(()=>poll({reports:[{...status,seq:3,cleanupStatus:'chemin privé'}]}))
+  assert.throws(()=>poll({reports:[{...status,seq:3,cleanupManaged:'oui'}]}))
+  assert.throws(()=>poll({reports:[{...status,seq:3,cleanupStatus:'recycled'}]}))
+  assert.throws(()=>poll({reports:[{...status,seq:3,cleanupStatus:'scheduled',cleanupAt:0}]}))
+  poll({reports:[{...status,seq:3,cleanupStatus:'scheduled',cleanupManaged:true,completedAt:now+7000}]})
+  request()
+  request()
+  assert.equal(t.s.retention72.length,1)
+  assert.equal(t.poll().retention72,undefined)
+  const posted=poll().retention72
+  assert.equal(posted.length,1)
+  assert.equal(posted[0].target,j.id)
+  assert.equal(posted[0].completion,now+7000)
+  assert.equal(posted[0].release,j.release)
+  assert.equal(posted[0].at,now+10000)
+  t.poll({retentionAck:[posted[0].id]})
+  assert.deepEqual(poll().retention72,posted)
+  for(const view of [t.call('state',{}),t.pc('desktop')]){
+    assert.deepEqual(view.retention72,[{target:j.id,value:'clean'}])
+    assert.equal(view.jobs[0].cleanupStatus,'scheduled')
+    assert.equal(view.jobs[0].cleanupManaged,true)
+  }
+  poll({reports:[{...status,seq:4,cleanupStatus:'locked',cleanupManaged:true}],retentionAck:[posted[0].id]})
+  assert.equal(poll().retention72,undefined)
+  request()
+  const record=structuredClone(t.s.retention72[0])
+  poll({reports:[{...status,seq:5,recycled:true}]})
+  assert.throws(request)
+  assert.equal(t.call('state',{}).jobs[0].cleanupStatus,'recycled')
+  assert.equal(t.pc('desktop').jobs[0].cleanupManaged,false)
+  assert.equal(state(),before)
+  t.s.retention72=[record]
+  assert.equal(poll().retention72,undefined)
+})
+
+test('Nettoyage • abandon de la demande si le transfert ou l’autorisation a changé',()=>{
+  for(const change of [j=>j.at++,j=>j.release='autre',j=>j.cleanupManaged=false,j=>j.cleanupStatus='personal',
+    (_,t)=>t.r.repoTypeConflict=true,(_,t)=>t.r.browserExtension72=true,(_,t)=>t.r.approved=false,
+    (_,t)=>t.r.active=false,(_,t)=>t.advance(8*86400000),(_,t)=>t.mobile('logout',null,'')]){
+    const t=make()
+    ready(t)
+    const j=t.s.jobs[0]
+    Object.assign(j,{cleanupAt:0,cleanupStatus:'manual',cleanupManaged:true})
+    t.mobile('retention','clean',j.id)
+    change(j,t)
+    assert.equal(t.poll({cleanup736:true}).retention72,undefined)
+  }
+})
+
+test('Historique mobile • états du PC, secondes, protections et commandes',()=>{
+  assert.equal(cleanupLabel(now+872000,now),'Nettoyage dans 14 min 32 s')
+  assert.equal(cleanupLabel(now+1,now),'Nettoyage dans 0 min 01 s')
+  assert.equal(cleanupLabel(now,now),'Nettoyage en attente du PC')
+  assert.equal(cleanupLabel(now+3600000,now),'Nettoyage dans 1 h 0 min 00 s')
+  const t=make()
+  ready(t)
+  const j=t.s.jobs[0]
+  const view=()=>transfers(t.s,false)
+  const clean=()=>t.mobile('retention','clean',j.id)
+  const due=Date.now()+900000
+  for(const [status,label] of Object.entries({
+    locked:'en attente de fermeture du fichier',pending:'en cours de vérification',unavailable:'Corbeille Windows indisponible',
+    failed:'déplacement à la Corbeille impossible',personal:'fichier ajouté',modified:'fichier modifié',location:'emplacement non temporaire',
+    associated:'dossier associé',extension:'extension de navigateur',unverified:'non vérifié',pinned:'toujours conserver',
+    source:'non admissible',uncertain:'interrompue',missing:'introuvable',disabled:'désactivé sur le PC',manual:'désactivé pour ce dossier'
+  })){
+    Object.assign(j,{cleanupStatus:status,cleanupManaged:true,cleanupAt:0})
+    const visible=['manual','locked','failed','unavailable'].includes(status)
+    assert.equal(view().includes('Nettoyer maintenant'),visible)
+    assert.ok(view().includes(label),status)
+    assert.ok(sheet(t.s,'jobInfo',j.id,false)[1].includes(label),status)
+    if(!visible)assert.throws(clean)
+  }
+  Object.assign(j,{cleanupStatus:'scheduled',cleanupManaged:true,cleanupAt:due})
+  assert.match(view(),/Nettoyage dans/)
+  assert.match(view(),/Toujours conserver/)
+  assert.match(view(),/Nettoyer maintenant/)
+  j.cleanupManaged=false
+  assert.doesNotMatch(view(),/Nettoyer maintenant|Toujours conserver/)
+  j.cleanupManaged=true
+  t.r.browserExtension72=true
+  assert.doesNotMatch(view(),/Nettoyer maintenant/)
+  assert.match(view(),/extension de navigateur/)
+  assert.throws(clean)
+  t.r.browserExtension72=false
+  clean()
+  assert.match(view(),/Nettoyage en attente de confirmation sur le PC/)
+  assert.doesNotMatch(view(),/Nettoyer maintenant/)
 })
 
 test('Redémarrage • les demandes iPhone restent en file pendant la revalidation GitHub',()=>{

@@ -1,7 +1,7 @@
 import {appVersion} from './build.js'
 import {translationBlock,translationForm,diagnostics} from './translation-view.js'
 import {downloadSheet,typeField,assetEditor} from './downloads-view.js'
-import {repoTypes,typeOf,selectedAssets,downloadOptions,cleanupAllowed} from './downloads73.js'
+import {repoTypes,typeOf,selectedAssets,downloadOptions,cleanupAllowed,canRequestCleanup} from './downloads73.js'
 import {availableFiles,format,isArchive} from './assets.js'
 import {versions,compare,counts,installation,statistics,preview,MAX_ACTIVE} from './versions.js'
 import {icon,avatar} from './art.js'
@@ -20,7 +20,7 @@ const requested=t=>requestDay(t)+' à '+clock(t)
 const waitingForPC='En attente de connexion du PC'
 export const withdrawable=s=>s.commands.filter(c=>c.kind==='download'&&!c.sent).map(c=>c.id)
 const unavailable=j=>j.state==='error'&&j.issue==='unavailable'
-const jobLabel=j=>unavailable(j)?'Fichier indisponible':j.recycled?'Dossier mis à la corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
+const jobLabel=j=>unavailable(j)?'Fichier indisponible':j.recycled?'Dossier mis à la Corbeille':j.state==='done'&&(j.fileOnly||j.zipOnly)?format(j.file)+' vérifié':states[j.state]
 const fileLabel=a=>'<span class="asset-kind">'+e(format(a.file))+'</span><span class="grow">'+e(a.file)+'</span><span class="asset-size">'+amount(a.size)+'</span>'
 function filePicker(options,r,p,queue){
   if(!options.length)return ''
@@ -101,19 +101,49 @@ export function alerts(s,f,q='',source='',limit=60){
       action('dismiss',v.p.id,'trash','Supprimer','erase')+'</div>'+releaseRow(v,true)+'</div>').join(''))+'</section>').join('')||empty('Aucune alerte ici','bell'))+
     (list.length>limit?btn('moreAlerts','Afficher la suite · '+(list.length-limit)+' restantes','secondary wide space'):'')
 }
-export function cleanupLabel(at){
-  const mins=Math.ceil((at-Date.now())/60000)
-  if(mins<=0)return 'Échéance atteinte · en attente du contrôle du PC'
-  return 'Nettoyage prévu dans '+(mins>=60?Math.floor(mins/60)+' h ':'')+(mins%60)+' min'
+export function cleanupLabel(at,now=Date.now()){
+  const seconds=Math.ceil((at-now)/1000)
+  if(seconds<=0)return 'Nettoyage en attente du PC'
+  const hours=Math.floor(seconds/3600),mins=Math.floor(seconds/60)%60
+  return 'Nettoyage dans '+(hours?hours+' h ':'')+mins+' min '+String(seconds%60).padStart(2,'0')+' s'
+}
+const cleanupLabels={
+  locked:'Nettoyage en attente de fermeture du fichier',
+  pinned:'Dossier protégé · toujours conserver',
+  disabled:'Nettoyage désactivé sur le PC',
+  extension:'Dossier protégé · extension de navigateur',
+  personal:'Dossier protégé · fichier ajouté',
+  modified:'Dossier protégé · fichier modifié',
+  location:'Dossier protégé · emplacement non temporaire',
+  unverified:'Dossier protégé · origine ou contenu non vérifié',
+  associated:'Dossier protégé · dossier associé à une installation',
+  source:'Dossier protégé · dépôt non admissible',
+  pending:'Nettoyage en cours de vérification',
+  manual:'Nettoyage automatique désactivé pour ce dossier',
+  failed:'Échec du nettoyage · déplacement à la Corbeille impossible',
+  unavailable:'Échec du nettoyage · Corbeille Windows indisponible',
+  missing:'Dossier introuvable sur le PC',
+  uncertain:'Dossier protégé · mise à la Corbeille interrompue'
 }
 function retention(s,r,j){
-  if(j.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||!cleanupAllowed(r))return ''
-  if(!j.cleanupAt)return '<p class="sub">Dossier conservé sur le PC</p>'
+  if(j.state!=='done'||!j.verified||j.recycled)return ''
+  const eligible=r.active&&cleanupAllowed(r)
+  const status=eligible?j.cleanupStatus:r.browserExtension72||r.repoType==='extension'?'extension':'source'
   const pending=s.retention72?.find(c=>c.target===j.id)
-  return '<p class="sub" data-cleanup="'+j.cleanupAt+'">'+cleanupLabel(j.cleanupAt)+'</p>'+
-    (pending?'<p class="muted">'+(pending.value==='keep'?'Conservation':'Report')+' en attente de confirmation sur le PC</p>':
-      r.active&&r.approved!==false&&!r.downloadOnly?action('delayFolder',j.id,'clock','Reporter le nettoyage','row')+
-      action('keepFolder',j.id,'folder','Toujours conserver ce dossier','row'):'')
+  const due=(!status||status==='scheduled')&&Number.isSafeInteger(j.cleanupAt)&&j.cleanupAt>0
+  const level=['failed','unavailable'].includes(status)?'error':
+    ['locked','personal','modified','unverified','uncertain','missing'].includes(status)?'warning':'neutral'
+  const label=Object.hasOwn(cleanupLabels,status)?cleanupLabels[status]:
+    j.cleanupAt===0?'Dossier conservé sur le PC':'État du nettoyage en attente du PC'
+  const note=due?icon('clock',18)+'<span data-cleanup="'+j.cleanupAt+'">'+cleanupLabel(j.cleanupAt)+'</span>':feedback(label,level)
+  const control=(value,kind,mark,text)=>eligible&&canRequestCleanup(j,value)?action(kind,j.id,mark,text,'retention-action'):''
+  const actions=control('clean','cleanFolder','trash','Nettoyer maintenant')+
+    control('keep','keepFolder','folder','Toujours conserver')+
+    control('delay','delayFolder','clock','Reporter de 24 h')
+  const requested=pending&&(pending.value==='clean'?'Nettoyage':pending.value==='keep'?'Conservation':'Report')
+  return '<div class="retention"><div class="cleanup-state">'+note+'</div>'+
+    (pending?'<p class="sub">'+requested+' en attente de confirmation sur le PC</p>':
+      actions?'<div class="retention-actions">'+actions+'</div>':'')+'</div>'
 }
 function alternatives(s,r,j){
   if(!r.active||r.approved===false||typeOf(r)==='watch')return []
@@ -226,7 +256,7 @@ function publication(s,key,offline,translationView){
     action('download',p.id,'download',queue?'Mettre en attente sur PC':'Télécharger sur PC','primary')
   return `<div class="row sheet-head">${avatar(r)}<div class="grow"><strong>${e(r.name)}</strong><span class="sub">${when} · Paris</span></div></div>
     <div class="release-meta"><div class="transition">${prior?e(prior.tag)+' → ':''}<b>${e(p.tag)}</b></div><span class="version ${preview(p)?'beta':''}">${preview(p)?'Préversion':'Stable'}</span></div>
-    ${options.length===1&&archive?.recycled?'<p class="muted space">Dossier mis à la corbeille sur le PC.</p>':
+    ${options.length===1&&archive?.recycled?'<p class="muted space">Dossier mis à la Corbeille sur le PC.</p>':
       r.downloadedRelease===p.id&&!r.downloadRecycled?'<p class="muted space">'+
         (r.extracted&&isArchive(archive?.file||p.file)?'Version téléchargée et extraite sur le PC':'Version téléchargée sur le PC')+'</p>':''}
     ${translationBlock(s,r,p,offline,translationView)}
@@ -267,7 +297,7 @@ export function sheet(s,type,key,offline,translationView){
         field('Intégrité',j.verified?'Vérifiée':'Non confirmée')+
         (j.fileOnly?'':field('Extraction',j.zipOnly?'Archive seule':j.extracted?'Terminée':j.extraction?Math.floor(j.extraction)+' %':'—')+
         field('Suppression de l’archive',j.removed?'Confirmée':'Non confirmée')))+
-        (unavailable(j)?unavailableMessage(s,r,j):r.active?action('detail',p.id,'box','Voir la publication','row'):'')]
+          retention(s,r,j)+(unavailable(j)?unavailableMessage(s,r,j):r.active?action('detail',p.id,'box','Voir la publication','row'):'')]
     }
     case 'connection':return ['Connexion du PC',panel(
       field('Appareil',s.demo?'PC Windows simulé':s.machine)+field('État',pcLabel(s,offline))+

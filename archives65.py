@@ -159,7 +159,7 @@ def manifest(entries):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def fingerprint(root,tick=lambda:None):
+def fingerprint(root,tick=lambda:None,*,entries=None):
     safe_path(root)
     rows=[]
     def failed(err):raise err
@@ -184,6 +184,7 @@ def fingerprint(root,tick=lambda:None):
                     sha.update(block)
             if stamp(path)!=info:raise Unsafe("Fichier modifié pendant le contrôle")
             rows.append((relative,sha.hexdigest()))
+    if entries is not None:entries.extend(rows)
     return manifest(rows)
 
 

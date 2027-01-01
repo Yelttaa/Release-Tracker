@@ -50,6 +50,7 @@ export function initial(now) {
       {text:'Orbite v2.4.0 disponible',at:now-8*60000,icon:'box'},
       {text:'Onde v3.2.0 extrait sur le PC',at:now-55*60000,icon:'download'}],
     prefs:{alerts:true,quiet:false,start:'22:00',end:'07:00',sync:true,color:'menthe'},
-    jobs:[{id:'t0',release:'p2',extracted:true,removed:true,verified:true,state:'done',percent:100,at:now-55*60000,cleanupAt:now+47*3600000}],
+    jobs:[{id:'t0',release:'p2',extracted:true,removed:true,verified:true,state:'done',percent:100,at:now-55*60000,
+      cleanupManaged:true,cleanupStatus:'scheduled',cleanupAt:now+47*3600000}],
     commands:[],reminders:[],checked:0,notices:[]}
 }

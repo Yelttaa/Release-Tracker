@@ -46,7 +46,7 @@ try{
   const inspect=async step=>{
     const issues=await page.evaluate(()=>{
       const box=document.querySelector('dialog[open]')||document.getElementById('phone')
-      return [...box.querySelectorAll('.panel,.preference,select,.handle,button.row,button.primary,.tags71')].filter(el=>{
+      return [...box.querySelectorAll('.panel,.preference,select,.handle,button.row,button.primary,.retention,.retention-action,.tags71')].filter(el=>{
         const rect=el.getBoundingClientRect()
         return rect.left<0||rect.right>innerWidth+1||el.scrollWidth>el.clientWidth+1||
           (el.matches('button,select')&&(rect.height<44||rect.width<44))
@@ -127,11 +127,18 @@ try{
   await tap('close')
   await tap('go','download')
   await inspect('transferts')
+  const timer=page.locator('[data-cleanup]').first()
+  await page.waitForFunction(text=>document.querySelector('[data-cleanup]')?.textContent!==text,await timer.textContent())
+  await page.getByRole('button',{name:'Nettoyer maintenant'}).waitFor()
+  await tap('jobInfo','t0')
+  await inspect('nettoyage')
+  await tap('close')
   const until=(await desktop()).jobs[0].cleanupAt
   await tap('delayFolder','t0')
   await page.locator('[data-cleanup="'+(until+86400000)+'"]').waitFor()
   await tap('keepFolder','t0')
-  await page.getByText('Dossier conservé sur le PC').waitFor()
+  await page.getByText('Dossier protégé · toujours conserver').waitFor()
+  assert.equal(await page.locator('[data-action=cleanFolder]').count(),0)
   assert.equal((await desktop()).jobs[0].cleanupAt,0)
   await pc(false)
   await page.goto(origin+'/?scenario=offline#p/p1')
@@ -150,6 +157,19 @@ try{
   assert.equal(result.downloaded,'v1.8.0')
   assert.equal(result.local,result.downloaded)
   assert.equal(result.localOrigin,'download')
+  const complete=(await desktop()).jobs.find(j=>j.release==='p1')
+  assert.equal(complete.cleanupAt-complete.at,15*60000)
+  await page.setViewportSize({width:320,height:568})
+  const clean=page.locator('[data-action=cleanFolder][data-id="'+complete.id+'"]')
+  await clean.scrollIntoViewIfNeeded()
+  await inspect('nettoyage-compact')
+  await page.setViewportSize({width:402,height:874})
+  await tap('cleanFolder',complete.id)
+  await page.locator('.job').filter({hasText:'Prisme'}).filter({hasText:'Dossier mis à la Corbeille'}).waitFor()
+  const after=await desktop()
+  assert.equal(after.jobs.find(j=>j.id===complete.id).recycled,true)
+  assert.equal(after.repos[1].local,result.local)
+  assert.equal(after.repos[1].downloaded,result.downloaded)
   await tap('go','repo')
   await tap('repoInfo','r1')
   await page.locator('dialog').filter({hasText:'Déclarée après téléchargement'}).waitFor()

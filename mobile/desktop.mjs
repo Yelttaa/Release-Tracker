@@ -16,6 +16,7 @@ export function desktop(s){
     activity:timeline(s),statistics:{7:statistics(s,7),30:statistics(s,30)},monitor:s.monitor,
     recent:s.repos.filter(r=>r.active).flatMap(r=>r.releases.filter(p=>!p.withdrawn).map(p=>({id:r.id,tag:p.tag,at:p.at}))).sort((a,b)=>b.at-a.at).slice(0,3),
     commands:s.commands.map(pendingView),
+    retention72:s.retention72?.map(({target,value})=>({target,value})),
     repos:s.repos.map(r=>({id:r.id,repo:r.owner+'/'+r.slug,name:r.name,star:r.star,active:r.active,approved:r.approved,failed:r.failed,
       repoType:r.repoType||'unknown',repoTypeManual:!!r.repoTypeManual,assetPolicy:r.assetPolicy,translationPrefs:r.translationPrefs,
       repoTypeConflict:r.repoTypeConflict,avatar:r.avatar,fetchStatus:r.fetchStatus,
@@ -28,8 +29,8 @@ export function desktop(s){
         aiState:p.aiState,aiKind:p.aiKind,aiAfter:p.aiAfter,aiPosition:p.aiPosition,
         read:p.read,dismissed:p.dismissed,withdrawn:p.withdrawn,file:p.withdrawn?null:p.file,size:p.size,archives:p.withdrawn?null:p.archives,
         detail:p.detail,aiRevision:p.aiRevision,aiStatus:p.aiStatus,notes:p.withdrawn?'Publication retirée.':(r.translate!==false&&p.notes.length?p.notes.flat().join('\n'):p.original||'').slice(0,900)}))})),
-    jobs:s.jobs.map(({id,release,file,tag,asset,requestedAt,issue,undispatched,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled,cleanupAt})=>
-      ({id,release,file,tag,asset,requestedAt,issue,undispatched,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled,cleanupAt})),
+    jobs:s.jobs.map(({id,release,file,tag,asset,requestedAt,issue,undispatched,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled,cleanupAt,cleanupStatus,cleanupManaged})=>
+      ({id,release,file,tag,asset,requestedAt,issue,undispatched,at,state,percent,verified,zipOnly,fileOnly,extracted,count,speed,bytes,total,extraction,recycled,cleanupAt,cleanupStatus,cleanupManaged})),
     notices:s.notices.filter(n=>!n.deferred&&!n.recipient&&n.type!=='test')
       .map(({id,release,at,type,text})=>({id,release,at,type,text}))}
 }

@@ -838,6 +838,11 @@ class Unified(Suivi,Dashboard,Window):
         source=next((r for r in self.rows if r[0]==name),None)
         if source:row.addWidget(button("Autres versions",lambda:self.detail(source),"repos"))
 
+    def draw_jobs(self):
+        if self.job_signature is None:self.cleanup_rows={}
+        super().draw_jobs()
+        if self.transfer_tab==1:self.update_cleanup_rows(int(time.time()*1000))
+
     def map_jobs(self):
         self.publications=publications={p["id"]:(r,p) for r in self.data["repos"] for p in r["releases"]}
         names={"queued":"En attente","running":"En cours","paused":"En pause","checking":"Vérification",
@@ -971,8 +976,7 @@ class Unified(Suivi,Dashboard,Window):
             h.addWidget(toggle)
             card.col.addWidget(row)
         cleanup_option("Autoriser le nettoyage des téléchargements temporaires","cleanup48",True)
-        cleanup_option("À 15 min, inclure les dossiers modifiés","cleanupModified15",False)
-        card.col.addWidget(text("Avec cette option, tout le dossier temporaire va à la Corbeille, y compris les fichiers ajoutés ou modifiés. Les dossiers ouverts attendent leur fermeture. Les extensions et les destinations personnalisées restent exclues.",13,DIM,wrap=True))
+        card.col.addWidget(text("Seuls les dossiers temporaires vérifiés peuvent rejoindre la Corbeille. Les fichiers ajoutés ou modifiés, les extensions de navigateur et les dossiers personnalisés restent protégés.",13,DIM,wrap=True))
         card.col.addWidget(button("Conservation des téléchargements",self.retention,"time"))
         area.addWidget(card)
         area.addWidget(button("Sauvegardes de Release Tracker",lambda:self.navigate(6),"box"))

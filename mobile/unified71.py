@@ -61,6 +61,7 @@ class Client:
         self.recheck.set()
         self.review_lock=threading.Lock()
         self.cleanup_at=0
+        self.urgent_cleanup=False
         self._retention=None
 
     def retention_service(self):
@@ -165,8 +166,10 @@ def work(agent,stop,wake,client):
     last=None
     def audit():
         try:client.review()
-        except (OSError,ValueError,TypeError,KeyError):
+        except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
             client.recheck.set()
+        finally:
+            if getattr(client,"urgent_cleanup",False):wake.set()
     reviewer=None
     retry_at=0
     next_review=time.monotonic()+1800
@@ -175,8 +178,11 @@ def work(agent,stop,wake,client):
             if client.pending and not client.conflict:
                 with client.lock:client.flush()
             pause=agent.poll()
-            if (getattr(agent,"retention_requests",None)
-                    or time.time()*1000>=getattr(client,"cleanup_at",float("inf"))):client.recheck.set()
+            due=getattr(client,"cleanup_at",float("inf"))
+            # Deux dossiers terminés à quelques secondes d’intervalle ont
+            # chacun leur échéance. La temporisation ne concerne que les réessais.
+            expired=0<due<=time.time()*1000
+            if getattr(agent,"retention_requests",None) or due==0 or expired:client.recheck.set()
             if (getattr(client,"cleanup_blocked",()) and not client.recheck.is_set()
                     and time.monotonic()>=retry_at and (not reviewer or not reviewer.is_alive())):
                 from cleanup72 import retry_ready
@@ -189,8 +195,13 @@ def work(agent,stop,wake,client):
             if time.monotonic()>=next_review:
                 next_review=time.monotonic()+1800
                 client.recheck.set()
-            if (client.recheck.is_set() and time.monotonic()>=retry_at and
+            # La découverte initiale ne suffit pas. Le téléphone a pu demander
+            # de conserver un dossier déjà échu pendant l'arrêt du PC.
+            if (getattr(agent,"retention_ready",True) and
+                    (getattr(client,"urgent_cleanup",False) or expired or
+                     client.recheck.is_set() and time.monotonic()>=retry_at) and
                     (not reviewer or not reviewer.is_alive())):
+                client.urgent_cleanup=False
                 client.recheck.clear()
                 reviewer=threading.Thread(target=audit,daemon=True)
                 reviewer.start()

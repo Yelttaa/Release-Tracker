@@ -4,7 +4,7 @@ import {downloaded,desktop,seed} from './desktop.mjs'
 import {preview,MAX_ACTIVE,MAX_TOTAL,limitMessage,invalidAddress} from './public/versions.js'
 import {checkCapacity} from './domain.mjs'
 import {migrateDownloads,downloadAction,reconcile,scheduleDownload,refreshProject,retention,retentionPoll} from './downloads73.mjs'
-import {downloadOptions} from './public/downloads73.js'
+import {downloadOptions,cleanupStates} from './public/downloads73.js'
 // Code commun au Worker et au serveur HTTP de recette. Aucun état de démonstration.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto'
 import {act,activity,alert,can,find,id,need,Problem,tick,pendingView,requestedFile,unavailable,unavailableMessage} from './domain.mjs'
@@ -355,6 +355,8 @@ function recycle(s,x,j){
   if(j){
     j.recycled=true
     delete j.cleanupAt
+    j.cleanupStatus='recycled'
+    j.cleanupManaged=false
     if(s.retention72?.length)s.retention72=s.retention72.filter(c=>c.target!==j.id)
     j.seq=x.seq
     s.commands=s.commands.filter(c=>c.kind!=='folder'||c.target!==j.id)
@@ -364,6 +366,20 @@ function recycle(s,x,j){
     (j&&s.repos.find(r=>!r.downloadedJob&&r.downloadedRelease===j.release&&r.downloadedAt===(j.completedAt||j.at)))
   if(!r)return
   r.downloadRecycled=true
+}
+// Seul le rapport authentifié Windows définit le délai et la raison.
+// Ne jamais exposer de message système, nom de fichier ou chemin du PC.
+function cleanupReport(j,x,now){
+  // Une ancienne fiche peut ne pas avoir conservé l’instant exact du reçu.
+  // Ne jamais altérer une date établie, ni rejouer l’entrée d’historique.
+  if(!j.completedAt&&x.cleanupManaged===true&&Number.isSafeInteger(x.completedAt)&&
+      x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
+  if(x.cleanupAt==null)delete j.cleanupAt
+  else j.cleanupAt=x.cleanupAt
+  if(x.cleanupStatus===undefined)delete j.cleanupStatus
+  else j.cleanupStatus=x.cleanupStatus
+  if(x.cleanupManaged===undefined)delete j.cleanupManaged
+  else j.cleanupManaged=x.cleanupManaged
 }
 function report(s,x,now){
   const j=s.jobs.find(j=>j.id===x.id)
@@ -379,14 +395,17 @@ function report(s,x,now){
     need(x.state==='done'&&x.verified===true&&x.bytes===j.total)
     if(j.state==='done'&&j.verified)return recycle(s,x,j)
   }
-  // Le PC seul atteste l’échéance réelle. Le relais ne calcule pas de suppression.
-  if(x.cleanupAt!==undefined){
+  const cleanup=x.cleanupAt!==undefined||x.cleanupStatus!==undefined||x.cleanupManaged!==undefined
+  if(cleanup){
     need(x.state==='done'&&x.verified===true&&x.bytes===j.total&&!j.recycled&&
-      (x.cleanupAt===null||Number.isSafeInteger(x.cleanupAt)&&x.cleanupAt>=0&&x.cleanupAt<=8640000000000000))
+      (x.cleanupAt==null||Number.isSafeInteger(x.cleanupAt)&&x.cleanupAt>=0&&x.cleanupAt<=8640000000000000)&&
+      (x.cleanupManaged===undefined||typeof x.cleanupManaged==='boolean')&&
+      (x.cleanupStatus===undefined||cleanupStates.includes(x.cleanupStatus))&&
+      (x.cleanupStatus!=='recycled'||x.recycled===true)&&
+      (x.cleanupStatus!=='scheduled'||x.cleanupAt>0))
     if(j.state==='done'&&j.verified){
       j.seq=x.seq
-      if(x.cleanupAt===null)delete j.cleanupAt
-      else j.cleanupAt=x.cleanupAt
+      cleanupReport(j,x,now)
       return
     }
   }
@@ -415,7 +434,7 @@ function report(s,x,now){
     alert(s,j.release,'Transfert interrompu',now,'failure')
   }
   if(j.state==='done'){
-    if(x.cleanupAt!=null)j.cleanupAt=x.cleanupAt
+    if(cleanup)cleanupReport(j,x,now)
     // Une coupure après extraction peut différer la réception du rapport.
     if(Number.isSafeInteger(x.completedAt)&&x.completedAt>0&&x.completedAt<=now+300000)j.completedAt=x.completedAt
     downloaded(s,j,true)
@@ -720,7 +739,7 @@ export function route(db,{path,body:b,session,auth},env,now){
         if(source?.r.approved&&source.r.repoType!=='watch'&&!source.p.withdrawn&&source.r.ignore!==job.tag&&
            (!owner||db.devices.some(d=>d.id===owner)))reply.ackDownload73=b.ack
       }
-      const keep=retentionPoll(s,b)
+      const keep=retentionPoll(s,b,db.pendingTrust73)
       if(keep.length)reply.retention72=keep
       // Signaler au PC un changement de délai sans attendre la revue périodique.
       reply.cleanupRevision=hash(JSON.stringify([s.prefs.downloads73?.cleanupHours,

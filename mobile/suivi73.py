@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QMenu
 from art65 import ComboBox,Card,button,text,line,icon,badge,DIM,INK,COLORS
 from desktop65 import scroll,application
 from model65 import status
+from cleanup72 import temporary_type
 import translation72
 
 
@@ -13,6 +14,38 @@ TYPES={"unknown":"Non classé","mod":"Mod","windows":"Logiciel Windows","extensi
        "tools":"Scripts et outils","other":"Autre","watch":"Surveillance uniquement"}
 ROLES={"primary":"Fichier principal","required":"Complément obligatoire","optional":"Facultatif",
        "variant":"Autre variante","ignore":"Ignorer"}
+
+CLEANABLE={"scheduled","locked","failed","unavailable","manual"}
+CLEANUP_LABELS={
+    "locked":"Nettoyage en attente de fermeture du fichier",
+    "recycled":"Dossier mis à la Corbeille",
+    "pinned":"Dossier protégé · toujours conserver",
+    "disabled":"Nettoyage désactivé sur le PC",
+    "extension":"Dossier protégé · extension de navigateur",
+    "personal":"Dossier protégé · fichier ajouté",
+    "modified":"Dossier protégé · fichier modifié",
+    "location":"Dossier protégé · emplacement non temporaire",
+    "unverified":"Dossier protégé · origine ou contenu non vérifié",
+    "associated":"Dossier protégé · dossier associé à une installation",
+    "source":"Dossier protégé · dépôt non admissible",
+    "pending":"Nettoyage en cours de vérification",
+    "manual":"Nettoyage automatique désactivé pour ce dossier",
+    "failed":"Échec du nettoyage · déplacement à la Corbeille impossible",
+    "unavailable":"Échec du nettoyage · Corbeille Windows indisponible",
+    "missing":"Dossier introuvable sur le PC",
+    "uncertain":"Dossier protégé · mise à la Corbeille interrompue",
+}
+
+
+def cleanup_label(status,deadline,now):
+    if status=="scheduled" and type(deadline) is int and deadline>0:
+        seconds=(deadline-now+999)//1000
+        if seconds<=0:return "Nettoyage en attente du PC"
+        minutes,seconds=divmod(seconds,60)
+        hours,minutes=divmod(minutes,60)
+        prefix=f"{hours} h " if hours else ""
+        return f"Nettoyage dans {prefix}{minutes} min {seconds:02d} s"
+    return CLEANUP_LABELS.get(status,"Dossier conservé sur le PC" if deadline==0 else "État du nettoyage en attente du PC")
 
 
 def choices(r):
@@ -225,7 +258,7 @@ class Suivi:
             cleanup.append(("Après "+str(raw["cleanupHours"])+" h",raw["cleanupHours"]))
         clean=add("cleanupHours","Nettoyage des dossiers temporaires",inherit+cleanup,
                   raw.get("cleanupHours",None if r else 0),raw.get("cleanupHours"))
-        helptext=text("À 15 min, Windows envoie les dossiers temporaires à la Corbeille, même vides. Les dossiers modifiés nécessitent une autorisation dans les paramètres Windows. Les extensions et dossiers personnalisés restent exclus.",12,DIM,wrap=True)
+        helptext=text("Le délai commence une fois le téléchargement et l’éventuelle extraction terminés. Les dossiers temporaires vides ou partiellement vidés vont à la Corbeille. Les fichiers ajoutés ou modifiés, extensions et dossiers personnalisés restent protégés.",12,DIM,wrap=True)
         v.addWidget(helptext)
         v.addWidget(text("Le suivi indique la version comme installée après vérification d’un fichier direct ou extraction complète. Une archive seule ne change pas cette version. L’installation reste manuelle.",12,DIM,wrap=True))
         if r:
@@ -241,8 +274,7 @@ class Suivi:
             def state():
                 mode=kind.currentData()
                 for field,_,_ in fields.values():field.setEnabled(mode!="watch")
-                clean.setEnabled(mode in ("mod","unknown") and not (r.get("browserExtension72")
-                    or r.get("repoTypeConflict") or r.get("downloadOnly") or r.get("approved") is False))
+                clean.setEnabled(temporary_type(dict(r,repoType=mode)))
                 common["zipOnly"][0].setEnabled(mode!="watch")
                 if publication:choice.setEnabled(mode!="watch")
                 if row:folder.setEnabled(mode!="watch" and not self.client.preview)
@@ -266,10 +298,67 @@ class Suivi:
         else:box.open()
         return box
 
+    def history_cleanup(self,item,col):
+        # L’identifiant du transfert distingue plusieurs copies du même fichier.
+        jid=item[7] if len(item)>7 else None
+        if not jid:return
+        row,h=line(True)
+        label=text("",13,DIM,wrap=True)
+        h.addWidget(label,1)
+        actions,buttons=line(True,8)
+        clean=button("Nettoyer maintenant",lambda:self.history_retention("clean",jid),"time")
+        clean.setToolTip("Vérifier le dossier et le mettre à la Corbeille s’il est admissible.")
+        pin=button("Toujours conserver",lambda:self.history_retention("pin",jid),"shield")
+        pin.setToolTip("Exclure ce dossier du nettoyage automatique.")
+        buttons.addWidget(clean)
+        buttons.addWidget(pin)
+        h.addWidget(actions)
+        self.stack_if_narrow(h,740)
+        col.addWidget(row)
+        self.cleanup_rows[jid]=(label,actions,clean)
+
+    def history_retention(self,op,jid):
+        if self.client.preview:return self.say("Les fichiers de ce PC restent protégés dans l’aperçu.")
+        def accepted(_):
+            self.say("Nettoyage demandé." if op=="clean" else "Conservation du dossier demandée.")
+            self.refresh()
+        self.submit("retention",lambda:self.client.retention(op,jid),accepted)
+
+    def update_cleanup_rows(self,now):
+        # L’horloge Qt existante actualise le texte sans redessiner les cartes
+        # ni interroger le relais à chaque seconde. Le PC voit son état en premier.
+        local=getattr(getattr(self.client,"agent",None),"jobs",{})
+        requests={q["target"] for q in self.data.get("retention72") or []}
+        for job in self.data.get("jobs",[]):
+            jid=job["id"]
+            if jid not in self.cleanup_rows:continue
+            label,actions,clean=self.cleanup_rows[jid]
+            row=local.get(jid,{})
+            state=row.get("cleanupStatus") or job.get("cleanupStatus")
+            deadline=row.get("cleanupAt",job.get("cleanupAt"))
+            r,_=self.publications[job["release"]]
+            allowed=temporary_type(r)
+            if self.is_recycled(job):state="recycled"
+            elif row.get("pinned72"):state="pinned"
+            elif not allowed:state="extension" if r.get("browserExtension72") or r.get("repoType")=="extension" else "source"
+            elif jid in requests or row.get("recycling72"):state="pending"
+            caption=cleanup_label(state or "scheduled",deadline,now)
+            if label.text()!=caption:label.setText(caption)
+            color=(COLORS["red"] if state in ("failed","unavailable") else
+                   COLORS["orange"] if state in ("locked","personal","modified","unverified","uncertain","missing") else DIM)
+            if label.property("cleanupColor")!=color:
+                label.setProperty("cleanupColor",color)
+                label.setStyleSheet(f"color:{color};font-size:13px;background:transparent")
+            managed=(allowed and row.get("cleanupManaged",job.get("cleanupManaged")) is True
+                     and job.get("verified") is True and (state in CLEANUP_LABELS or state=="scheduled"))
+            actions.setVisible(managed and state not in ("pinned","recycled","uncertain","missing","pending"))
+            clean.setVisible(state in CLEANABLE and (state!="scheduled" or bool(deadline)) and not job.get("zipOnly"))
+            actions.setEnabled(not self.client.preview and "retention" not in self.pending)
+
     def retention(self):
         def display(data):
             box,v=self.dialog("Conservation des téléchargements",680)
-            v.addWidget(text("Les versions et l’historique restent disponibles après le passage à la Corbeille. Un dossier occupé sera vérifié à nouveau après sa fermeture.",13,DIM,wrap=True))
+            v.addWidget(text("Les versions et l’historique restent disponibles après le passage à la Corbeille. Windows réessaie si un fichier est verrouillé.",13,DIM,wrap=True))
             if not data["jobs"]:v.addWidget(text("Aucun téléchargement géré dans ce profil.",14))
             for job in data["jobs"]:
                 card=Card(pad=12)
@@ -278,11 +367,13 @@ class Suivi:
                 if job["recycled"]:
                     detail="Corbeille · "+datetime.fromtimestamp(job["recycled"]/1000).strftime("%d/%m/%Y à %H:%M")
                 elif job["pinned"]:detail="Toujours conserver"
+                elif job.get("cleanupStatus") in CLEANUP_LABELS:detail=CLEANUP_LABELS[job["cleanupStatus"]]
                 elif when:detail="Contrôle prévu le "+datetime.fromtimestamp(when/1000).strftime("%d/%m à %H:%M")
                 else:detail="Aucun nettoyage programmé"
                 row,h=line(True)
                 h.addWidget(text(detail,13,DIM,wrap=True),1)
-                if not job["recycled"]:
+                if (not job["recycled"] and job.get("cleanupManaged",True)
+                        and job.get("cleanupStatus") not in ("pending","uncertain","missing")):
                     def apply(op,jid=job["id"]):
                         box.accept()
                         request(op,jid)

@@ -220,6 +220,7 @@ class Agent:
         self.automatic={}
         self.trust_retry=0
         self.discovered73=False
+        self.retention_ready=False
         self.pending_trust=set()
         self.revision71=None
         self.approved = {validate_repo(r["repo"].lower()):dict(r) for r in approved}
@@ -227,6 +228,9 @@ class Agent:
         self.db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, accepted INT, job TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, star INT, active INT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS public_pins735 (name TEXT PRIMARY KEY, source TEXT, public_id INTEGER)")
+        # Inventaire local séparé du journal envoyé au relais. Un fichier sorti
+        # manuellement ne doit pas rendre les autres impossibles à vérifier.
+        self.db.execute("CREATE TABLE IF NOT EXISTS contents736 (id TEXT PRIMARY KEY, entries TEXT NOT NULL)")
         self.lock = threading.RLock()
         self.workers = {}
         self.bandwidth_lock=threading.Lock()
@@ -245,11 +249,15 @@ class Agent:
                 self.recheck[key]=True
             elif job["state"] not in END:
                 job["started"] = False
+                entries=[]
                 if job.get("fileHash") and self.valid_file(job):
                     self.update(job,state="done",verified=True,extracted=False,removed=False,count=0,
                                 completedAt=int(time.time()*1000))
-                elif job.get("proof") and self.valid_folder(job):
-                    self.update(job,state="done",extracted=True,verified=True,completedAt=int(time.time()*1000))
+                elif job.get("proof") and self.valid_folder(job,entries=entries):
+                    # Interruption après publication du dossier. N'enregistrer
+                    # que l'inventaire conforme à l'empreinte déjà enregistrée.
+                    self.update(job,state="done",extracted=True,verified=True,entries736=entries,
+                                completedAt=int(time.time()*1000))
                 else:
                     self.update(job, state="error", speed=0)
             self.dirty.add(key)
@@ -329,10 +337,10 @@ class Agent:
                 return
         raise ValueError("Aucun nom disponible")
 
-    def valid_folder(self, job):
+    def valid_folder(self, job, *, entries=None):
         try:
             path = self.folder(job)
-            return path.is_dir() and archive.fingerprint(path) == job.get("proof")
+            return path.is_dir() and archive.fingerprint(path,entries=entries) == job.get("proof")
         except (ValueError, OSError):
             return False
 
@@ -371,22 +379,26 @@ class Agent:
         self.opened(job)
 
     def opened(self,job):
-        # Le succès du téléchargement est déjà durable. Un échec de l'Explorateur
-        # laisse la durée courte suspendue. Une réouverture ne la prolonge pas.
+        # La première ouverture sert uniquement au diagnostic. Le délai part
+        # de completedAt, même si l'Explorateur échoue ou n'est jamais demandé.
         with self.lock:
             if job.get("openedAt733")!=0 or not job.get("output72") or job.get("recycled"):return
             self.update(job,openedAt733=max(job["completedAt"],int(time.time()*1000)))
             if getattr(self,"cleanup_refresh",None):self.cleanup_refresh.set()
             if getattr(self,"transfer_wake",None):self.transfer_wake.set()
 
-    def update(self, job, **fields):
+    def update(self, job, *, entries736=None, **fields):
         with self.lock:
             updated=dict(job,**fields)
             if fields.get("state")=="done" and updated.get("tracked73"):
                 from cleanup72 import remember
-                remember(self,updated)
+                remember(self,updated,entries736)
             updated["seq"] += 1
             with self.db:
+                if entries736 is not None and updated.get("output72") and updated.get("managed731"):
+                    require(updated.get("extracted") and archive.manifest(entries736)==updated["proof"])
+                    self.db.execute("INSERT OR REPLACE INTO contents736 VALUES (?,?)",
+                                    (job["id"],json.dumps(entries736,separators=(",",":"))))
                 cursor=self.db.execute("UPDATE operations SET job=? WHERE id=?", (json.dumps(updated), job["id"]))
                 require(cursor.rowcount==1)
             # Ne jamais annoncer une réussite dont l'écriture locale a échoué.
@@ -555,7 +567,7 @@ class Agent:
             tick()
             with self.lock:
                 if j["state"] == "running":
-                    self.update(j, bytes=received, speed=0, state="checking")
+                    self.update(j, bytes=received, speed=0, state="checking",receivedAt736=int(time.time()*1000))
                     break
         require(archive.stamp(path)[:2]==j["identity"])
         if os.name=="nt":
@@ -626,7 +638,8 @@ class Agent:
                     self.update(j,unpacked=seen)
             proof,count=unpack_native(native,path,fmt,folder,tick,native_progress,confirm,
                                       preserve_layout=True)
-        require(archive.fingerprint(folder) == proof)
+        entries=[]
+        require(archive.fingerprint(folder,entries=entries) == proof)
         removed = False
         if (self.delete and not policy.get("keepZip",c.get("keepZip")) and j.get("identity") == original[:2] and archive.stamp(path) == original
                 and self.file_hash(path) == digest and archive.stamp(path) == original):
@@ -636,7 +649,7 @@ class Agent:
             except OSError:
                 pass
         self.update(j, state="done", count=count, extracted=True, removed=removed, archiveHash=digest, extraction=100, started=False,
-                    completedAt=int(time.time()*1000), extractedPath=str(folder))
+                    completedAt=int(time.time()*1000), extractedPath=str(folder),entries736=entries)
         if not policy.get("keepVersions",self.settings.get("keep_versions",True)):
             try:self.archive_previous(j)
             except (OSError,ValueError,sqlite3.Error):pass
@@ -769,16 +782,17 @@ class Agent:
 
     def poll(self):
         full = time.monotonic() >= self.sync_at
-        fields = {"trust71":True,"downloads73":True}
+        fields = {"trust71":True,"downloads73":True,"cleanup736":True}
         if self.pending_trust:fields["pendingTrust73"]=sorted(self.pending_trust)
         if full:
             catalog={**{name:{"star":False,"downloadOnly":True} for name in self.automatic},**self.approved.copy()}
-            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.5 Unified", sources=[
+            fields.update(summaryRevision=2, machine="PC Windows", version="7.3.6 Unified", sources=[
                 dict(item, repo=name, translations=self.translations.get(name, []))
                 for name, item in catalog.items()])
         with self.lock:
             # Le rapport reste publicable même si une future version ajoute des données locales.
-            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed","completedAt","retained","unpacked","recycled","cleanupAt")
+            shared = ("id","seq","state","bytes","speed","count","verified","extracted","extraction","removed",
+                      "completedAt","retained","unpacked","recycled","cleanupAt","cleanupStatus","cleanupManaged")
             if getattr(self,"retention_ack",None):
                 fields["retentionAck"]=list(self.retention_ack)[:40]
             # Laisser au relais les demandes sans créneau libre. Elles restent
@@ -820,6 +834,7 @@ class Agent:
         with self.lock:
             self.retention_ack=getattr(self,"retention_ack",set())-set(fields.get("retentionAck",()))
             self.retention_requests=result.get("retention72",[])
+            self.retention_ready=True
             # Une suspension temporaire de la source ne vaut pas révocation.
             # Continuer la synchronisation des sources pendant cette attente.
             suspended=False
@@ -867,6 +882,7 @@ class Agent:
             self.refresh_profile(result["sources"])
             self.sync_at = time.monotonic() + (5 if self.translations else 120)
             if changed:
+                if getattr(self,"cleanup_refresh",None):self.cleanup_refresh.set()
                 self.sync_at=0
                 return .25
         elif result.get("reconcile")!=self.revision71:

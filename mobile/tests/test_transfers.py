@@ -87,25 +87,30 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(job,before)
         self.assertFalse(self.agent.dirty)
 
-    def test_short_retention_starts_once_after_explorer_accepts(self):
+    def test_short_retention_survives_failed_open_late_open_and_restart(self):
         import cleanup72
         self.agent.can_open=True
         self.cmd.update(requestedAt=10,downloads73={"cleanupHours":0.25})
         with patch("windows.os.startfile",create=True,side_effect=OSError):
             job=self.start()
         self.assertTrue(job["verified"] and job["extracted"])
-        self.assertIsNone(cleanup72.deadline(job,0.25))
+        self.assertEqual(cleanup72.deadline(job,0.25),job["completedAt"]+900000)
         folder=dict(self.cmd,kind="folder",target=job["id"],id=str(uuid.uuid4()))
         after=job["completedAt"]+50000
         with patch("windows.os.startfile",create=True),patch("windows.time.time",return_value=after/1000):
             self.assertTrue(self.agent.accept(folder))
-        self.assertEqual(cleanup72.deadline(job,0.25),after+900000)
+        self.assertEqual(cleanup72.deadline(job,0.25),job["completedAt"]+900000)
         resumed=self.create()
         saved=resumed.jobs[job["id"]]
-        self.assertEqual(cleanup72.deadline(saved,0.25),after+900000)
+        self.assertGreaterEqual(saved["completedAt"],saved["receivedAt736"])
+        self.assertNotIn("entries736",saved)
+        import json
+        entries=json.loads(resumed.db.execute("SELECT entries FROM contents736 WHERE id=?",(saved["id"],)).fetchone()[0])
+        self.assertEqual(windows.archive.manifest(entries),saved["proof"])
+        self.assertEqual(cleanup72.deadline(saved,0.25),job["completedAt"]+900000)
         with patch("windows.time.time",return_value=after/1000+60):
             resumed.opened(saved)
-        self.assertEqual(cleanup72.deadline(saved,0.25),after+900000)
+        self.assertEqual(cleanup72.deadline(saved,0.25),job["completedAt"]+900000)
 
     def test_quarter_hour_automatic_open_after_extraction(self):
         import cleanup72
@@ -114,12 +119,12 @@ class WindowsTests(unittest.TestCase):
         def verify_before_open(path):
             job=self.agent.jobs[self.cmd["id"]]
             self.assertTrue(job["extracted"] and job["verified"])
-            self.assertIsNone(cleanup72.deadline(job,0.25))
+            self.assertEqual(cleanup72.deadline(job,0.25),job["completedAt"]+900000)
         with patch("windows.os.startfile",create=True,side_effect=verify_before_open) as opener:
             job=self.start()
         opener.assert_called_once()
         self.assertGreaterEqual(job["openedAt733"],job["completedAt"])
-        self.assertEqual(cleanup72.deadline(job,0.25),job["openedAt733"]+900000)
+        self.assertEqual(cleanup72.deadline(job,0.25),job["completedAt"]+900000)
 
     def test_archive_failure_still_opens_successful_download(self):
         self.agent.can_open=True

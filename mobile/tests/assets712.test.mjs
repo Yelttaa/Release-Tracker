@@ -106,7 +106,7 @@ test('Corbeille • remontée tardive et nouvelle copie sans réactiver les anci
   const fresh={id:second.id,state:'done',bytes:second.total,speed:0,verified:true,extracted:true,removed:true,count:2,seq:1}
   t.pc('poll',{reports:[fresh,{...old,seq:5}]})
   assert.equal(t.state().repos[0].downloadRecycled,false)
-  assert.match(sheet(t.state(),'detail',release,false)[1],/Dossier mis à la corbeille.*data-action="again" data-id="31"/)
+  assert.match(sheet(t.state(),'detail',release,false)[1],/Dossier mis à la Corbeille.*data-action="again" data-id="31"/)
   assert.throws(()=>t.win('folder',first.id))
   t.win('folder',second.id)
   assert.equal(t.pc('poll').command.target,second.id)

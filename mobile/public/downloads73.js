@@ -62,7 +62,23 @@ export const defaults={
 }
 
 export const cleanupAllowed=r=>!r||(['unknown','mod'].includes(r.repoType)&&
-  !r.browserExtension72&&!r.repoTypeConflict&&!r.downloadOnly&&r.approved!==false)
+  !r.browserExtension72&&!r.repoTypeConflict&&r.approved!==false&&
+  (!r.downloadOnly||r.downloadOnly===true&&r.approved===true&&r.active===true))
+
+// Le PC atteste la sortie temporaire. Une échéance seule, notamment celle
+// d'un ancien client, ne permet jamais d'ordonner une mise à la Corbeille.
+export const cleanupStates=['scheduled','locked','recycled','pinned','disabled','extension',
+  'personal','modified','location','unverified','associated','source','pending','manual',
+  'failed','unavailable','missing','uncertain']
+export function canRequestCleanup(j,value){
+  if(j?.state!=='done'||!j.verified||j.recycled||j.cleanupManaged!==true||
+     !cleanupStates.includes(j.cleanupStatus))return false
+  if(value==='keep')return !['pinned','recycled','missing','pending','uncertain'].includes(j.cleanupStatus)
+  if(value==='clean'&&['manual','locked','failed','unavailable'].includes(j.cleanupStatus))return true
+  return (value==='clean'||value==='delay')&&['scheduled','locked','failed','unavailable'].includes(j.cleanupStatus)&&
+    Number.isSafeInteger(j.cleanupAt)&&j.cleanupAt>0
+}
+
 export function downloadOptions(s,r){
   const value={...defaults,deleteZip:!s.prefs.keepZip,...s.prefs.downloads73,...r?.downloads73}
   if(!cleanupAllowed(r))value.cleanupHours=0

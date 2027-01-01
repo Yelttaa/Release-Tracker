@@ -1639,6 +1639,7 @@ class Window(QMainWindow):
                         result=text(msg,12,color)
                         result.setWordWrap(True)
                         card.col.addWidget(result)
+                        if getattr(self,"unified",False):self.history_cleanup(item,card.col)
                     else:
                         paused=item.get("pause",False) or item["state"]=="En pause"
                         h.addWidget(badge(item["state"],COLORS["orange"] if paused else

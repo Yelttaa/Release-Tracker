@@ -3,6 +3,7 @@ import {randomBytes,createHash} from 'node:crypto'
 import {initial} from './fixtures.mjs'
 import {desktop} from '../desktop.mjs'
 import {migrateDownloads,downloadAction,reconcile,retention} from '../downloads73.mjs'
+import {downloadOptions,cleanupAllowed} from '../public/downloads73.js'
 import {allowedName} from '../public/assets.js'
 import sample from './sample.json' with {type:'json'}
 import {act,activity,alert,find,id,tick,need,Problem} from '../domain.mjs'
@@ -92,9 +93,14 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
       tick(s,now)
       // Le catalogue de démonstration inclut un transfert déjà terminé.
       for(const j of s.jobs){
-        if(!j.verified||!j.extracted||j.state!=='done')continue
+        if(!j.verified||j.state!=='done'||j.recycled)continue
         const r=s.repos.find(r=>r.releases.some(p=>p.id===j.release))
-        if(!r||j.at<=(r.downloadedAt||0))continue
+        if(r&&j.cleanupStatus===undefined&&cleanupAllowed(r)){
+          const hours=downloadOptions(s,r).cleanupHours
+          Object.assign(j,{cleanupManaged:true,cleanupStatus:hours?'scheduled':'manual',
+            cleanupAt:hours?j.at+hours*3600000:0})
+        }
+        if(!j.extracted||!r||j.at<=(r.downloadedAt||0))continue
         Object.assign(r,{downloadedAt:j.at,downloadedRelease:j.release,
           downloaded:r.releases.find(p=>p.id===j.release).tag,extracted:true})
       }
@@ -103,7 +109,15 @@ export function relay(path=':memory:',clock=Date.now,notify=null){
         if(s.pc){
           for(const c of s.retention72){
             const j=s.jobs.find(job=>job.id===c.target)
-            j.cleanupAt=c.value==='keep'?0:Math.max(now,j.cleanupAt)+86400000
+            if(c.value==='clean'){
+              Object.assign(j,{recycled:true,cleanupStatus:'recycled',cleanupManaged:false})
+              delete j.cleanupAt
+              const r=s.repos.find(r=>r.downloadedJob===j.id)
+              if(r)r.downloadRecycled=true
+            }else{
+              j.cleanupAt=c.value==='keep'?0:Math.max(now,j.cleanupAt)+86400000
+              j.cleanupStatus=c.value==='keep'?'pinned':'scheduled'
+            }
           }
           s.retention72=[]
         }

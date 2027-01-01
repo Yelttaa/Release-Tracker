@@ -14,7 +14,8 @@ const safeErrors=new Set([limitMessage,historyLimit,duplicateMessage,invalidAddr
   'Contrôle déjà demandé dans les 30 dernières minutes','Association nécessaire',
   'Code invalide, expiré ou déjà utilisé','Version incorrecte.','Profil plein','Requête trop grande',
   'Réglage déjà modifié, synchronise la fiche.','Type déjà modifié, synchronise la fiche.',
-  'Dossier protégé.','Dépôt introuvable','Fichier indisponible','Web Push non configuré'])
+  'Dossier protégé.','Dossier non éligible ou déjà nettoyé.','Une demande est déjà en attente.',
+  'Dépôt introuvable','Fichier indisponible','Web Push non configuré'])
 for(const message of ['Accès GitHub non autorisé.', 'Dépôt déplacé, vérifie son adresse GitHub.',
   'Réponse GitHub invalide.', 'Catalogue modifié', 'Élément introuvable'])safeErrors.add(message)
 export const publicError=text=>typeof text==='string'&&(safeErrors.has(text)||safeErrors.has(text+'.'))?text:''

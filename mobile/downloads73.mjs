@@ -1,7 +1,7 @@
 import {activity,can,id,need,cancelAutomatic,sequence,requestedFile,unavailable,migratePending,locked} from './domain.mjs'
 import {filesFor} from './public/assets.js'
 import {preview,compare,canAdvance} from './public/versions.js'
-import {assetRoles,defaults,downloadOptions,selectedAssets,typeOf,cleanupAllowed,quarterHour} from './public/downloads73.js'
+import {assetRoles,defaults,downloadOptions,selectedAssets,typeOf,cleanupAllowed,quarterHour,canRequestCleanup} from './public/downloads73.js'
 
 const week=7*86400000
 const data=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
@@ -163,33 +163,49 @@ function settings(s,target,value){
   if(global&&field==='deleteZip'&&next!==null)s.prefs.keepZip=!next
 }
 
-function eligibleJob(s,target){
+function eligibleJob(s,target,value){
   const j=s.jobs.find(job=>job.id===target)
-  if(j?.state!=='done'||!j.verified||j.recycled||!Number.isSafeInteger(j.cleanupAt)||j.cleanupAt<=0)return false
+  // Les anciens clients peuvent allonger une échéance déjà attestée.
+  const legacy=j?.cleanupManaged===undefined&&j?.cleanupStatus===undefined&&
+    ['keep','delay'].includes(value)&&j?.state==='done'&&j.verified&&!j.recycled&&
+    Number.isSafeInteger(j.cleanupAt)&&j.cleanupAt>0
+  if(!legacy&&!canRequestCleanup(j,value))return false
   const r=s.repos.find(row=>row.releases.some(p=>p.id===j.release))
-  return trusted(s,r)&&cleanupAllowed(r)
+  return trusted(s,r)&&cleanupAllowed(r)?j:null
 }
 export function retention(s,target,value,device,now){
-  need(['keep','delay'].includes(value)&&eligibleJob(s,target),'Dossier non éligible ou déjà nettoyé.',409)
+  const job=eligibleJob(s,target,value)
+  need(job,'Dossier non éligible ou déjà nettoyé.',409)
   const queue=s.retention72??=[]
   const pending=queue.find(c=>c.target===target)
   if(pending?.value===value)return 'Demande déjà en attente'
   need(!pending&&queue.length<40,'Une demande est déjà en attente.',409)
-  queue.push({id:id(),target,value,device,at:now})
+  const request={id:id(),target,value,device,at:now}
+  if(value==='clean')Object.assign(request,{release:job.release,completion:job.completedAt||job.at})
+  queue.push(request)
   return 'Demande en attente de confirmation sur le PC'
 }
-export function retentionPoll(s,b){
+function currentRequest(s,c){
+  const j=eligibleJob(s,c.target,c.value)
+  return j&&(c.value!=='clean'||c.release===j.release&&c.completion===(j.completedAt||j.at))
+}
+export function retentionPoll(s,b,suspended=[]){
   if(b.retentionAck!==undefined){
     need(Array.isArray(b.retentionAck)&&b.retentionAck.length<=40&&b.retentionAck.every(k=>typeof k==='string'))
-    if(s.retention72)s.retention72=s.retention72.filter(c=>!b.retentionAck.includes(c.id))
+    if(s.retention72)s.retention72=s.retention72.filter(c=>!b.retentionAck.includes(c.id)||c.value==='clean'&&b.cleanup736!==true)
   }
-  return (s.retention72||[]).filter(c=>eligibleJob(s,c.target)).map(({id,target,value})=>({id,target,value}))
+  if(!s.retention72?.length)return []
+  const blocked=new Set(s.repos.filter(r=>suspended.includes(r.id)).flatMap(r=>r.releases.map(p=>p.id)))
+  return s.retention72.filter(c=>(c.value!=='clean'||b.cleanup736===true&&!blocked.has(c.release))&&currentRequest(s,c))
+    // at vient de l'horloge du relais en millisecondes Unix, jamais du téléphone.
+    .map(({id,target,value,release,completion,at})=>value==='clean'?
+      {id,target,value,release,completion,at}:{id,target,value})
 }
 
 export function reconcile(s,now,devices){
   migratePending(s,now)
-  if(s.retention72?.length)s.retention72=s.retention72.filter(c=>['keep','delay'].includes(c.value)&&
-    c.at+week>now&&eligibleJob(s,c.target)&&
+  if(s.retention72?.length)s.retention72=s.retention72.filter(c=>
+    (c.value==='keep'||c.at+week>now)&&currentRequest(s,c)&&
     (!devices||c.device==='pc'||devices.some(d=>d.id===c.device)))
   if(!s.commands.some(c=>c.auto72))return
   s.commands=s.commands.filter(c=>{
