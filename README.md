@@ -1,6 +1,6 @@
 # Release Tracker 7.3 Unified
 
-Version stable **7.3.5**. Consulter le [guide de la file de téléchargements](docs/UNIFIED.md#synchronisation).
+Version stable **7.3.6**. Consulter le [guide de la file de téléchargements](docs/UNIFIED.md#synchronisation).
 
 Depuis la 7.2, utiliser le [lanceur de transition](docs/TRANSITION-73.md) et vérifier les [sauvegardes](docs/SAUVEGARDE-73.md) avant l’activation. Les mises à jour correctives de la série 7.3 utilisent ensuite le canal signé.
 
@@ -15,7 +15,7 @@ Release Tracker suit les publications GitHub toutes les 30 minutes depuis Cloudf
 
 Les formats pris en charge sont ASI, DLL, INI, JSON, XML, Lua, Luau, PAK, TXT, ZIP, RAR et 7Z. Les archives de code source générées par GitHub sont exclues. Une archive volontairement conservée sans extraction ou un format sans lecteur disponible actualise uniquement la version téléchargée. Un transfert échoué ou interrompu ne valide aucune version.
 
-Le correctif **7.3.6** en préparation conserve les choix **15 minutes**, **48 heures** et **Conserver**. À 15 minutes, le délai court dès la fin vérifiée du téléchargement et de l’extraction éventuelle. Déplacer les fichiers d’origine ou ouvrir leur dossier ne change pas l’échéance. Le client vérifie les fichiers restants et protège les ajouts et modifications. Le nettoyage utilise uniquement la Corbeille Windows et conserve l’historique et les versions déclarées. Voir [les règles de conservation](docs/TRANSITION-73.md#conservation).
+Le correctif **7.3.6** conserve les choix **15 minutes**, **48 heures** et **Conserver**. À 15 minutes, le délai court dès la fin vérifiée du téléchargement et de l’extraction éventuelle. Déplacer les fichiers d’origine ou ouvrir leur dossier ne change pas l’échéance. Le client vérifie les fichiers restants et protège les ajouts et modifications. Le nettoyage utilise uniquement la Corbeille Windows et conserve l’historique et les versions déclarées. Voir [les règles de conservation](docs/TRANSITION-73.md#conservation).
 
 ## Documentation
 
